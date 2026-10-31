@@ -1,8 +1,12 @@
-"""昨年度の車体構成から、実機専用の設定一式を生成する。起動・通信はしない。"""
+"""接続・取付設定と経路から実機セッションを生成する。起動・通信はしない。"""
 import argparse
+from copy import deepcopy
+from dataclasses import dataclass
 import ipaddress
+import json
 import math
 from pathlib import Path
+import shutil
 
 import numpy as np
 import yaml
@@ -22,7 +26,6 @@ def read_yaml(path: Path) -> dict:
 
 def with_antenna_ground_height(config: dict, height_m: float) -> dict:
     """地面から主アンテナ基準点までの実測値を車軸基準へ換算する。"""
-    from copy import deepcopy
     result = deepcopy(config)
     height = float(height_m)
     base = float(config.get('base_link_height_m', .148248))
@@ -101,13 +104,55 @@ def write_yaml(path: Path, value: dict, private: bool = False) -> None:
         path.chmod(0o600)
 
 
+@dataclass
+class PreparedRealSession:
+    """検査済みのセッション内容。作成成功まで起動側へ保存先を渡さない。"""
+
+    projection: ProjectionConfig
+    documents: dict
+    routes: dict
+    livox: dict
+
+    def write(self, output: Path) -> None:
+        output.mkdir(parents=True, exist_ok=False, mode=0o700)
+        try:
+            output.chmod(0o700)
+            (output/'routes/fixed').mkdir(parents=True)
+            for relative, rows in self.routes.items():
+                target = output/'routes'/relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                write_route(target, rows)
+            for filename, value in self.documents.items():
+                if filename != 'session.yaml':
+                    write_yaml(output/filename, value, private=filename == 'um982.yaml')
+            (output/'livox.json').write_text(json.dumps(self.livox, indent=2))
+            write_yaml(output/'session.yaml', self.documents['session.yaml'])
+        except BaseException:
+            # この呼出しで新規作成した設定だけを除去する。既存出力はmkdirで拒否済み。
+            shutil.rmtree(output)
+            raise
+
+
 def prepare_real(share: Path, planner_share: Path, fastlio_share: Path, livox_share: Path,
-                 output: Path, site: str, hardware: Path | None = None,
+                 output: Path, site: str, hardware: Path | dict | None = None,
                  station: str | None = None, custom: dict | None = None,
                  route_directory: Path | None = None,
                  survey_projection: ProjectionConfig | None = None) -> None:
     """再現可能な実機sessionを新規出力する。既存設定や採取原本は上書きしない。"""
-    config = read_yaml(hardware or share/'params/hardware.yaml')
+    prepared = build_real_session(share, planner_share, fastlio_share, livox_share, site,
+                                  hardware, station, custom, route_directory, survey_projection)
+    prepared.write(output)
+
+
+def build_real_session(share: Path, planner_share: Path, fastlio_share: Path, livox_share: Path,
+                       site: str, hardware: Path | dict | None = None,
+                       station: str | None = None, custom: dict | None = None,
+                       route_directory: Path | None = None,
+                       survey_projection: ProjectionConfig | None = None) -> PreparedRealSession:
+    """入力・原点・取付・全設定を検査して組み立てる。ファイルは作成しない。"""
+    from .gnss_config import normalize_site
+    site = normalize_site(site)
+    config = deepcopy(hardware) if isinstance(hardware, dict) else read_yaml(hardware or share/'params/hardware.yaml')
     geo = geometry(config)
     for key in ['host_ip', 'lidar_ip']:
         ipaddress.IPv4Address(config['mid360'][key])
@@ -115,11 +160,15 @@ def prepare_real(share: Path, planner_share: Path, fastlio_share: Path, livox_sh
     if len(set(ports)) != len(ports):
         raise ValueError('GNSS/URG/車輪のシリアルポートが重複')
     catalog = read_yaml(share/'params/rtk_stations.yaml')
-    station, ntrip = station_config(catalog, site, station, custom)
+    station, _ = station_config(catalog, site, station, custom)
     route_dir = (route_directory or planner_share/'routes'/site).resolve()
     route_name = 'route_config.yaml' if route_directory else (
         'route_config_fixed.yaml' if site == 'inagi' else 'route_config_all_fixed.yaml')
     route_config = read_yaml(route_dir/route_name)
+    for block in route_config['blocks']:
+        relative = Path(block['segment_id'])
+        if relative.is_absolute() or '..' in relative.parts:
+            raise ValueError('segment_idは経路内の相対パスが必要')
     first_file = route_config['blocks'][0]['segment_id']
     import csv
     with (route_dir/first_file).open(newline='') as stream:
@@ -151,26 +200,19 @@ def prepare_real(share: Path, planner_share: Path, fastlio_share: Path, livox_sh
     route = builder.build_route(start, goal, [])
     if len(route.waypoints) < 2:
         raise ValueError('経路は2点以上が必要')
-    output.mkdir(parents=True, exist_ok=False)
-    output.chmod(0o700)
-    (output/'routes/fixed').mkdir(parents=True)
     # 正本のCSVとblock構成を保持し、元ディレクトリに依存しないsessionにする。
-    for block in blocks:
-        relative = Path(block['segment_id'])
-        if relative.is_absolute() or '..' in relative.parts:
-            raise ValueError('segment_idは経路内の相対パスが必要')
-        target = output/'routes'/relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        write_route(target, canonical_rows(route_dir/relative, projection))
-    write_yaml(output/'routes/route_config.yaml', route_config)
-    write_yaml(output/'projection.yaml', {'/**': {'ros__parameters': vars(projection)}})
-    write_yaml(output/'hardware.yaml', config)
-    write_yaml(output/'geometry.yaml', geo)
-    write_yaml(output/'station.yaml', dict(site=site, station=station,
-               checked_date=catalog['checked_date'], details=catalog['stations'][station]))
+    routes = {block['segment_id']: canonical_rows(route_dir/block['segment_id'], projection) for block in blocks}
+    documents = {
+        'routes/route_config.yaml': route_config,
+        'projection.yaml': {'/**': {'ros__parameters': vars(projection)}},
+        'hardware.yaml': config,
+        'geometry.yaml': geo,
+        'station.yaml': dict(site=site, station=station, checked_date=catalog['checked_date'],
+                             details=catalog['stations'][station]),
+    }
     from .gnss_config import gnss_parameters
     gnss = gnss_parameters(catalog, config, site, station, custom)
-    write_yaml(output/'um982.yaml', {'/rtk_gps/rtk_gps_um982_node': {'ros__parameters': gnss}}, True)
+    documents['um982.yaml'] = {'/rtk_gps/rtk_gps_um982_node': {'ros__parameters': gnss}}
     fastlio = read_yaml(fastlio_share/'config/mid360.yaml')
     params = fastlio['/**']['ros__parameters']
     params['common']['lid_topic'] = '/mid360/livox/lidar'
@@ -179,8 +221,7 @@ def prepare_real(share: Path, planner_share: Path, fastlio_share: Path, livox_sh
     params['mapping']['extrinsic_est_en'] = False
     params['publish']['scan_bodyframe_pub_en'] = True
     params['pcd_save']['pcd_save_en'] = False
-    write_yaml(output/'fastlio.yaml', fastlio)
-    import json
+    documents['fastlio.yaml'] = fastlio
     livox = json.loads((livox_share/'config/MID360_config.json').read_text())
     host = livox['MID360']['host_net_info']
     for key in ['cmd_data_ip', 'push_msg_ip', 'point_data_ip', 'imu_data_ip']:
@@ -189,7 +230,6 @@ def prepare_real(share: Path, planner_share: Path, fastlio_share: Path, livox_sh
     sensor['ip'] = config['mid360']['lidar_ip']
     sensor['frame_id'] = 'mid360_frame'
     sensor['extrinsic_parameter'] = dict(roll=0., pitch=0., yaw=0., x=0, y=0, z=0)
-    (output/'livox.json').write_text(json.dumps(livox, indent=2))
     fusion = {'publish_base_tf': True, 'gnss_heading_offset_deg': config['gnss']['heading_offset_deg'],
               'baseline.initial_m': geo['baseline_m'],
               'baseline.minimum_m': geo['baseline_m'] * .7,
@@ -202,16 +242,17 @@ def prepare_real(share: Path, planner_share: Path, fastlio_share: Path, livox_sh
         fusion['lio_mount_'+axis+'_deg'] = float(value)
         recorder['lidar_mount_'+axis+'_deg'] = float(value)
     recorder.update(dict(zip(['lidar_forward_m', 'lidar_left_m', 'lidar_height_m'], geo['imu'])))
-    write_yaml(output/'fusion.yaml', {'gnss_lio_fusion': {'ros__parameters': fusion}})
-    write_yaml(output/'recorder.yaml', {'route_survey': {'ros__parameters': recorder}})
-    write_yaml(output/'session.yaml', dict(
+    documents['fusion.yaml'] = {'gnss_lio_fusion': {'ros__parameters': fusion}}
+    documents['recorder.yaml'] = {'route_survey': {'ros__parameters': recorder}}
+    documents['session.yaml'] = dict(
         projection_params='projection.yaml', route_config='routes/route_config.yaml', csv_base_dir='routes',
         start_label=str(start), goal_label=str(goal), hardware_config='hardware.yaml',
         hardware_launch=str((share/'launch/hardware.launch.py').resolve()),
         fastlio_config='fastlio.yaml', fusion_params='fusion.yaml', recorder_params='recorder.yaml',
         gnss_namespace='/rtk_gps', real_domain_id=0, simulation_domain_id=86,
         site=site, rtk_station=station, route_source=str(route_dir),
-        route_review_required=route_directory is None))
+        route_review_required=route_directory is None)
+    return PreparedRealSession(projection, documents, routes, livox)
 
 
 def validate_runtime(config: dict) -> None:

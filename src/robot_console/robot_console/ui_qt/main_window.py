@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import List, Optional
 
-from PyQt5 import QtWidgets
+from PyQt5 import QtCore, QtWidgets
 
 from ..core.console_core import ConsoleCore
 from ..core.snapshot_model import ConsoleSnapshot
@@ -14,6 +14,7 @@ from .dashboard_tab import DashboardTab
 from .gnss_tab import GnssTab
 from .launch_settings_tab import LaunchSettingsTab
 from .map_creation_tab import MapCreationTab
+from .recording_tab import RecordingTab
 from .localization_sensor_tab import LocalizationSensorTab
 from .widgets.layout import make_scrollable, CONSOLE_STYLE
 from .widgets.clock_sync_warning import ClockSyncWarning
@@ -46,7 +47,6 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__(parent)
         self._core = core
         self._analysis_dialogs = []
-        self._bag_context_error = ""
         self._apply_base_font()
         self.setStyleSheet(CONSOLE_STYLE)
         self.setWindowTitle(WINDOW_TITLE)
@@ -67,18 +67,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tab_widget = QtWidgets.QTabWidget()
         self.tab_widget.setObjectName("mainTabs")
         self.tab_widget.setUsesScrollButtons(True)
-        self.recording_tab = QtWidgets.QWidget()
-        recording_layout = QtWidgets.QVBoxLayout(self.recording_tab)
-        recording_layout.setContentsMargins(20, 20, 20, 20)
-        guide = QtWidgets.QLabel('センサログを記録する\n起動・設定で場所と構成を選択 → 運行でノード起動 → 記録開始 → 停車後に停止・保存')
-        guide.setWordWrap(True)
-        recording_layout.addWidget(guide)
-        recording_layout.addWidget(self.dashboard_tab.bag_card)
-        self.rtk_analysis_button = QtWidgets.QPushButton('保存ログのRTK評価…')
-        self.rtk_analysis_button.clicked.connect(self._show_rtk_analysis)
-        recording_layout.addWidget(self.rtk_analysis_button)
-        recording_layout.addWidget(self.dashboard_tab.survey_card)
-        recording_layout.addStretch(1)
+        self.recording_tab = RecordingTab(core=core)
+        self.recording_tab.rtk_analysis_requested.connect(
+            lambda source: self._open_analysis('rtk', source))
 
         self.voice_tab = QtWidgets.QWidget()
         voice_layout = QtWidgets.QVBoxLayout(self.voice_tab)
@@ -123,7 +114,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._on_launch_plan_changed()
         self._resume_dialog = None
         self._latest_snapshot = ConsoleSnapshot()
-        self._update_bag_destination()
+        self._update_recording_mode()
         self.dashboard_tab.manual_ops_card.nearby_resume_requested.connect(self._show_nearby_resume)
         self.localization_sensor_tab.nearby_resume_requested.connect(self._show_nearby_resume)
 
@@ -131,9 +122,6 @@ class MainWindow(QtWidgets.QMainWindow):
             self.voice_card.start_requested.connect(lambda: self._core.request_launch('robot_voice'))
             self.voice_card.stop_requested.connect(lambda: self._core.request_stop('robot_voice'))
             self.voice_card.command_requested.connect(self._core.send_voice_command)
-            self.dashboard_tab.survey_card.command_requested.connect(self._core.send_survey_command)
-            self.dashboard_tab.bag_card.start_requested.connect(self._start_bag)
-            self.dashboard_tab.bag_card.stop_requested.connect(self._stop_bag)
             self.dashboard_tab.launch_control_card.launch_requested.connect(
                 self._core.request_launch
             )
@@ -149,19 +137,19 @@ class MainWindow(QtWidgets.QMainWindow):
             self.dashboard_tab.manual_ops_card.manual_start_requested.connect(
                 self._core.send_manual_start
             )
-            self.dashboard_tab.manual_ops_card.sig_recog_requested.connect(
+            self.dashboard_tab.manual_input_card.sig_recog_requested.connect(
                 self._core.send_sig_recog
             )
-            self.dashboard_tab.manual_ops_card.road_blocked_requested.connect(
+            self.dashboard_tab.manual_input_card.road_blocked_requested.connect(
                 self._core.send_road_blocked
             )
-            self.dashboard_tab.manual_ops_card.obstacle_hint_override_requested.connect(
+            self.dashboard_tab.manual_input_card.obstacle_hint_override_requested.connect(
                 self._core.send_obstacle_hint_override
             )
-            self.dashboard_tab.manual_ops_card.obstacle_hint_stop_requested.connect(
+            self.dashboard_tab.manual_input_card.obstacle_hint_stop_requested.connect(
                 self._core.send_obstacle_hint_stop
             )
-            self.dashboard_tab.manual_ops_card.frame_image_requested.connect(
+            self.dashboard_tab.manual_input_card.frame_image_requested.connect(
                 self._core.send_frame_image_request
             )
             self.launch_settings_tab.param_changed.connect(
@@ -188,13 +176,11 @@ class MainWindow(QtWidgets.QMainWindow):
         from .widgets.offline_analysis_dialog import OfflineAnalysisDialog
         dialog = OfflineAnalysisDialog(operation, source, self)
         dialog.route_selected.connect(self._prepare_generated_route)
+        dialog.setAttribute(QtCore.Qt.WA_DeleteOnClose)
         self._analysis_dialogs.append(dialog)
+        dialog.finished.connect(lambda _: self._analysis_dialogs.remove(dialog))
         dialog.show()
         return dialog
-
-    def _show_rtk_analysis(self):
-        bag = self._latest_snapshot.bag_state
-        self._open_analysis('rtk', bag.output if bag.state == 'SAVED' else '')
 
     def _show_route_generation(self, manifest):
         self._open_analysis('route', manifest)
@@ -210,7 +196,7 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, '構成を停止してください', 'ログを保存し、運行画面で走行構成を停止してから設定を渡してください。')
             return
         try:
-            from icart_mapping.park_workflow import validate_route_result
+            from icart_mapping.route_generation import validate_route_result
             route, data = validate_route_result(Path(directory).parent)
             if route['directory'] != directory or data['map_manifest'] != manifest:
                 raise ValueError('地図とルートの組合せが一致しません')
@@ -244,58 +230,17 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.map_creation_tab.shutdown()
-        for dialog in self._analysis_dialogs:
+        for dialog in tuple(self._analysis_dialogs):
             dialog.close()
         super().closeEvent(event)
 
-    def _update_bag_destination(self):
-        card = self.dashboard_tab.bag_card
-        if self.launch_settings_tab.environment != '実機' or self.launch_settings_tab.drive_mode != 'ログ記録':
-            card.set_automatic_directory(None)
-            return
-        from pathlib import Path
-        from icart_bringup.record_paths import site_record_root
-        snapshot = getattr(self, '_latest_snapshot', None)
-        survey = snapshot.survey_state if snapshot else {}
-        if survey.get('connected') and survey.get('directory'):
-            directory = str(Path(survey['directory']).parent/'bags')
-        else:
-            state = self.launch_settings_tab.state_for('icart_real_survey')
-            try:
-                directory = str(site_record_root(state.override_inputs.get('site', ''))/'日時（起動時に作成）'/'bags')
-            except ValueError:
-                directory = '場所を選択し、ログ記録用ノードを起動すると自動設定されます'
-        card.set_automatic_directory(directory)
-
-    def _start_bag(self, directory: str) -> None:
-        self._bag_context_error = ""
-        if self.launch_settings_tab.environment == '実機' and self.launch_settings_tab.drive_mode == 'ログ記録':
-            from pathlib import Path
-            survey = self._core.build_snapshot().survey_state
-            session = Path(survey.get('directory', '')).parent/'session'
-            if not survey.get('connected') or not (session/'session.yaml').is_file():
-                self.dashboard_tab.bag_card.status.setText('ログ記録用ノードの起動と接続を待ってください')
-                return
-            # 記録と地図作成が同じセッション設定を参照する。
-            import json
-            try:
-                if self._core.bag_recorder.start(str(session.parent/'bags')):
-                    state = self._core.bag_recorder.snapshot()
-                    Path(state.output + '.context.json').write_text(json.dumps(
-                        dict(session=str(session), bag=state.output), ensure_ascii=False, indent=2))
-            except OSError as error:
-                # 記録が始まった場合は停止・保存操作を維持する。
-                self.dashboard_tab.bag_card.update_state(self._core.bag_recorder.snapshot())
-                self._bag_context_error = '記録設定の関連付けを保存できません：' + str(error)
-                self.dashboard_tab.bag_card.output.setText(self._bag_context_error)
-                return
-        else:
-            self._core.bag_recorder.start(directory)
-        self.dashboard_tab.bag_card.update_state(self._core.bag_recorder.snapshot())
-
-    def _stop_bag(self) -> None:
-        self._core.bag_recorder.stop()
-        self.dashboard_tab.bag_card.update_state(self._core.bag_recorder.snapshot())
+    def _update_recording_mode(self) -> None:
+        state = self.launch_settings_tab.state_for('icart_real_survey')
+        self.recording_tab.set_recording_mode(
+            self.launch_settings_tab.environment,
+            self.launch_settings_tab.drive_mode,
+            state.override_inputs.get('site', ''),
+        )
 
     def update_snapshot(self, snapshot: ConsoleSnapshot) -> None:
         """`ConsoleSnapshot` を各タブへ配布する（QTimer駆動でConsoleCoreから呼ばれる）。"""
@@ -308,10 +253,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._resume_dialog is not None and self._resume_dialog.isVisible():
             self._resume_dialog.update_snapshot(snapshot)
         self.dashboard_tab.update_snapshot(snapshot)
-        if self._bag_context_error:
-            self.dashboard_tab.bag_card.output.setText(self._bag_context_error)
-        self.rtk_analysis_button.setEnabled(snapshot.bag_state.state not in ('STARTING', 'RECORDING', 'STOPPING'))
-        self._update_bag_destination()
+        self.recording_tab.update_snapshot(snapshot)
+        self._update_recording_mode()
         self.gnss_tab.update_snapshot(snapshot)
         self.localization_sensor_tab.update_snapshot(snapshot)
         self.console_log_tab.update_snapshot(snapshot)
@@ -344,13 +287,13 @@ class MainWindow(QtWidgets.QMainWindow):
         """起動・設定タブの業務モード選択を、ConsoleCoreと起動操作カードへ反映する。"""
 
         self.clock_sync_warning.set_environment(environment)
-        self._update_bag_destination()
+        self._update_recording_mode()
         if self._core is not None:
             self._core.update_business_mode(environment, drive_mode)
         self._on_launch_plan_changed()
 
     def _on_node_health_profile_selected(self, profile_id: str) -> None:
-        """Node Healthカードのチップ選択を受け、コンソールログタブへ遷移する（9章 画面間導線）。"""
+        """ノード状態の項目選択を受け、該当するコンソールログへ遷移する。"""
 
         self.console_log_tab.select_profile(profile_id)
         self.tab_widget.setCurrentWidget(self.console_log_tab)
@@ -368,7 +311,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     @staticmethod
     def _apply_base_font() -> None:
-        """走行中に数m離れた位置からでも判読しやすいよう、既定フォントを拡大する。"""
+        """アプリ全体で統一した実寸の文字サイズを使用する。"""
 
         app = QtWidgets.QApplication.instance()
         if app is None:

@@ -5,11 +5,20 @@ import sys
 import threading
 import os
 import signal
+import subprocess
+import time
 
 import pytest
 import yaml
 
 from icart_mapping import job
+
+
+def process_is_running(pid):
+    try:
+        return Path(f'/proc/{pid}/stat').read_text().split(')')[-1].split()[0] != 'Z'
+    except (FileNotFoundError, ProcessLookupError):
+        return False
 
 
 def bag_fixture(tmp_path):
@@ -88,6 +97,77 @@ def test_supervisor_failure_and_cancellation_never_mark_complete(tmp_path, monke
     finally:
         timer.cancel()
     assert json.loads((tmp_path/'status.json').read_text())['state'] == 'cancelled'
+
+
+@pytest.mark.parametrize('descendant', [False, True])
+def test_cancellation_reaps_term_resistant_worker_group_without_waiting_for_output(tmp_path, descendant):
+    """無出力のworker・leader終了後の子孫の両方を有限時間で回収する。"""
+    path = tmp_path/'job.json'
+    path.write_text('{}')
+    job.atomic_json(tmp_path/'status.json', dict(state='running'))
+    pid_file = tmp_path/'worker.pid'
+    child = (
+        'import os, signal, sys, time; from pathlib import Path; '
+        'signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+        'Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(30)'
+    )
+    worker = (
+        'import subprocess, sys, time; '
+        f'subprocess.Popen([sys.executable, "-c", {child!r}, sys.argv[1]]); time.sleep(30)'
+        if descendant else child
+    )
+    supervisor = (
+        'import sys; sys.path.insert(0, sys.argv[3]); from icart_mapping import job; '
+        'job.WORKER_STOP_GRACE_SEC=.1; '
+        'job.worker_command=lambda _: [sys.executable, "-c", sys.argv[4], sys.argv[2]]; '
+        'raise SystemExit(job.run(sys.argv[1]))'
+    )
+    process = subprocess.Popen(
+        [sys.executable, '-c', supervisor, str(path), str(pid_file),
+         str(Path(job.__file__).parents[1]), worker],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    worker_pid = None
+    try:
+        deadline = time.monotonic()+3
+        while time.monotonic() < deadline:
+            try:
+                worker_pid = int(pid_file.read_text())
+                break
+            except (FileNotFoundError, ValueError):
+                time.sleep(.01)
+        assert worker_pid is not None, 'dummy worker did not start'
+        process.terminate()
+        code = process.wait(timeout=2)
+        assert code == 130, process.communicate()
+        assert json.loads((tmp_path/'status.json').read_text())['state'] == 'cancelled'
+        deadline = time.monotonic()+.5
+        while process_is_running(worker_pid) and time.monotonic() < deadline:
+            time.sleep(.01)
+        assert not process_is_running(worker_pid)
+    finally:
+        if worker_pid is not None:
+            try:
+                os.killpg(os.getpgid(worker_pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=2)
+        process.communicate(timeout=2)
+
+
+def test_supervisor_keeps_partial_utf8_log_output(tmp_path, monkeypatch):
+    path = tmp_path/'job.json'
+    path.write_text('{}')
+    job.atomic_json(tmp_path/'status.json', dict(state='complete'))
+    command = (
+        'import os, time; text="作成完了".encode(); '
+        'os.write(1,text[:1]); time.sleep(.1); os.write(1,text[1:])'
+    )
+    monkeypatch.setattr(job, 'worker_command', lambda _: [sys.executable, '-c', command])
+    assert job.run(path) == 0
+    assert (tmp_path/'build.log').read_text() == '作成完了'
 
 
 def test_mapping_geometry_matches_recorded_vehicle_transform():

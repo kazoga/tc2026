@@ -125,3 +125,20 @@ def test_auto_recording_is_grouped_by_site(tmp_path, monkeypatch, site):
         assert (paths[-1]/'session/session.yaml').is_file()
     assert paths[0] != paths[1]
     assert paths[0].parent == record_paths.site_record_root(site)
+
+
+@pytest.mark.parametrize('overrides', [
+    {'master_height_ground_m': 'nan'},
+    {'master_height_ground_m': '0.3'},
+    {'station': 'custom', 'ntrip_config': ''},
+    {'site': '場所を選択'},
+    {'localization_mode': 'icp'},
+])
+def test_invalid_survey_inputs_leave_no_recording_directory(tmp_path, overrides):
+    from icart_bringup.record_sessions import prepare_survey_session
+    shares = [ROOT/'src'/name for name in ('icart_bringup', 'route_planner', 'FAST_LIO', 'livox_ros_driver2')]
+    options = dict(site='稲城', output_root=tmp_path/'records')
+    options.update(overrides)
+    with pytest.raises(ValueError):
+        prepare_survey_session(shares, **options)
+    assert not (tmp_path/'records').exists()

@@ -6,7 +6,9 @@ import pytest
 import yaml
 
 from icart_mapping.rtk_report import summarize
-from icart_mapping.park_workflow import route_rows, build_route, validate_route_result
+from icart_mapping.route_generation import (
+    REQUIRED_INPUT_HASH_FILES, ROUTE_REVIEW_SCHEMA, route_rows, build_route, validate_route_result,
+)
 from icart_bringup.hardware_core import with_antenna_ground_height, geometry, read_yaml
 from geo_pose_converter.geo_core import ProjectionConfig
 from icp_localization.registration import sha256
@@ -75,6 +77,8 @@ def test_map_route_has_shared_projection_zero_avoidance_and_stop(tmp_path):
     manifest,session,_,_=fixture_map(tmp_path)
     output=tmp_path/'result'
     result=build_route(manifest,session,output)
+    assert result['schema'] == ROUTE_REVIEW_SCHEMA == 1
+    assert set(result['input_hashes']) == set(REQUIRED_INPUT_HASH_FILES)
     route,data=validate_route_result(output)
     assert route['count']==2
     assert result['widths_applied'] is False
@@ -86,6 +90,71 @@ def test_map_route_has_shared_projection_zero_avoidance_and_stop(tmp_path):
     with (output/'route/fixed/waypoints.csv').open('a') as f:f.write('\n')
     with pytest.raises(ValueError,match='変更'):
         validate_route_result(output)
+
+
+def test_every_recording_setting_hash_is_required_and_checked(tmp_path):
+    manifest, session, _, _ = fixture_map(tmp_path)
+    output = tmp_path/'result'
+    review = build_route(manifest, session, output)
+    review_file = output/'route_review.json'
+    for name in REQUIRED_INPUT_HASH_FILES:
+        target = output/name
+        original = target.read_bytes()
+        target.write_bytes(original + b'\n')
+        with pytest.raises(ValueError, match='走行設定が変更'):
+            validate_route_result(output)
+        # 設定が変更された後に対応hashだけを消しても、確認を省略できない。
+        omitted = {**review, 'input_hashes': dict(review['input_hashes'])}
+        del omitted['input_hashes'][name]
+        review_file.write_text(json.dumps(omitted))
+        with pytest.raises(ValueError, match='必須のハッシュ'):
+            validate_route_result(output)
+        review_file.write_text(json.dumps(review))
+        target.unlink()
+        with pytest.raises(ValueError, match='走行設定が変更'):
+            validate_route_result(output)
+        target.write_bytes(original)
+    assert validate_route_result(output)[0]['count'] == 2
+
+
+def test_route_review_requires_schema_and_well_formed_metadata(tmp_path):
+    manifest, session, _, _ = fixture_map(tmp_path)
+    output = tmp_path/'result'
+    review = build_route(manifest, session, output)
+    review_file = output/'route_review.json'
+    invalid = [None, [], 'not an object']
+    invalid += [{**review, 'schema': value} for value in (None, True, 0, 2, '1')]
+    invalid += [{**review, 'input_hashes': value} for value in (None, [], {}, 'invalid')]
+    invalid += [{**review, 'map_manifest': value} for value in (None, '', [])]
+    for key in ('manifest_sha256', 'route_csv_sha256'):
+        invalid += [{**review, key: value} for value in (None, 1, 'invalid', 'z'*64)]
+    invalid.append({**review, 'input_hashes': {**review['input_hashes'], 'session/hardware.yaml': None}})
+    for key in ('schema', 'input_hashes', 'map_manifest', 'manifest_sha256', 'route_csv_sha256'):
+        invalid.append({name: value for name, value in review.items() if name != key})
+    for malformed in invalid:
+        review_file.write_text(json.dumps(malformed))
+        with pytest.raises(ValueError):
+            validate_route_result(output)
+    review_file.write_text('{')
+    with pytest.raises(ValueError, match='JSON'):
+        validate_route_result(output)
+    review_file.unlink()
+    with pytest.raises(ValueError, match='JSON'):
+        validate_route_result(output)
+
+
+def test_route_review_reports_invalid_csv_shape_as_validation_error(tmp_path):
+    manifest, session, _, _ = fixture_map(tmp_path)
+    output = tmp_path/'result'
+    review = build_route(manifest, session, output)
+    csv_file = output/'route/fixed/waypoints.csv'
+    for text in ('label\n0\n1\n', 'left_is_open,right_is_open\n0,\n0,0\n',
+                 'left_is_open,right_is_open\nnan,0\n0,0\n'):
+        csv_file.write_text(text)
+        review['route_csv_sha256'] = sha256(csv_file)
+        (output/'route_review.json').write_text(json.dumps(review))
+        with pytest.raises(ValueError, match='回避幅'):
+            validate_route_result(output)
 
 
 def test_route_rejects_reverse_and_gaps(tmp_path):
@@ -197,7 +266,7 @@ def test_heading_change_uses_shared_turn_rule_and_minimum_travel():
 @pytest.mark.parametrize('site', ['inagi', 'tsukuba'])
 def test_session_and_map_inputs_accept_both_supported_sites(tmp_path, monkeypatch, site):
     import icart_mapping.job
-    from icart_mapping.park_workflow import map_inputs
+    from icart_mapping.recording_context import map_inputs
     session = tmp_path/'session'
     session.mkdir()
     (session/'session.yaml').write_text(yaml.safe_dump(dict(site=site, environment='real')))

@@ -5,7 +5,8 @@ import sys
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 from icart_bringup.record_paths import site_record_root
-from icart_mapping.park_workflow import session_files, validate_route_result
+from icart_mapping.recording_context import session_files, session_for_map
+from icart_mapping.route_generation import validate_route_result
 
 
 class OfflineAnalysisDialog(QtWidgets.QDialog):
@@ -18,6 +19,10 @@ class OfflineAnalysisDialog(QtWidgets.QDialog):
         self.route_result = None
         self._output = ''
         self._cancelled = False
+        self._kill_timer = QtCore.QTimer(self)
+        self._kill_timer.setSingleShot(True)
+        self._kill_timer.setInterval(2000)
+        self._kill_timer.timeout.connect(self._kill_if_running)
         self.setWindowTitle('保存ログのRTK評価' if operation == 'rtk' else '地図からルートを生成')
         self.resize(920, 680)
         layout = QtWidgets.QVBoxLayout(self)
@@ -93,11 +98,7 @@ class OfflineAnalysisDialog(QtWidgets.QDialog):
         try:
             source = Path(self.source.text()).expanduser()
             if self.operation == 'route':
-                config = json.loads((source.parent/'job.json').read_text())
-                bag = Path(config['bag']['directory'])
-                context = Path(str(bag)+'.context.json')
-                session = Path(json.loads(context.read_text())['session']) if context.is_file() else bag.parents[1]/'session'
-                self.session.setText(str(session))
+                self.session.setText(str(session_for_map(source)))
             for site in ('稲城', 'つくば'):
                 root = site_record_root(site)
                 if source.is_relative_to(root):
@@ -140,7 +141,7 @@ class OfflineAnalysisDialog(QtWidgets.QDialog):
             protected = source if self.operation == 'rtk' else source.parent
             if output.is_relative_to(protected):
                 raise ValueError('入力データの中を出力先に指定できません')
-            args = ['-u', '-m', 'icart_mapping.park_workflow', operation, '--output-root', str(output)]
+            args = ['-u', '-m', 'icart_mapping.offline', operation, '--output-root', str(output)]
             if operation == 'rtk':
                 if not (source/'metadata.yaml').is_file():
                     raise ValueError('保存完了のbagを選択してください')
@@ -157,6 +158,7 @@ class OfflineAnalysisDialog(QtWidgets.QDialog):
         self._invalidate_result()
         self._output = ''
         self._cancelled = False
+        self._kill_timer.stop()
         self._operation = operation
         self.process = QtCore.QProcess(self)
         self.process.setProcessChannelMode(QtCore.QProcess.MergedChannels)
@@ -176,6 +178,7 @@ class OfflineAnalysisDialog(QtWidgets.QDialog):
             self._controls()
 
     def _finished(self, code, status):
+        self._kill_timer.stop()
         self._read()
         if self._cancelled:
             self.status.setText('解析を中止しました。入力は保持されています。')
@@ -243,12 +246,19 @@ class OfflineAnalysisDialog(QtWidgets.QDialog):
         if self.busy:
             self._cancelled = True
             self.process.terminate()
-            process = self.process
-            QtCore.QTimer.singleShot(2000, lambda: process.kill() if process.state() != QtCore.QProcess.NotRunning else None)
+            self._kill_timer.start()
 
-    def closeEvent(self, event):
-        self.cancel()
-        if self.busy and not self.process.waitForFinished(2000):
+    def _kill_if_running(self):
+        if self.busy:
             self.process.kill()
-            self.process.waitForFinished(1000)
-        super().closeEvent(event)
+
+    def done(self, result):
+        # Escape/rejectも含むすべての終了経路で、子プロセスを回収する。
+        self._kill_timer.stop()
+        if self.busy:
+            self._cancelled = True
+            self.process.terminate()
+            if not self.process.waitForFinished(2000):
+                self.process.kill()
+                self.process.waitForFinished(1000)
+        super().done(result)

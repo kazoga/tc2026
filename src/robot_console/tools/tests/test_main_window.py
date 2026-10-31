@@ -21,7 +21,6 @@ from robot_console.ui_qt.main_window import (
     TAB_TITLE_LOCALIZATION_SENSOR,
     MainWindow,
 )
-from robot_console.ui_qt.widgets.scaled_canvas import LOGICAL_HEIGHT, LOGICAL_WIDTH, ScaledCanvas
 
 
 @pytest.fixture(scope='module')
@@ -49,21 +48,11 @@ def test_main_window_has_no_status_bar(qt_app):
 def test_central_widget_uses_native_layout(qt_app):
     window = MainWindow()
     content = window.centralWidget()
-    assert not isinstance(content, ScaledCanvas)
+    assert isinstance(content.layout(), QtWidgets.QVBoxLayout)
+    assert not content.findChildren(QtWidgets.QGraphicsView)
     assert window.tab_widget.parent() is content
     assert window.clock_sync_warning.parent() is content
     assert not hasattr(window, 'park_tab')
-
-
-def test_scaled_canvas_keeps_aspect_ratio_scale_uniform_after_resize(qt_app):
-    canvas = ScaledCanvas(QtWidgets.QWidget())
-    canvas.resize(800, 600)
-    canvas.show()
-
-    transform = canvas.view_transform
-    assert transform.m11() > 0.0
-    # KeepAspectRatio のため水平・垂直の拡縮率は一致する。
-    assert transform.m11() == pytest.approx(transform.m22())
 
 
 def test_node_health_chip_click_navigates_to_console_log_tab(qt_app):
@@ -321,13 +310,14 @@ def test_manual_ops_card_signals_are_connected_to_core(qt_app):
     core = _FakeConsoleCore()
     window = MainWindow(core=core)
     manual_ops_card = window.dashboard_tab.manual_ops_card
+    manual_input_card = window.dashboard_tab.manual_input_card
 
     manual_ops_card.manual_start_requested.emit(True)
-    manual_ops_card.sig_recog_requested.emit(2)
-    manual_ops_card.road_blocked_requested.emit(True)
-    manual_ops_card.obstacle_hint_override_requested.emit(True, 1.0, 0.1, 0.2)
-    manual_ops_card.obstacle_hint_stop_requested.emit()
-    manual_ops_card.frame_image_requested.emit('/tmp/frame.png')
+    manual_input_card.sig_recog_requested.emit(2)
+    manual_input_card.road_blocked_requested.emit(True)
+    manual_input_card.obstacle_hint_override_requested.emit(True, 1.0, 0.1, 0.2)
+    manual_input_card.obstacle_hint_stop_requested.emit()
+    manual_input_card.frame_image_requested.emit('/tmp/frame.png')
 
     assert core.manual_start_calls == [True]
     assert core.sig_recog_calls == [2]
@@ -450,8 +440,8 @@ def test_recording_keeps_session_context_without_park_page(qt_app, tmp_path):
     core.bag_recorder = SimpleNamespace(
         start=lambda path: calls.append(path) or True, snapshot=lambda: state)
     window = MainWindow(core=core)
-    window._start_bag('ignored')
+    window.recording_tab.start_bag('ignored')
     assert calls == [str(tmp_path / 'bags')]
     assert json.loads(Path(str(output) + '.context.json').read_text())['session'] == str(session)
-    assert window.dashboard_tab.bag_card.stop_button.isEnabled()
+    assert window.recording_tab.bag_card.stop_button.isEnabled()
     window.close()

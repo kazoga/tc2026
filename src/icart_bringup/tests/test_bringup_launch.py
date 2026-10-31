@@ -90,26 +90,24 @@ def test_gui_survey_uses_selected_site_and_disables_duplicate_ui(monkeypatch, tm
         'real_survey_launch', Path(__file__).parents[1]/'launch/real_survey.launch.py')
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    calls = []
-    monkeypatch.setattr(module, 'prepare_real', lambda *args, **kwargs: calls.append((args, kwargs)))
-    monkeypatch.setattr(module, 'write_yaml', lambda *_: None)
-    monkeypatch.setattr(module, 'get_package_share_directory', lambda _: str(tmp_path))
-    monkeypatch.setattr(module, 'read_yaml', lambda _: {
-        'sites': {'inagi': {'default_station': 'none', 'stations': ['none']},
-                  'tsukuba': {'default_station': 'none', 'stations': ['none']}},
-        'stations': {'none': {'label': 'NTRIPなし'}}})
+    root = Path(__file__).resolve().parents[3]
+    packages = {'fast_lio': 'FAST_LIO'}
+    monkeypatch.setattr(module, 'get_package_share_directory',
+                        lambda p: str(root/'src'/packages.get(p, p)))
     monkeypatch.setenv('ROS_DOMAIN_ID', '0')
     context = LaunchContext()
     context.launch_configurations.update(site=site, station='NTRIPなし', output_root=str(tmp_path),
                                          localization_mode='gnss')
     actions = module.setup(context)
-    assert calls[0][0][5] == expected
-    assert calls[0][1]['station'] == 'none'
     arguments = dict(actions[0].launch_arguments)
+    from icart_bringup.hardware_core import read_yaml
+    session = read_yaml(Path(arguments['session']))
+    assert session['site'] == expected
+    assert session['rtk_station'] == 'none'
     assert arguments['start_ui'] == 'false'
     assert arguments['environment'] == 'real'
     assert arguments['output'].endswith('/survey')
-    assert calls[0][0][4].name == 'session'
+    assert Path(arguments['session']).parent.name == 'session'
     previous = arguments['output']
     assert dict(module.setup(context)[0].launch_arguments)['output'] != previous
     context.launch_configurations['site'] = '場所を選択'

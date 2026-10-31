@@ -71,6 +71,7 @@ FIX率・HDOPは絶対位置精度を保証しない。保存済み結果は再�
 幅候補を採用した別ルートの保存、またはルートと地図の起動設定への反映を有効にする。
 幅は通行可能性の保証ではない。必要な停止属性は走行前に設定する。
 設定反映時にもルート・地図・記録設定のハッシュを再検査し、確認後に変更された結果は受け付けない。
+確認結果のschemaと必須ハッシュ項目が欠けている場合も受け付けず、再生成を求める。
 属性等を編集した経路は確認後、起動・設定の通常の保存ルート選択から使用する。
 
 解析は子プロセスで実行し、中止とGUI終了で終了する。入力を出力先にせず、新規フォルダへ保存する。
@@ -149,9 +150,9 @@ followerがIDLEであることを確認して後者を有効化する。未選�
 | 起動予定・表示方式と実際の引数の一致 | LaunchSettingsTab / ConsoleCore | test_work_modes、test_launch_settings_tab、test_launch_control_card |
 | 未受信・途絶を正常値と表示しない | Core / DashboardTab / gnss_display | test_console_core、test_dashboard_tab、test_operation_phase、test_gnss_status |
 | ICP未成立・診断途絶時に開始を送らず予約しない | icp_readiness / Core / 各開始画面 | test_icp_start_readiness、test_nearby_resume |
-| bagの保存完了・自動保存先・session対応 | BagRecorder / MainWindow | test_bag_recorder、test_main_window、test_work_modes |
-| 稲城・つくばの記録設定を読む | icart_mapping.park_workflow / MapCreationTab | icart_mapping/tests/test_park_workflow、test_work_modes |
-| 完成・改変検査と確認操作を経て地図・ルートを採用 | MapCreationTab / OfflineAnalysisDialog | test_map_creation、test_offline_analysis、icart_mapping/tests/test_park_workflow |
+| bagの保存完了・自動保存先・session対応 | BagRecorder / RecordingTab | test_bag_recorder、test_recording_tab、test_main_window、test_work_modes |
+| 稲城・つくばの記録設定を読む | icart_mapping.recording_context / MapCreationTab | icart_mapping/tests/test_recording_context、test_work_modes |
+| 完成・改変検査と確認操作を経て地図・ルートを採用 | MapCreationTab / OfflineAnalysisDialog | test_map_creation、test_offline_analysis、icart_mapping/tests/test_route_generation |
 | 開始点設定の成功と同世代followerを確認して近傍再開 | RouteResumeDialog / ConsoleCore | test_nearby_resume、test_console_core |
 | 時刻警告の表示・復旧、起動や停止への非介入 | ClockSyncWarning | test_clock_sync_warning |
 

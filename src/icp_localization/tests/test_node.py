@@ -39,10 +39,11 @@ def test_pose_interface_without_driving_side_effects(tmp_path):
             ('initial', PoseWithCovarianceStamped, '/initialpose'))}
         poses, statuses = [], []
         actual_x = [0.]
+        scan_noise = np.random.default_rng(25)
         peer.create_subscription(PoseWithCovarianceStamped, '/localization/pose_enu', poses.append, 10)
         peer.create_subscription(String, '/localization/icp_status', lambda m: statuses.append(json.loads(m.data)), 10)
 
-        def spin(duration, *, x=0., gnss=None, cloud=True, bad=False, odom=True):
+        def spin(duration, *, x=0., gnss=None, cloud=True, bad=False, odom=True, until=None):
             end, next_send = time.monotonic()+duration, 0.
             while time.monotonic() < end:
                 if time.monotonic() >= next_send:
@@ -56,6 +57,10 @@ def test_pose_interface_without_driving_side_effects(tmp_path):
                         pubs['odom'].publish(m)
                     if cloud:
                         p = np.ones((300, 3))*30 if bad else points-[measured_x, 0., 1.]
+                        if not bad:
+                            # 各scanを独立した観測にする。同一配列の無限反復は、数値固定点で
+                            # small_gicpの収束フラグだけが変動するため、ノード契約試験に使わない。
+                            p = p + scan_noise.normal(0., .001, p.shape)
                         pubs['cloud'].publish(create_cloud_xyz32(h, p.astype(np.float32)))
                     if gnss is not None:
                         f = NavSatFix(); f.header.stamp = h.stamp; f.latitude = 36.+gnss; f.longitude = 140.
@@ -65,8 +70,14 @@ def test_pose_interface_without_driving_side_effects(tmp_path):
                         s.heading_deg = 270.; s.heading_stddev_deg = 1.
                         pubs['fix'].publish(f); pubs['status'].publish(s)
                 executor.spin_once(timeout_sec=.005)
+                if until is not None and until():
+                    return
+            if until is not None:
+                assert until(), dict(reason=node.core.reason, metrics=node.core.metrics,
+                                     future_pending=node.future is not None,
+                                     last_status=statuses[-1] if statuses else None)
 
-        spin(1.5, gnss=0.)
+        spin(3., gnss=0., until=lambda: node.core.localized and len(poses) > 3)
         assert node.core.localized and len(poses) > 3
         assert poses[-1].header.frame_id == 'map'
         assert abs(poses[-1].pose.pose.position.x) < .04
@@ -81,7 +92,10 @@ def test_pose_interface_without_driving_side_effects(tmp_path):
         assert statuses[-1]['state'] == 'LIO_PREDICTION'
         assert abs(poses[-1].pose.pose.position.x-.1) < .05
         last_good, diagnostic_start = node.core.last_accepted, len(statuses)
-        spin(.6, x=.1)
+        spin(3., x=.1, until=lambda: (
+            node.core.last_accepted > last_good
+            and any(s['state'] == 'ICP_TRACKING' for s in statuses[diagnostic_start:])
+        ))
         assert node.core.last_accepted > last_good
         assert any(s['state'] == 'ICP_TRACKING' for s in statuses[diagnostic_start:])
         advertised = dict(peer.get_publisher_names_and_types_by_node('icp_localization', '/'))
@@ -98,7 +112,7 @@ def test_pose_interface_without_driving_side_effects(tmp_path):
         initial.pose.pose.position.x = .1; initial.pose.pose.position.z = 1.
         initial.pose.pose.orientation.w = 1.
         pubs['initial'].publish(initial)
-        spin(.7, x=.1)
+        spin(3., x=.1, until=lambda: node.core.localized)
         assert node.core.localized
     finally:
         if executor:

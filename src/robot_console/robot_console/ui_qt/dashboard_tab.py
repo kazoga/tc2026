@@ -1,6 +1,6 @@
 """ダッシュボードタブ。
 
-走行前確認と走行中監視の主画面（robot_console_gui_screen_function_design.md 6章）。
+走行前確認と走行中監視の主画面。
 運行状態の詳細確認と手動介入操作をこのタブへ集約し、共通ステータスバーは設けない。
 `update_snapshot(ConsoleSnapshot)` を通じて `robot_console.core` が生成するSnapshotの
 みを参照し、ROSメッセージ型を直接解釈しない。
@@ -22,17 +22,16 @@ from robot_console.core.snapshot_model import ConsoleSnapshot
 from .widgets.color_rules import freshness_color, phase_color, rtk_state_color, ntrip_color, severity_color
 from .widgets.event_banner_card import EventBannerCard, sort_by_priority
 from .widgets.launch_control_card import LaunchControlCard
-from .widgets.manual_ops_card import ManualOpsCard
+from .widgets.manual_ops_card import ManualInputCard, ManualOpsCard
 from .widgets.node_health_card import NodeHealthCard
 from .widgets.status_card import StatusCard, set_label_color
-from .widgets.bag_card import BagCard, LABELS as BAG_LABELS
+from .widgets.bag_card import LABELS as BAG_LABELS
 from .widgets.layout import make_scrollable
-from .widgets.survey_card import SurveyCard
 from .widgets.typography import PHASE_STATUS_FONT_POINT_SIZE
 
 
 class DashboardTab(QtWidgets.QWidget):
-    """走行前確認・走行中監視の主画面（screen_function_design.md 6.2節レイアウト）。"""
+    """走行前確認・走行中監視の主画面。"""
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__(parent)
@@ -45,8 +44,7 @@ class DashboardTab(QtWidgets.QWidget):
         self.event_banner_card = EventBannerCard()
         self.manual_ops_card = ManualOpsCard()
         self.node_health_card = NodeHealthCard()
-        self.survey_card = SurveyCard()
-        self.bag_card = BagCard()
+        self.manual_input_card = ManualInputCard()
         # 操作と主要状態は常設し、詳細診断・試験入力は右側で切り替える。
         self.gnss_dropout_alert = QtWidgets.QLabel()
         self.gnss_dropout_alert.setWordWrap(True)
@@ -63,13 +61,7 @@ class DashboardTab(QtWidgets.QWidget):
         self._bag_metric = self._metric(metrics, 'センサログ', '停止中')
         outer.addLayout(metrics)
 
-        # 自律操作のページは常設。試験入力を選んでも開始ボタンを隠さない。
-        self.drive_controls = self.manual_ops_card._tabs.widget(0)
-        self.manual_ops_card._tabs.removeTab(0)
-        self.manual_ops_card.layout().removeWidget(self.manual_ops_card._tabs)
-        self.manual_ops_card.layout().addWidget(self.drive_controls)
-        self.drive_controls.show()
-        self.manual_ops_card.setTitle('走行操作')
+        # 走行操作と試験入力は独立した部品として配置する。
         self.detail_tabs = QtWidgets.QTabWidget()
         system = QtWidgets.QWidget()
         system_layout = QtWidgets.QVBoxLayout(system)
@@ -94,7 +86,7 @@ class DashboardTab(QtWidgets.QWidget):
         notice = QtWidgets.QLabel('試験用の入力を実トピックへ送信します。送信先の実行環境を確認してください。')
         notice.setWordWrap(True)
         input_layout.addWidget(notice)
-        input_layout.addWidget(self.manual_ops_card._tabs)
+        input_layout.addWidget(self.manual_input_card)
         make_scrollable(inputs)
         self.detail_tabs.addTab(inputs, '手動入力')
         body = QtWidgets.QHBoxLayout()
@@ -190,14 +182,13 @@ class DashboardTab(QtWidgets.QWidget):
         """`ConsoleSnapshot` の内容を各カードへ反映する。"""
 
         self._update_metrics(snapshot)
-        self.bag_card.update_state(snapshot.bag_state)
-        self.survey_card.update_state(snapshot.survey_state)
         self._update_phase_header(snapshot)
         self._update_route_follower_card(snapshot)
         self._update_drive_cmd_vel_card(snapshot)
         self._update_gps_pose_card(snapshot)
         self.event_banner_card.update_snapshot(snapshot.event_banners)
         self.manual_ops_card.update_snapshot(snapshot.manual_controls)
+        self.manual_input_card.update_snapshot(snapshot.manual_controls)
         self.manual_ops_card.update_localization_check(snapshot)
         self.node_health_card.update_snapshot(snapshot.health)
 

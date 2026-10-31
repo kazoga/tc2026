@@ -1,4 +1,4 @@
-"""PC版ダッシュボードのrosbag記録操作。"""
+"""ログ記録ページのrosbag記録操作。"""
 from PyQt5 import QtCore, QtWidgets
 from ...core.bag_recorder import BagState
 

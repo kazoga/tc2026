@@ -17,10 +17,10 @@ def test_analysis_is_reached_from_regular_tabs_and_active_log_cannot_be_analysed
     calls = []
     window._open_analysis = lambda *args: calls.append(args)
     window.update_snapshot(ConsoleSnapshot(bag_state=BagState(state='SAVED', output='/saved/bag')))
-    window.rtk_analysis_button.click()
+    window.recording_tab.rtk_analysis_button.click()
     assert calls == [('rtk', '/saved/bag')]
     window.update_snapshot(ConsoleSnapshot(bag_state=BagState(state='RECORDING', output='/active/bag')))
-    assert not window.rtk_analysis_button.isEnabled()
+    assert not window.recording_tab.rtk_analysis_button.isEnabled()
     window.map_creation_tab.route_generation_requested.emit('/map/map_manifest.json')
     assert calls[-1] == ('route', '/map/map_manifest.json')
     assert '公園テスト' not in [window.tab_widget.tabText(i) for i in range(window.tab_widget.count())]
@@ -76,3 +76,28 @@ def test_missing_route_preview_cannot_be_approved(app, tmp_path, monkeypatch):
     assert dialog.route_result is None
     assert not dialog.apply_button.isEnabled()
     dialog.close()
+
+
+def test_closed_analysis_dialogs_are_released_and_all_open_dialogs_close(app):
+    window = MainWindow()
+    first = window._open_analysis('rtk', '')
+    second = window._open_analysis('rtk', '')
+    assert len(window._analysis_dialogs) == 2
+    first.close()
+    assert window._analysis_dialogs == [second]
+    third = window._open_analysis('rtk', '')
+    window.close()
+    assert window._analysis_dialogs == []
+
+
+def test_reject_stops_analysis_process_and_owned_cancel_timer(app):
+    import sys
+    from PyQt5 import QtCore
+    dialog = module.OfflineAnalysisDialog('rtk')
+    dialog.process = QtCore.QProcess(dialog)
+    dialog.process.start(sys.executable, ['-c', 'import time; time.sleep(20)'])
+    assert dialog.process.waitForStarted(2000)
+    dialog.cancel()
+    dialog.reject()
+    assert not dialog.busy
+    assert not dialog._kill_timer.isActive()

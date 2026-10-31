@@ -281,9 +281,7 @@ class LocalizationSensorTab(QtWidgets.QWidget):
         """パネル構成を反映する。
 
         本メソッドはsnapshotポーリングのたびに呼ばれるため、毎回Widgetを作り直すと
-        1秒ごとにグリッド全体のレイアウト再計算と再描画が走る。`ScaledCanvas` は
-        タブ全体を `QGraphicsScene` 上に載せており、この再描画が同じ画面にある
-        `MapView`（`QWebEngineView`）のちらつきにつながる。パネルの構成（順序と
+        1秒ごとにグリッド全体のレイアウト再計算と再描画が走る。パネルの構成（順序と
         `panel_id`）が変わったときだけ作り直し、以降は既存Widgetの内容だけ更新する。
         """
 

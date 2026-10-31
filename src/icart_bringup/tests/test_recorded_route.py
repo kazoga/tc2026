@@ -49,7 +49,8 @@ def test_launch_preserves_selected_route_and_waits_for_start(recorded, tmp_path,
     packages={'icart_bringup':'icart_bringup','route_planner':'route_planner','fast_lio':'FAST_LIO','livox_ros_driver2':'livox_ros_driver2'}
     monkeypatch.setattr(module,'get_package_share_directory',lambda p:str(ROOT/'src'/packages[p]))
     monkeypatch.setenv('ROS_DOMAIN_ID','0')
-    monkeypatch.setattr(module,'site_record_root',lambda site:tmp_path/'maps/inagi')
+    from icart_bringup import record_paths
+    monkeypatch.setattr(record_paths,'site_record_root',lambda site:tmp_path/'maps/inagi')
     context=LaunchContext();context.launch_configurations.update(route_directory=str(recorded),output_root='auto' if automatic else str(tmp_path/'runs'), antenna_baseline_m='0.15', master_forward_m='-0.30')
     action=module.setup(context)[0]
     args=dict(action.launch_arguments)
@@ -80,3 +81,52 @@ def test_launch_preserves_selected_route_and_waits_for_start(recorded, tmp_path,
     assert fusion.observe_gps(0.,np.zeros(3),4,28,.1553,.02**2,.5)
     assert fusion.x is not None
     assert Path(session['projection_params']).read_text()==(recorded/'projection.yaml').read_text() or yaml.safe_load(Path(session['projection_params']).read_text())==yaml.safe_load((recorded/'projection.yaml').read_text())
+
+
+@pytest.mark.parametrize('overrides', [
+    {'antenna_baseline_m': 'nan'},
+    {'antenna_baseline_m': '3'},
+    {'master_forward_m': 'nan'},
+    {'localization_mode': 'unknown'},
+    {'localization_mode': 'icp', 'icp_map_manifest': '/missing/map.json'},
+])
+def test_invalid_run_inputs_leave_no_generated_session(recorded, tmp_path, overrides):
+    from icart_bringup.record_sessions import prepare_recorded_session
+    shares = [ROOT/'src'/name for name in ('icart_bringup', 'route_planner', 'FAST_LIO', 'livox_ros_driver2')]
+    root = tmp_path/'runs'
+    original = (recorded.parent/'session/hardware.yaml').read_bytes()
+    with pytest.raises((ValueError, FileNotFoundError)):
+        prepare_recorded_session(shares, route_directory=recorded, output_root=root, **overrides)
+    assert not root.exists()
+    assert (recorded.parent/'session/hardware.yaml').read_bytes() == original
+
+
+def test_recording_output_failure_preserves_previous_runs(recorded, tmp_path, monkeypatch):
+    from icart_bringup import hardware_core
+    from icart_bringup.record_sessions import prepare_recorded_session
+    shares = [ROOT/'src'/name for name in ('icart_bringup', 'route_planner', 'FAST_LIO', 'livox_ros_driver2')]
+    root = tmp_path/'runs'
+    previous = root/'previous'
+    previous.mkdir(parents=True)
+    (previous/'keep').write_text('original')
+    def fail_write(*args, **kwargs):
+        raise OSError('disk full')
+    monkeypatch.setattr(hardware_core, 'write_yaml', fail_write)
+    with pytest.raises(OSError, match='disk full'):
+        prepare_recorded_session(shares, route_directory=recorded, output_root=root)
+    assert list(root.iterdir()) == [previous]
+    assert (previous/'keep').read_text() == 'original'
+
+
+def test_run_mount_overrides_do_not_change_recorded_hardware(recorded, tmp_path):
+    from icart_bringup.hardware_core import read_yaml
+    from icart_bringup.record_sessions import prepare_recorded_session
+    shares = [ROOT/'src'/name for name in ('icart_bringup', 'route_planner', 'FAST_LIO', 'livox_ros_driver2')]
+    source = recorded.parent/'session/hardware.yaml'
+    original = source.read_bytes()
+    session = prepare_recorded_session(shares, route_directory=recorded, output_root=tmp_path/'runs',
+                                      antenna_baseline_m='0.2', master_forward_m='-0.4')
+    hardware = read_yaml(session.parent/'hardware.yaml')
+    assert hardware['gnss']['slave_behind_master_m'] == .2
+    assert hardware['gnss']['master_forward_m'] == -.4
+    assert source.read_bytes() == original

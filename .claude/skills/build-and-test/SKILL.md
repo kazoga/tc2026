@@ -70,8 +70,9 @@ colcon build
 python3 scripts/run_pytest.py -v
 ```
 
-全体テストではGUIとその他を別のPythonプロセスで実行する。ROS/DDS初期化済みの親から
-GUIテストをforkすると停止するため、全パッケージを1回のpytestへまとめない。
+全体テストではpytest.iniの各対象を別のPythonプロセスで実行する。ROS/DDS初期化済みの親から
+forkする試験がGUI以外にもあるため、全パッケージを1回のpytestへまとめない。
+ICP試験のsmall_gicpとROS通信の隔離条件は `docs/development.md` を参照する。
 
 - 対象パッケージが明確な場合は、以下を使う。
 

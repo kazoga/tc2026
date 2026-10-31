@@ -41,6 +41,7 @@ from visualization_msgs.msg import Marker
 
 from robot_navigator.input_watchdog_core import InputWatchdog
 from robot_navigator.braking import limit_for_stop, validate_limits, driver_compatible
+from robot_navigator.resume_target_gate import ResumeTargetGate
 
 
 @dataclass
@@ -184,9 +185,7 @@ class RobotNavigator(Node):
         self.current_pose: Optional[Pose] = None
         self.current_velocity: Optional[Twist] = None
         self.current_goal: Optional[Pose] = None
-        self._resume_hold_version = None
-        self._resume_started_version = None
-        self._resume_target_after = 0.0
+        self._resume_target_gate = ResumeTargetGate()
         self.obstacle_distance: Optional[float] = None
         self.prev_cmd_vel: Twist = Twist()  # 前回のcmd_vel（odometry代替用）
         self._goal_sequence: int = 0
@@ -328,12 +327,9 @@ class RobotNavigator(Node):
         previous_stamp = self._last_goal_stamp
         stamp_changed = previous_stamp != stamp_tuple
 
-        if getattr(self, '_resume_hold_version', None) is not None:
-            stamp_seconds = stamp_tuple[0] + stamp_tuple[1] * 1e-9
-            if (self._resume_started_version != self._resume_hold_version
-                    or stamp_seconds < self._resume_target_after):
-                return
-            self._resume_hold_version = None
+        stamp_seconds = stamp_tuple[0] + stamp_tuple[1] * 1e-9
+        if not self._resume_target_gate.accept_target(stamp_seconds):
+            return
         self.current_goal = msg.pose
         if stamp_changed:
             self._goal_sequence += 1
@@ -355,9 +351,8 @@ class RobotNavigator(Node):
         """active_route メッセージを受信し、バージョン更新を監視する。"""
         version_value = int(getattr(msg, 'version', 0) or 0)
         if bool(getattr(msg, 'require_manual_start', False)):
-            self._resume_hold_version = version_value
-            self._resume_started_version = None
-            self._resume_target_after = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            self._resume_target_gate.hold(
+                version_value, msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
             self.current_goal = None
             self.integral_w = 0.0
             self.prev_yaw_error = 0.0
@@ -375,9 +370,7 @@ class RobotNavigator(Node):
             self._road_block_release_candidate_route_version = self.current_route_version
 
     def on_resume_follower(self, msg: FollowerState) -> None:
-        if (getattr(self, '_resume_hold_version', None) == msg.route_version
-                and msg.state == 'RUNNING'):
-            self._resume_started_version = msg.route_version
+        self._resume_target_gate.update_follower(msg.route_version, msg.state)
 
     def on_road_blocked(self, msg: Bool) -> None:
         """道路封鎖イベントを受信し、停止制御フラグを更新する。"""

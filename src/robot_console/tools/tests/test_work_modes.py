@@ -62,13 +62,12 @@ def test_saved_map_validation_does_not_accept_damaged_map(app, tmp_path, monkeyp
 def test_saved_bag_loads_matching_session_and_site_output(app, tmp_path, monkeypatch):
     from robot_console.ui_qt.map_creation_tab import MapCreationTab
     from icart_bringup import record_paths
-    import icart_mapping.park_workflow as workflow
+    import icart_mapping.recording_context as workflow
     monkeypatch.setattr(record_paths, 'site_record_root', lambda site: tmp_path/('inagi' if site == '稲城' else 'tsukuba'))
     bag = tmp_path/'tsukuba/20261031/bags/bag_1'; bag.mkdir(parents=True)
     (bag/'metadata.yaml').write_text('test')
     session = bag.parents[1]/'session'
-    def inputs(b, s):
-        assert str(s) == str(session)
+    def inputs(b):
         return dict(bag=b, projection=str(session/'projection.yaml'), hardware=str(session/'hardware.yaml'))
     monkeypatch.setattr(workflow, 'map_inputs', inputs)
     tab = MapCreationTab()
@@ -121,3 +120,50 @@ def test_manual_bag_destination_returns_after_automatic_mode(app):
     card.set_automatic_directory('/maps/tsukuba/capture/bags')
     card.set_automatic_directory(None)
     assert card.directory.text() == '/tmp/user_selected_bags'
+
+
+def test_icp_plan_contains_matching_pair_and_inherited_mount(app):
+    settings=LaunchSettingsTab()
+    settings.configure_recorded_workflow('icart_icp_route',dict(route_directory='/park/route',
+        icp_map_manifest='/park/map/map_manifest.json',antenna_baseline_m='0',master_forward_m=''))
+    assert settings.plan.ordered_profile_ids==['icart_icp_route']
+    state=settings.state_for('icart_icp_route').override_inputs
+    assert state['route_directory']=='/park/route'
+    assert state['icp_map_manifest']=='/park/map/map_manifest.json'
+    assert state['antenna_baseline_m']=='0'
+
+
+def test_survey_destination_tracks_site_and_is_read_only(app):
+    from icart_bringup.record_paths import site_record_root
+    settings = LaunchSettingsTab()
+    settings.configure_recorded_workflow('icart_real_survey', dict(site='稲城', output_root='auto'))
+    for site in ('稲城', 'つくば'):
+        settings._on_argument_changed('icart_real_survey', 'site', site)
+        settings._update_config_panel()
+        field = settings._argument_widgets['output_root']
+        assert field.isReadOnly()
+        assert str(site_record_root(site)) in field.text()
+        assert settings.state_for('icart_real_survey').override_inputs['output_root'] == 'auto'
+
+
+def test_logging_never_shows_map_matching_controls(app):
+    settings = LaunchSettingsTab()
+    settings.configure_recorded_workflow('icart_real_survey', dict(site='稲城', localization_mode='gnss'))
+    settings._update_config_panel()
+    assert 'icp_map_manifest' not in settings._argument_widgets
+    settings._on_argument_changed('icart_real_survey', 'localization_mode', 'icp')
+    assert 'icp_map_manifest' not in settings._argument_widgets
+    settings._on_argument_changed('icart_real_survey', 'localization_mode', 'gnss')
+    assert 'icp_map_manifest' not in settings._argument_widgets
+
+
+def test_recording_plan_keeps_explicit_antenna_height_and_gnss_mode(app):
+    settings = LaunchSettingsTab()
+    changed = []
+    settings.argument_changed.connect(lambda *values: changed.append(values))
+    settings.configure_recorded_workflow('icart_real_survey', dict(
+        site='稲城', localization_mode='gnss', master_height_ground_m='1.120'))
+    assert settings.plan.ordered_profile_ids == ['icart_real_survey']
+    values = settings.state_for('icart_real_survey').override_inputs
+    assert values['master_height_ground_m'] == '1.120'
+    assert ('icart_real_survey', 'localization_mode', 'gnss') in changed

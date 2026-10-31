@@ -1,18 +1,23 @@
 """Job preparation and a cancellable subprocess supervisor."""
 import argparse
+import codecs
 from datetime import datetime
 import hashlib
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
 import signal
 import sqlite3
 import subprocess
 import sys
+import time
 import uuid
 
 import yaml
+
+from .recording_context import session_for_bag
 
 DEFAULTS = dict(
     bag='/media/nkb/TEST/tc2026_20261004_full_course_manual_logging_merged',
@@ -27,6 +32,8 @@ REQUIRED = {
     '/rtk_gps/rtk_status': 'rtk_gps_um982_msgs/msg/RtkStatus',
     '/mid360/livox/imu': 'sensor_msgs/msg/Imu',
     '/mid360/livox/lidar': 'livox_ros_driver2/msg/CustomMsg'}
+WORKER_STOP_GRACE_SEC = 1.0
+WORKER_POLL_SEC = 0.05
 
 
 def check_runtime(settings=None):
@@ -90,9 +97,7 @@ def resolve_recorded_inputs(settings):
     if not bag_value:
         raise ValueError('入力bagフォルダを選択してください')
     bag = Path(bag_value).expanduser().resolve()
-    context = Path(str(bag)+'.context.json')
-    session = (Path(json.loads(context.read_text())['session']).expanduser().resolve()
-               if context.is_file() else bag.parent.parent/'session')
+    session = session_for_bag(bag)
     for key, label in [('projection', '記録時の座標設定'), ('hardware', '記録時の取付設定')]:
         value = str(values.get(key, '')).strip()
         path = Path(value).expanduser().resolve() if value else session/(key+'.yaml')
@@ -163,18 +168,46 @@ def worker_environment(config_path):
     return environment
 
 
+def _signal_group(process, sig):
+    """leader終了後も同じgroupに残った子プロセスへ通知する。"""
+    try:
+        os.killpg(process.pid, sig)
+    except ProcessLookupError:
+        pass
+
+
+def _stream_worker_output(process, log, stop_deadline):
+    """出力が無い間も中止期限を監視し、最終出力まで回収する。"""
+    decoder = codecs.getincrementaldecoder(process.stdout.encoding)(errors='replace')
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ)
+        while selector.get_map() or process.poll() is None:
+            deadline = stop_deadline()
+            if deadline is not None and (process.poll() is not None or time.monotonic() >= deadline):
+                _signal_group(process, signal.SIGKILL)
+            for key, _ in selector.select(WORKER_POLL_SEC):
+                chunk = os.read(key.fd, 65536)
+                text = decoder.decode(chunk, final=not chunk)
+                if text:
+                    log.write(text)
+                    log.flush()
+                    print(text, end='', flush=True)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+
+
 def run(config_path):
     path = Path(config_path).resolve()
     cancelled = False
+    stop_deadline = None
     process = None
     def stop(*_):
-        nonlocal cancelled
+        nonlocal cancelled, stop_deadline
         cancelled = True
-        if process is not None and process.poll() is None:
-            try:
-                os.killpg(process.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
+        if stop_deadline is None:
+            stop_deadline = time.monotonic() + WORKER_STOP_GRACE_SEC
+        if process is not None:
+            _signal_group(process, signal.SIGTERM)
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         with (path.parent/'build.log').open('w') as log:
@@ -183,9 +216,7 @@ def run(config_path):
                 stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
             if cancelled:
                 stop()
-            for line in process.stdout:
-                log.write(line); log.flush()
-                print(line, end='', flush=True)
+            _stream_worker_output(process, log, lambda: stop_deadline)
             code = process.wait()
         status_path = path.parent/'status.json'
         status = json.loads(status_path.read_text())
@@ -200,9 +231,11 @@ def run(config_path):
         atomic_json(path.parent/'status.json', dict(state='failed', phase='起動失敗', percent=0, error=str(error)))
         raise
     finally:
-        if process is not None and process.poll() is None:
-            os.killpg(process.pid, signal.SIGKILL)
-            process.wait()
+        if process is not None:
+            if cancelled or process.poll() is None:
+                _signal_group(process, signal.SIGKILL)
+                process.wait()
+            process.stdout.close()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
 

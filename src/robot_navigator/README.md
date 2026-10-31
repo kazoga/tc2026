@@ -174,8 +174,17 @@ icart_bringupの共通実機profileは1秒を設定する。手動速度系に�
 
 ## 開始点設定時の待機
 
+`resume_target_gate.py` の `ResumeTargetGate` が、開始待ちの世代、開始を受理した世代、
+目標に要求する発行時刻を保持する。ROSノードはメッセージをこの判定へ渡し、
+目標破棄・PID初期化・ゼロ速度の発行を担当する。判定クラス自体は速度指令を出さない。
+
 `active_route.require_manual_start=true` を受信すると以前の目標を破棄し、速度ゼロを出力する。
 同じルート世代の `follower_state=RUNNING` と、そのルート発行時刻以降の目標を受け取るまで
 目標を受理しない。開始待ちの間に以前の目標へ戻ることを防ぐ。待機中の状態通知は
 `waiting_input` とする。これは開始点設定に対する待機処理であり、通常追従中の
 follower停止・ERROR・FINISHEDを受けて目標を失効させる機能ではない。
+
+ルート発行時刻と等しい目標は受理する。待機解除後は通常の目標受理へ戻り、
+新しい開始点設定を受けると開始通知を再び待つ。境界・通知順序・世代の入替えは
+`tests/test_resume_target_gate.py`、ROSメッセージからの反映は
+`tests/test_navigator_selected_start.py` で確認する。

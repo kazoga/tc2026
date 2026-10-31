@@ -21,7 +21,7 @@ from robot_console.core.snapshot_model import (
 )
 from robot_console.ui_qt.dashboard_tab import DashboardTab
 from robot_console.ui_qt.widgets.event_banner_card import EventBannerCard, sort_by_priority
-from robot_console.ui_qt.widgets.manual_ops_card import SIG_RECOG_GO, ManualOpsCard
+from robot_console.ui_qt.widgets.manual_ops_card import SIG_RECOG_GO, ManualInputCard, ManualOpsCard
 from robot_console.ui_qt.widgets.node_health_card import NodeHealthCard, sort_health_summaries
 
 
@@ -206,15 +206,13 @@ def test_manual_ops_card_manual_start_signal_needs_no_confirmation(qt_app):
     received = []
     card.manual_start_requested.connect(received.append)
 
-    manual_start_tab = card._tabs.widget(0)
-    send_button = manual_start_tab.findChildren(QtWidgets.QPushButton)[0]
-    send_button.click()
+    card._start_button.click()
 
     assert received == [True]
 
 
 def test_manual_ops_card_sig_recog_signal_defaults_to_go(qt_app):
-    card = ManualOpsCard()
+    card = ManualInputCard()
     received = []
     card.sig_recog_requested.connect(received.append)
 
@@ -224,7 +222,7 @@ def test_manual_ops_card_sig_recog_signal_defaults_to_go(qt_app):
 
 
 def test_manual_ops_card_road_blocked_false_needs_no_confirmation(qt_app):
-    card = ManualOpsCard()
+    card = ManualInputCard()
     received = []
     card.road_blocked_requested.connect(received.append)
 
@@ -240,7 +238,7 @@ def test_manual_ops_card_road_blocked_true_requires_confirmation(qt_app, monkeyp
         'question',
         staticmethod(lambda *args, **kwargs: QtWidgets.QMessageBox.No),
     )
-    card = ManualOpsCard()
+    card = ManualInputCard()
     received = []
     card.road_blocked_requested.connect(received.append)
 
@@ -256,7 +254,7 @@ def test_manual_ops_card_obstacle_hint_start_emits_after_confirmation(qt_app, mo
         'question',
         staticmethod(lambda *args, **kwargs: QtWidgets.QMessageBox.Yes),
     )
-    card = ManualOpsCard()
+    card = ManualInputCard()
     received = []
     card.obstacle_hint_override_requested.connect(lambda *args: received.append(args))
 
@@ -282,7 +280,9 @@ def test_manual_ops_card_update_snapshot_reflects_manual_controls(qt_app):
 
     assert card._manual_start_value_label.text() == 'True'
     assert card._manual_start_time_label.text() == '12:00:00'
-    assert card._road_blocked_source_label.text() == 'external'
+    inputs = ManualInputCard()
+    inputs.update_snapshot(ManualControlsView(road_blocked_source='external'))
+    assert inputs._road_blocked_source_label.text() == 'external'
 
 
 def test_gnss_dropout_alert_is_on_dashboard_and_marks_stale(qt_app):

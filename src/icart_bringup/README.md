@@ -52,6 +52,7 @@ GNSS/LIO融合で手動記録し、既存のICP地図を必要としない。
 ログ記録はGNSS/LIO融合専用で、ICP指定はエラーとする。ICP地図照合は自律走行の `icp_route.launch.py` で使う。
 `output_root=auto` の保存先は場所に応じた `maps/inagi/日時/` または `maps/tsukuba/日時/`。
 起動ごとに新規ディレクトリを作成し、設定は `session/`、任意の経路採取は `survey/` に保存する。
+設定・経路の検査に失敗した場合は保存や起動へ進まない。保存中にエラーが起きた場合は原因を解消して再実行する。
 GUIの「ログ記録」でbag保存を開始・終了する。起動だけではbag記録は始まらない。
 既存sessionを渡す `survey.launch.py` はそのsessionの方式を使い、未指定はGNSS融合。
 route_surveyの比較表示では、GNSS単独軌跡と自己位置推定軌跡を切替できる。

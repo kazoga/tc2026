@@ -63,4 +63,5 @@ UIの通常終了・SIGINT/SIGTERM終了時にも停止処理を行う。
 画像データと元時刻の保持、元画像の高頻度配信、入力停止後の重複抑止を確認する。
 記録後はmetadata.yamlと必要トピックのメッセージを確認する。
 実機センサ一式の帯域・保存媒体性能・長時間保存は実構成で検証する。
-実装はcore/bag_recorder.py、Qt表示はui_qt/widgets/bag_card.pyに配置する。
+記録プロセスはcore/bag_recorder.py、記録操作・保存先・session関連付けはui_qt/recording_tab.py、
+状態表示の部品はui_qt/widgets/bag_card.pyに配置する。

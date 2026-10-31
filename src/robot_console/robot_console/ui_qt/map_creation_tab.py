@@ -145,11 +145,9 @@ class MapCreationTab(QtWidgets.QWidget):
         if not bag:
             return
         try:
-            from icart_mapping.park_workflow import map_inputs
+            from icart_mapping.recording_context import map_inputs
             path = Path(bag)
-            context = Path(bag+'.context.json')
-            session = json.loads(context.read_text())['session'] if context.is_file() else path.parents[1]/'session'
-            settings = map_inputs(bag, session)
+            settings = map_inputs(bag)
             from icart_bringup.record_paths import site_record_root
             for site in ('稲城', 'つくば'):
                 root = site_record_root(site)

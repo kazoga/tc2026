@@ -2,14 +2,27 @@
 from datetime import datetime
 from pathlib import Path
 from ament_index_python.packages import get_package_prefix
+from .gnss_config import normalize_site
 
 
 def site_record_root(site):
-    names = {'稲城': 'inagi', 'つくば': 'tsukuba'}
-    if site not in names:
-        raise ValueError('記録する場所（稲城／つくば）を選択してください')
-    workspace = Path(get_package_prefix('icart_bringup')).parent.parent
-    return workspace / 'maps' / names[site]
+    site_id = normalize_site(site)
+    prefix = Path(get_package_prefix('icart_bringup'))
+    # isolated: <workspace>/<install-base>/icart_bringup
+    # merged:   <workspace>/<install-base>
+    layout_file = prefix/'.colcon_install_layout'
+    merged = layout_file.is_file() and layout_file.read_text().strip() == 'merged'
+    install_base = prefix.parent if prefix.name == 'icart_bringup' and not merged else prefix
+    return install_base.parent / 'maps' / site_id
+
+
+def resolve_record_root(site, output_root='auto', *, running=False):
+    """明示した親ディレクトリを優先し、自動保存だけ場所別にまとめる。"""
+    value = str(output_root).strip()
+    if value and value != 'auto':
+        return Path(value).expanduser().resolve()
+    root = site_record_root(site)
+    return root/'runs' if running else root
 
 
 def create_record_directory(root):

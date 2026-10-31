@@ -13,17 +13,23 @@ def localization_settings(data, mode='', manifest='', backend=''):
     manifest = manifest or data.get('icp_map_manifest', '')
     if not manifest:
         raise ValueError('ICP走行にはicp_map_manifestが必要です')
+    if not data.get('hardware_config'):
+        raise ValueError('ICP走行にはセンサ取付位置のhardware_configが必要です')
+    parameters = icp_parameters(load_projection_config_from_yaml(data['projection_params']),
+                                read_yaml(Path(data['hardware_config'])), manifest,
+                                backend or data.get('icp_backend_python_path', ''))
+    return mode, parameters
+
+
+def icp_parameters(projection, hardware, manifest, backend=''):
+    """保存前のセッション内容にも適用する地図整合検査と取付変換。"""
+    if not manifest:
+        raise ValueError('ICP走行にはicp_map_manifestが必要です')
     from icp_localization.registration import load_manifest
-    projection = load_projection_config_from_yaml(data['projection_params'])
     manifest = str(Path(manifest).expanduser().resolve())
     load_manifest(manifest, vars(projection))
-    if data.get('hardware_config'):
-        hardware = read_yaml(Path(data['hardware_config']))
-        geo = geometry(hardware)
-        mount = dict(base_imu_xyz=geo['imu'], base_imu_rpy_deg=geo['rpy_deg'],
-                     antenna_xyz=geo['master'], gnss_heading_offset_deg=float(hardware['gnss']['heading_offset_deg']))
-    else:
-        raise ValueError('ICP走行にはセンサ取付位置のhardware_configが必要です')
+    geo = geometry(hardware)
+    mount = dict(base_imu_xyz=geo['imu'], base_imu_rpy_deg=geo['rpy_deg'],
+                 antenna_xyz=geo['master'], gnss_heading_offset_deg=float(hardware['gnss']['heading_offset_deg']))
     # UM982 NavSatFix共分散はHDOPの参考換算値で、受信機の実測標準偏差ではない。
-    return mode, dict(mount, map_manifest=manifest, gnss_seed_quality='fix_hdop',
-                      backend_python_path=backend or data.get('icp_backend_python_path', ''))
+    return dict(mount, map_manifest=manifest, gnss_seed_quality='fix_hdop', backend_python_path=backend)

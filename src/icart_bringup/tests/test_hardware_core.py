@@ -1,4 +1,4 @@
-"""昨年度の構成・新しいアンテナ幾何・地域選択・実機起動の接続を検証する。"""
+"""接続構成・アンテナ幾何・地域選択・実機起動の接続を検証する。"""
 import importlib.util
 from pathlib import Path
 
@@ -196,3 +196,27 @@ def test_main_antenna_forward_offset_is_absolute_and_legacy_is_preserved():
     config['gnss']['master_forward_m'] = float('nan')
     with pytest.raises(ValueError, match='主アンテナ'):
         geometry(config)
+
+
+def test_missing_template_is_rejected_before_session_is_created(tmp_path):
+    output = tmp_path/'session'
+    with pytest.raises(FileNotFoundError):
+        prepare_real(SHARE, ROOT/'src/route_planner', tmp_path/'missing_fastlio',
+                     ROOT/'src/livox_ros_driver2', output, 'inagi')
+    assert not output.exists()
+
+
+def test_failed_session_write_cleans_only_its_new_directory(tmp_path, monkeypatch):
+    from icart_bringup import hardware_core
+    output = tmp_path/'session'
+    previous = tmp_path/'existing'
+    previous.mkdir()
+    (previous/'keep').write_text('original')
+    def fail_write(*args, **kwargs):
+        raise OSError('disk full')
+    monkeypatch.setattr(hardware_core, 'write_yaml', fail_write)
+    with pytest.raises(OSError, match='disk full'):
+        prepare_real(SHARE, ROOT/'src/route_planner', ROOT/'src/FAST_LIO',
+                     ROOT/'src/livox_ros_driver2', output, 'inagi')
+    assert not output.exists()
+    assert (previous/'keep').read_text() == 'original'

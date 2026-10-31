@@ -3,9 +3,17 @@
 SITE_NAMES = {'稲城': 'inagi', 'つくば': 'tsukuba', 'inagi': 'inagi', 'tsukuba': 'tsukuba'}
 
 
-def resolve_selection(catalog, site, station):
+def normalize_site(site):
+    """GUI表示名と保存済みIDを共通の場所IDへ正規化する。"""
     site_id = SITE_NAMES.get(site)
-    if site_id is None or site_id not in catalog['sites']:
+    if site_id is None:
+        raise ValueError('起動・設定で場所（稲城／つくば）を選択してください')
+    return site_id
+
+
+def resolve_selection(catalog, site, station):
+    site_id = normalize_site(site)
+    if site_id not in catalog['sites']:
         raise ValueError('起動・設定で場所（稲城／つくば）を選択してください')
     region = catalog['sites'][site_id]
     if station in ('地域の既定局', '', None):

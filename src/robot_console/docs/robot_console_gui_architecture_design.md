@@ -15,7 +15,11 @@ Qt表示・ROS通信・状態集約・HTTP配信を分離し、画面からROS�
 | core/freshness.py、operation_phase.py、event_builder.py | 鮮度・運行フェーズ・イベントの導出 |
 | core/launch_manager.py、launch_profile.py、log_manager.py | profile起動・停止・ログ |
 | core/bag_recorder.py | bag記録プロセスと保存状態 |
-| ui_qt/ | MainWindow、各タブ、各カード |
+| ui_qt/main_window.py | 各画面の生成、Snapshot配布、地図・ルート・解析の画面間接続 |
+| ui_qt/recording_tab.py | bag・採取の表示と操作、保存先、自動記録時のsession関連付け |
+| ui_qt/dashboard_tab.py | 運行状態、走行操作、試験入力、ノード状態 |
+| ui_qt/widgets/manual_ops_card.py | 常設のManualOpsCardと、独立した試験入力ManualInputCard |
+| ui_qt/ | 起動設定・地図作成・センサ等の各タブと表示部品 |
 | web/ | 読取専用HTTP、JSON整形、ブラウザ表示 |
 
 ## データの流れ
@@ -59,7 +63,11 @@ stdout/stderrをログへ集約し、終了状態をSnapshotへ反映する。
 [画面仕様](robot_console_gui_screen_function_design.md)の8タブを使う。
 MainWindowは通常のQtレイアウトを使い、詳細ページはwidgets/layout.pyのスクロール領域を持つ。
 運行の走行操作は常設し、試験入力は独立した領域へ配置する。
-ログ記録の開始はMainWindowからBagRecorderへ渡し、sessionとbagの対応を.context.jsonへ保存する。
+RecordingTabはBagCard・SurveyCardを所有し、Snapshotから記録と採取の状態を更新する。
+記録開始はRecordingTabからCoreのBagRecorderへ渡し、sessionとbagの対応を.context.jsonへ保存する。
+MainWindowは保存bagを地図作成一覧へ通知し、RTK評価の要求を解析画面へ渡す。
+運行画面はbagの状態要約だけを表示し、記録画面の部品を生成・更新しない。
+走行操作と試験入力は独立したウィジェットで、詳細画面の切替でも開始・再開操作を常設する。
 入力途絶はfreshnessとして表示し、未受信値をゼロや正常値に置換しない。
 フォロワRUNNING/AVOIDINGを新鮮に受信していれば、開始操作を観測し損ねても運行表示に反映する。
 開始指令を推測して再送しない。
@@ -89,10 +97,12 @@ MapCreationTabはicart_mappingで入力を検査し、QProcessで専用ジョブ
 走行指令・稼働中ノード・現在の経路は変更しない。
 
 OfflineAnalysisDialogはログ記録タブからRTK評価、完成地図からルート・幅候補の生成を提供する。
-QProcessでicart_mapping.park_workflowを実行し、結果の俯瞰と要約を表示する。
+QProcessでicart_mapping.offlineを実行し、結果の俯瞰と要約を表示する。
+記録時sessionの解決と検査はicart_mapping.recording_context、経路の生成・結果検査は
+icart_mapping.route_generationへ集約する。地図作成画面と解析画面は同じ記録対応を参照する。
 幅の採用と起動設定への反映は確認チェック後に有効にし、反映時に保存結果を再検査する。
 MainWindowは記録・走行構成の停止を確認してLaunchSettingsTab.configure_recorded_workflowへ渡す。
-解析用プロセスはGUI終了時に終了する。
+解析用プロセスは画面を閉じた時とGUI終了時に終了する。閉じた解析画面は参照とQtオブジェクトを解放する。
 
 ICP開始条件はcore/icp_readiness.pyへ集約し、通常開始・近傍開始・Coreからの送信に適用する。
 GUI管理の稼働方式を優先し、管理外ICPは受信した診断から識別する。拒否した要求を保持しない。

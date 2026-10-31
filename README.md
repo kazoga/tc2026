@@ -1,6 +1,7 @@
 # tc2026
 
 ROS 2 Jazzy ワークスペース。初めて読む場合は[システム構成](docs/次期システム_アーキテクチャ検討レポート.md)から参照する。
+[文書一覧](docs/README.md)に操作・設計の入口、[開発と検証](docs/development.md)に環境と試験手順をまとめる。
 
 ## つくばチャレンジ2026の公式情報
 
@@ -285,17 +286,8 @@ ros2 run icart_bringup run_digital_twin --output log/digital_twin/session01 --st
 - [シミュレーション](src/obstacle_route_sim/README.md): 地形・センサ生成と評価
 - [検証用経路](src/route_planner/routes/tsukuba2026_digital_twin/README.md): 未測量の試験データ
 
-全体テストは `python3 scripts/run_pytest.py -v` で実行する。対象は `pytest.ini` の
-`testpaths` から取得する。ROS 環境とビルド済み `install/setup.bash` を読み込み、
-有効な venv で実行する。GUI とその他を別の Python プロセスで実行し、DDS 初期化後の
-fork による停止を避ける。各グループが600秒を超えた場合は失敗とする。
-単一パッケージは `python3 -m pytest src/<package>/tests`（robot_console は
-`src/robot_console/tools/tests`）で実行できる。
-GUI テストには Qt WebEngine と pytest-forked、地形生成には Node.js が必要。
-地理地形の生成には `src/obstacle_route_sim/tools/terrain3d` で `npm ci` も実行する。
-通常 install のツールを使う場合は、
-`npm ci --prefix "$(ros2 pkg prefix obstacle_route_sim)/lib/obstacle_route_sim/terrain3d"`
-で実行先へ依存を導入する。`node_modules` は Git と colcon の配布対象から除外する。
+全体テストは `python scripts/run_pytest.py -q` で、`pytest.ini` の各対象を別プロセスで実行する。
+ICPライブラリ、GUI、Node.jsの依存とROS通信の隔離条件は[開発と検証](docs/development.md)を参照する。
 
 ## ライセンス
 
