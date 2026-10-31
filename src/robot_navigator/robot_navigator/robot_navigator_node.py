@@ -36,7 +36,7 @@ from geometry_msgs.msg import Pose, Point
 from nav_msgs.msg import Odometry
 from sensor_msgs.msg import LaserScan
 from std_msgs.msg import Bool
-from tc_route_msgs.msg import ObstacleAvoidanceHint, Route, MotionLimits
+from tc_route_msgs.msg import ObstacleAvoidanceHint, Route, MotionLimits, NavigationStatus, FollowerState
 from visualization_msgs.msg import Marker
 
 from robot_navigator.input_watchdog_core import InputWatchdog
@@ -184,6 +184,9 @@ class RobotNavigator(Node):
         self.current_pose: Optional[Pose] = None
         self.current_velocity: Optional[Twist] = None
         self.current_goal: Optional[Pose] = None
+        self._resume_hold_version = None
+        self._resume_started_version = None
+        self._resume_target_after = 0.0
         self.obstacle_distance: Optional[float] = None
         self.prev_cmd_vel: Twist = Twist()  # 前回のcmd_vel（odometry代替用）
         self._goal_sequence: int = 0
@@ -211,6 +214,7 @@ class RobotNavigator(Node):
             depth=10,
         )
         self.cmd_pub = self.create_publisher(Twist, cmd_vel_topic, pub_qos)
+        self.control_status_pub = self.create_publisher(NavigationStatus, 'navigation_status', 10)
 
         # Marker は 1 深度で十分
         marker_qos = QoSProfile(
@@ -232,6 +236,7 @@ class RobotNavigator(Node):
             depth=1,
         )
         self.create_subscription(Route, active_route_topic, self.on_active_route, route_qos)
+        self.create_subscription(FollowerState, 'follower_state', self.on_resume_follower, 10)
         if self.obstacle_distance_mode == 'scan':
             self.create_subscription(LaserScan, scan_topic, self.on_scan, qos_profile_sensor_data)
         else:
@@ -323,6 +328,12 @@ class RobotNavigator(Node):
         previous_stamp = self._last_goal_stamp
         stamp_changed = previous_stamp != stamp_tuple
 
+        if getattr(self, '_resume_hold_version', None) is not None:
+            stamp_seconds = stamp_tuple[0] + stamp_tuple[1] * 1e-9
+            if (self._resume_started_version != self._resume_hold_version
+                    or stamp_seconds < self._resume_target_after):
+                return
+            self._resume_hold_version = None
         self.current_goal = msg.pose
         if stamp_changed:
             self._goal_sequence += 1
@@ -343,6 +354,15 @@ class RobotNavigator(Node):
     def on_active_route(self, msg: Route) -> None:
         """active_route メッセージを受信し、バージョン更新を監視する。"""
         version_value = int(getattr(msg, 'version', 0) or 0)
+        if bool(getattr(msg, 'require_manual_start', False)):
+            self._resume_hold_version = version_value
+            self._resume_started_version = None
+            self._resume_target_after = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            self.current_goal = None
+            self.integral_w = 0.0
+            self.prev_yaw_error = 0.0
+            self.prev_cmd_vel = Twist()
+            self.cmd_pub.publish(Twist())
         self.current_route_version = version_value if version_value > 0 else None
         if not self._road_block_active or self.current_route_version is None:
             return
@@ -353,6 +373,11 @@ class RobotNavigator(Node):
 
         if self.current_route_version != self._road_block_route_version:
             self._road_block_release_candidate_route_version = self.current_route_version
+
+    def on_resume_follower(self, msg: FollowerState) -> None:
+        if (getattr(self, '_resume_hold_version', None) == msg.route_version
+                and msg.state == 'RUNNING'):
+            self._resume_started_version = msg.route_version
 
     def on_road_blocked(self, msg: Bool) -> None:
         """道路封鎖イベントを受信し、停止制御フラグを更新する。"""
@@ -472,6 +497,7 @@ class RobotNavigator(Node):
             self.prev_yaw_error = 0.0
             self.prev_cmd_vel = Twist()
             self.cmd_pub.publish(Twist())
+            RobotNavigator.publish_control_status(self, Twist(), 'input_stale', ','.join(stale))
             return
         if self._stale_inputs:
             self.get_logger().info('自己位置・odom の受信が復帰しました')
@@ -493,6 +519,9 @@ class RobotNavigator(Node):
 
         # 指令を発行
         self.cmd_pub.publish(cmd_vel)
+        RobotNavigator.publish_control_status(self, cmd_vel,
+            'obstacle_stop' if dbg['obstacle_stop'] else
+            'target_reached' if dbg['target_reached'] else 'tracking')
 
         # 前回のcmd_velを保存（odometryがない場合の代替用）
         self.prev_cmd_vel = cmd_vel
@@ -521,6 +550,7 @@ class RobotNavigator(Node):
             throttle_duration_sec=5.0,
         )
         self.cmd_pub.publish(Twist())
+        RobotNavigator.publish_control_status(self, Twist(), 'waiting_input')
 
     def _publish_stop_for_road_block(self) -> None:
         """道路封鎖対応の停止指令と状況ログを出力する。"""
@@ -538,6 +568,20 @@ class RobotNavigator(Node):
             throttle_duration_sec=1.0,
         )
         self.cmd_pub.publish(Twist())
+        RobotNavigator.publish_control_status(self, Twist(), 'road_blocked')
+
+    def publish_control_status(self, cmd, state, reason='') -> None:
+        """Report the selected control decision without affecting the command."""
+        publisher = getattr(self, 'control_status_pub', None)
+        if publisher is None:
+            return
+        message = NavigationStatus()
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.state = state
+        message.reason = reason
+        message.commanded_linear_x = float(cmd.linear.x)
+        message.commanded_angular_z = float(cmd.angular.z)
+        publisher.publish(message)
 
     def _should_stop_due_to_road_block(self) -> bool:
         """道路封鎖イベントによる停止継続が必要か判定する。"""
@@ -764,11 +808,16 @@ class RobotNavigator(Node):
         v_scaled = limit_for_stop(v_scaled, v_current, previous_speed,
                                   distance_error, self.max_decel_v, delay)
 
+        obstacle_limited_stop = False
         if self.obstacle_distance is not None:
+            before_obstacle_limit = v_scaled
             v_scaled = limit_for_stop(
                 v_scaled, v_current, previous_speed,
                 self.obstacle_distance - self.min_obstacle_distance,
                 self.max_decel_v, delay)
+            obstacle_limited_stop = (not within_pos_tolerance and v_scaled == 0.0
+                                     and (before_obstacle_limit > 0.0 or
+                                          self.obstacle_distance <= self.min_obstacle_distance))
             if v_scaled == 0.0 and abs(yaw_error) <= self.ang_tol:
                 w_desired = 0.0
 
@@ -803,6 +852,8 @@ class RobotNavigator(Node):
             'angle_scaling': float(angle_scaling),
             'v_desired_scaled': float(v_scaled),
             'obstacle_distance': (None if self.obstacle_distance is None else float(self.obstacle_distance)),
+            'obstacle_stop': bool(obstacle_limited_stop and abs(w_desired) < 1e-6),
+            'target_reached': bool(within_pos_tolerance and abs(yaw_error) <= self.ang_tol),
         }
         return cmd, dbg
 

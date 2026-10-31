@@ -24,6 +24,7 @@ def _make_tab() -> LaunchSettingsTab:
 def test_tab_loads_all_profiles_grouped_by_category(qt_app):
     tab = _make_tab()
 
+    assert 'robot_voice' in {p.profile_id for p in tab._profiles}
     assert 'icart_icp_route' in {p.profile_id for p in tab._profiles}
     assert 'icart_fused_stack' in {p.profile_id for p in tab._profiles}
     assert tab._tree.topLevelItemCount() == len({p.category for p in tab._profiles})
@@ -83,10 +84,10 @@ def test_apply_preset_with_existing_plan_requires_confirmation(qt_app, monkeypat
 def test_apply_preset_public_method_sets_combos_and_applies(qt_app):
     tab = _make_tab()
 
-    tab.apply_preset('シミュレーション', '手動走行')
+    tab.apply_preset('シミュレーション', 'ログ記録')
 
     assert tab._environment_combo.currentText() == 'シミュレーション'
-    assert tab._drive_mode_combo.currentText() == '手動走行'
+    assert tab._drive_mode_combo.currentText() == 'ログ記録'
     assert tab.plan.ordered_profile_ids == ['obstacle_route_sim', 'drive_mode_manager']
 
 
@@ -232,7 +233,7 @@ def test_plan_changed_emitted_on_checkbox_toggle(qt_app):
 def test_plan_changed_emitted_on_apply_preset(qt_app):
     tab = _make_tab()
     tab._environment_combo.setCurrentText('シミュレーション')
-    tab._drive_mode_combo.setCurrentText('手動走行')
+    tab._drive_mode_combo.setCurrentText('ログ記録')
 
     received = []
     tab.plan_changed.connect(lambda: received.append(True))
@@ -245,10 +246,10 @@ def test_plan_changed_emitted_on_apply_preset(qt_app):
 def test_environment_and_drive_mode_properties_reflect_combo_selection(qt_app):
     tab = _make_tab()
     tab._environment_combo.setCurrentText('シミュレーション')
-    tab._drive_mode_combo.setCurrentText('手動走行')
+    tab._drive_mode_combo.setCurrentText('ログ記録')
 
     assert tab.environment == 'シミュレーション'
-    assert tab.drive_mode == '手動走行'
+    assert tab.drive_mode == 'ログ記録'
 
 
 def test_profiles_by_id_exposes_loaded_profiles(qt_app):
@@ -284,12 +285,12 @@ def test_business_mode_changed_emitted_on_combo_selection(qt_app):
     tab._environment_combo.setCurrentText('シミュレーション')
     tab._drive_mode_combo.setCurrentText('自律走行')
 
-    assert received == [('シミュレーション', '手動走行'), ('シミュレーション', '自律走行')]
+    assert received == [('シミュレーション', 'ログ記録'), ('シミュレーション', '自律走行')]
 
 
 def test_real_manual_plan_has_site_and_output_controls(qt_app):
     tab = _make_tab()
-    tab.apply_preset('実機', '手動走行')
+    tab.apply_preset('実機', 'ログ記録')
     assert tab.plan.ordered_profile_ids == ['icart_real_survey']
     tab._select_plan_row_for('icart_real_survey')
     assert isinstance(tab._argument_widgets['site'], QtWidgets.QComboBox)
@@ -308,7 +309,7 @@ def test_manual_localization_preset_changes_reach_launch_core(qt_app, monkeypatc
     tab = LaunchSettingsTab()
     core = ConsoleCore()
     tab.argument_changed.connect(core.update_launch_override)
-    for environment, mode in [('実機（融合）', 'gnss'), ('実機', 'icp'), ('実機（ICP）', 'icp')]:
-        tab.apply_preset(environment, '手動走行')
+    for environment, mode in [('実機（融合）', 'gnss'), ('実機', 'gnss'), ('実機（ICP）', 'gnss')]:
+        tab.apply_preset(environment, 'ログ記録')
         assert tab.state_for('icart_real_survey').override_inputs['localization_mode'] == mode
         assert core._launch_states['icart_real_survey'].override_inputs['localization_mode'] == mode

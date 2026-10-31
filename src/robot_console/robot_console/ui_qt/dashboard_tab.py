@@ -11,6 +11,7 @@ from __future__ import annotations
 from ..core.gnss_display import ntrip_summary, FRESH
 from ..core.freshness import FreshnessLevel
 
+import math
 from typing import Optional
 
 from PyQt5 import QtWidgets
@@ -18,15 +19,16 @@ from PyQt5 import QtWidgets
 from robot_console.core.route_adapter import traveled_waypoint_count
 from robot_console.core.snapshot_model import ConsoleSnapshot
 
-from .widgets.color_rules import freshness_color, phase_color, rtk_state_color, ntrip_color
+from .widgets.color_rules import freshness_color, phase_color, rtk_state_color, ntrip_color, severity_color
 from .widgets.event_banner_card import EventBannerCard, sort_by_priority
 from .widgets.launch_control_card import LaunchControlCard
 from .widgets.manual_ops_card import ManualOpsCard
 from .widgets.node_health_card import NodeHealthCard
 from .widgets.status_card import StatusCard, set_label_color
-from .widgets.bag_card import BagCard
+from .widgets.bag_card import BagCard, LABELS as BAG_LABELS
+from .widgets.layout import make_scrollable
 from .widgets.survey_card import SurveyCard
-from .widgets.typography import PHASE_DETAIL_FONT_POINT_SIZE, PHASE_STATUS_FONT_POINT_SIZE
+from .widgets.typography import PHASE_STATUS_FONT_POINT_SIZE
 
 
 class DashboardTab(QtWidgets.QWidget):
@@ -45,97 +47,105 @@ class DashboardTab(QtWidgets.QWidget):
         self.node_health_card = NodeHealthCard()
         self.survey_card = SurveyCard()
         self.bag_card = BagCard()
-        self.drive_cmd_vel_card.form_layout.addRow(self.bag_card)
-
-        # 右列（起動操作→Node Health）と「操作が上・状態表示が下」の並びを
-        # 揃えるため、左列もManual Ops（操作）を上、Event（状態表示）を下に
-        # 縦積みする。EventはHISTORY表示までで内容量が決まり大きな領域を
-        # 必要としないため、余白はManual Opsの操作領域に充てる。
-        event_and_manual_ops_column = QtWidgets.QWidget()
-        event_and_manual_ops_layout = QtWidgets.QVBoxLayout(event_and_manual_ops_column)
-        event_and_manual_ops_layout.setContentsMargins(0, 0, 0, 0)
-        event_and_manual_ops_layout.addWidget(self.manual_ops_card, 1)
-        event_and_manual_ops_layout.addWidget(self.event_banner_card)
-
-        # 起動操作カードはノード起動・停止の操作、Node Healthカードはその結果
-        # としての稼働状況表示であり、機能的に対になる。そのため両者を同じ列に
-        # 縦積みし、起動操作カードを常に見えるコンパクトな高さに保ちつつ、
-        # 空いた高さはNode Healthカードのチップ表示領域に充てる。
-        launch_and_health_column = QtWidgets.QWidget()
-        launch_and_health_layout = QtWidgets.QVBoxLayout(launch_and_health_column)
-        launch_and_health_layout.setContentsMargins(0, 0, 0, 0)
-        launch_and_health_layout.addWidget(self.launch_control_card)
-        launch_and_health_layout.addWidget(self.node_health_card, 1)
-
-        grid = QtWidgets.QGridLayout(self)
+        # 操作と主要状態は常設し、詳細診断・試験入力は右側で切り替える。
         self.gnss_dropout_alert = QtWidgets.QLabel()
         self.gnss_dropout_alert.setWordWrap(True)
-        self.gnss_dropout_alert.setMinimumHeight(40)
-        grid.addWidget(self.gnss_dropout_alert, 0, 0, 1, 3)
-        grid.addWidget(self._phase_header_group, 1, 0, 1, 3)
-        grid.addWidget(self.route_follower_card, 2, 0)
-        grid.addWidget(self.drive_cmd_vel_card, 2, 1)
-        grid.addWidget(self.gps_pose_card, 2, 2)
-        grid.addWidget(event_and_manual_ops_column, 3, 0)
-        grid.addWidget(launch_and_health_column, 3, 1, 1, 2)
-        for column in range(3):
-            grid.setColumnStretch(column, 1)
-        grid.setRowStretch(3, 1)
-        grid.setRowStretch(2, 1)
+        outer = QtWidgets.QVBoxLayout(self)
+        outer.setContentsMargins(16, 12, 16, 12)
+        outer.setSpacing(10)
+        outer.addWidget(self.gnss_dropout_alert)
+        outer.addWidget(self._phase_header_group)
+
+        metrics = QtWidgets.QHBoxLayout()
+        self._speed_metric = self._metric(metrics, '出力速度指令', '受信待ち')
+        self._route_metric = self._metric(metrics, 'ルート進捗', 'ルート未受信')
+        self._pose_metric = self._metric(metrics, '自己位置', '未受信')
+        self._bag_metric = self._metric(metrics, 'センサログ', '停止中')
+        outer.addLayout(metrics)
+
+        # 自律操作のページは常設。試験入力を選んでも開始ボタンを隠さない。
+        self.drive_controls = self.manual_ops_card._tabs.widget(0)
+        self.manual_ops_card._tabs.removeTab(0)
+        self.manual_ops_card.layout().removeWidget(self.manual_ops_card._tabs)
+        self.manual_ops_card.layout().addWidget(self.drive_controls)
+        self.drive_controls.show()
+        self.manual_ops_card.setTitle('走行操作')
+        self.detail_tabs = QtWidgets.QTabWidget()
+        system = QtWidgets.QWidget()
+        system_layout = QtWidgets.QVBoxLayout(system)
+        system_layout.setContentsMargins(4, 4, 4, 4)
+        system_layout.addWidget(self.launch_control_card)
+        system_layout.addWidget(self.node_health_card, 1)
+        make_scrollable(system)
+        self.detail_tabs.addTab(system, 'ノード操作・状態')
+        events = QtWidgets.QWidget()
+        event_layout = QtWidgets.QVBoxLayout(events)
+        event_layout.addWidget(self.event_banner_card)
+        make_scrollable(events)
+        self.detail_tabs.addTab(events, 'イベント')
+        diagnostics = QtWidgets.QWidget()
+        diagnostic_layout = QtWidgets.QVBoxLayout(diagnostics)
+        for card in (self.route_follower_card, self.drive_cmd_vel_card, self.gps_pose_card):
+            diagnostic_layout.addWidget(card)
+        make_scrollable(diagnostics)
+        self.detail_tabs.addTab(diagnostics, '詳細診断')
+        inputs = QtWidgets.QWidget()
+        input_layout = QtWidgets.QVBoxLayout(inputs)
+        notice = QtWidgets.QLabel('試験用の入力を実トピックへ送信します。送信先の実行環境を確認してください。')
+        notice.setWordWrap(True)
+        input_layout.addWidget(notice)
+        input_layout.addWidget(self.manual_ops_card._tabs)
+        make_scrollable(inputs)
+        self.detail_tabs.addTab(inputs, '手動入力')
+        body = QtWidgets.QHBoxLayout()
+        self.manual_ops_card.setMinimumWidth(410)
+        body.addWidget(self.manual_ops_card, 2)
+        body.addWidget(self.detail_tabs, 3)
+        outer.addLayout(body, 1)
 
         self.update_snapshot(ConsoleSnapshot())
 
-    # ---------- 運行フェーズ領域（6.3節） ----------
+    def _metric(self, row, title, value):
+        card = QtWidgets.QGroupBox(title)
+        layout = QtWidgets.QVBoxLayout(card)
+        label = QtWidgets.QLabel(value)
+        label.setProperty('metric', True)
+        label.setMinimumWidth(0)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+        row.addWidget(card, 1)
+        return label
+
     def _build_phase_header(self) -> None:
-        """運行フェーズを最重要の一目情報として大きく表示するヘッダーを構築する。
-
-        走行中は数m離れた位置から状態を確認する運用を想定し、フェーズ本体を
-        大きな色付き文字で表示する。業務モードや進捗などの詳細は、その下に
-        小さめの1行にまとめる（近づいて確認する前提）。
-        """
-
-        self._phase_header_group = QtWidgets.QGroupBox('運行フェーズ')
-
+        self._phase_header_group = QtWidgets.QGroupBox('運行状態')
         self._phase_label = QtWidgets.QLabel('-')
-        phase_font = self._phase_label.font()
-        phase_font.setPointSize(PHASE_STATUS_FONT_POINT_SIZE)
-        phase_font.setBold(True)
-        self._phase_label.setFont(phase_font)
-
-        detail_font = self._phase_label.font()
-        detail_font.setPointSize(PHASE_DETAIL_FONT_POINT_SIZE)
-        detail_font.setBold(False)
-
+        font = self._phase_label.font()
+        font.setPointSize(PHASE_STATUS_FONT_POINT_SIZE)
+        font.setBold(True)
+        self._phase_label.setFont(font)
         self._environment_label = QtWidgets.QLabel('-')
         self._progress_label = QtWidgets.QLabel('-')
         self._waypoint_label = QtWidgets.QLabel('-')
         self._manual_start_label = QtWidgets.QLabel('-')
         self._pause_reason_label = QtWidgets.QLabel('-')
         self._top_event_label = QtWidgets.QLabel('-')
-
-        detail_row = QtWidgets.QHBoxLayout()
-        for title, value_label in (
-            ('業務モード', self._environment_label),
-            ('進捗', self._progress_label),
-            ('WP', self._waypoint_label),
-            ('manual_start', self._manual_start_label),
-            ('停止理由', self._pause_reason_label),
-            ('重要イベント', self._top_event_label),
-        ):
-            title_label = QtWidgets.QLabel(f'{title}:')
-            title_label.setFont(detail_font)
-            value_label.setFont(detail_font)
-            detail_row.addWidget(title_label)
-            detail_row.addWidget(value_label)
-        detail_row.addStretch(1)
-
-        layout = QtWidgets.QVBoxLayout(self._phase_header_group)
-        layout.addWidget(self._phase_label)
-        layout.addLayout(detail_row)
+        self._pause_reason_label.setWordWrap(True)
+        self._top_event_label.setWordWrap(True)
+        self._environment_label.setProperty('muted', True)
+        layout = QtWidgets.QGridLayout(self._phase_header_group)
+        layout.addWidget(self._phase_label, 0, 0, 2, 1)
+        layout.addWidget(self._environment_label, 0, 1)
+        layout.addWidget(self._pause_reason_label, 0, 2)
+        layout.addWidget(self._top_event_label, 1, 1, 1, 2)
+        layout.setColumnStretch(2, 1)
+        # 詳細値は診断カードと進捗メトリクスで表示する。
+        for label in (self._progress_label, self._waypoint_label, self._manual_start_label):
+            label.setParent(self._phase_header_group)
+            label.hide()
 
     # ---------- Route / Followerカード（6.4節） ----------
     def _build_route_follower_card(self) -> StatusCard:
-        card = StatusCard('Route / Follower')
+        card = StatusCard('経路・追従')
         self._route_state_label = card.add_value_row('route_manager 状態')
         self._route_version_label = card.add_value_row('route_version')
         self._route_decision_label = card.add_value_row('最終decision')
@@ -149,7 +159,7 @@ class DashboardTab(QtWidgets.QWidget):
 
     # ---------- Drive / CmdVelカード（6.5節） ----------
     def _build_drive_cmd_vel_card(self) -> StatusCard:
-        card = StatusCard('Drive / CmdVel')
+        card = StatusCard('駆動・速度指令')
         self._drive_mode_label = card.add_value_row('drive mode')
         self._drive_output_source_label = card.add_value_row('output source')
         self._drive_auto_resume_label = card.add_value_row('auto resume pending')
@@ -160,7 +170,7 @@ class DashboardTab(QtWidgets.QWidget):
 
     # ---------- GPS / Poseカード（6.6節） ----------
     def _build_gps_pose_card(self) -> StatusCard:
-        card = StatusCard('GPS / Pose')
+        card = StatusCard('測位・自己位置')
         self._ntrip_label = card.add_value_row('基地局 / RTCM')
         self._ntrip_mount_label = card.add_value_row('接続マウント')
         self._gps_rtk_label = card.add_value_row('RTK')
@@ -179,6 +189,7 @@ class DashboardTab(QtWidgets.QWidget):
     def update_snapshot(self, snapshot: ConsoleSnapshot) -> None:
         """`ConsoleSnapshot` の内容を各カードへ反映する。"""
 
+        self._update_metrics(snapshot)
         self.bag_card.update_state(snapshot.bag_state)
         self.survey_card.update_state(snapshot.survey_state)
         self._update_phase_header(snapshot)
@@ -187,11 +198,33 @@ class DashboardTab(QtWidgets.QWidget):
         self._update_gps_pose_card(snapshot)
         self.event_banner_card.update_snapshot(snapshot.event_banners)
         self.manual_ops_card.update_snapshot(snapshot.manual_controls)
+        self.manual_ops_card.update_localization_check(snapshot)
         self.node_health_card.update_snapshot(snapshot.health)
+
+    def _update_metrics(self, snapshot):
+        drive = snapshot.drive_mode_state
+        self._speed_metric.setText(f'{drive.cmd_vel_linear_mps:.2f} m/s'
+                                  if drive.cmd_vel_freshness == FreshnessLevel.OK
+                                  else FRESH[drive.cmd_vel_freshness])
+        set_label_color(self._speed_metric, freshness_color(drive.cmd_vel_freshness))
+        route = snapshot.route_state
+        self._route_metric.setText(f'{traveled_waypoint_count(route)} / {route.total_waypoints} 点'
+                                  if route.total_waypoints else 'ルート未受信')
+        operation = snapshot.operation_state
+        self._route_metric.setToolTip(
+            f'{operation.current_waypoint or "—"} → {operation.next_waypoint or "—"}')
+        loc = snapshot.localization_state
+        self._pose_metric.setText(('受信中' if loc.freshness == FreshnessLevel.OK else FRESH[loc.freshness]))
+        self._pose_metric.setToolTip('自己位置の受信状態。精度の保証ではありません。入力元：' + loc.source)
+        set_label_color(self._pose_metric, freshness_color(loc.freshness))
+        bag = snapshot.bag_state
+        self._bag_metric.setText(BAG_LABELS.get(bag.state, bag.state))
+        self._bag_metric.setToolTip(bag.output or bag.message)
+        set_label_color(self._bag_metric, '#b91c1c' if bag.state in ('RECORDING', 'ERROR') else '#203047')
 
     def _update_phase_header(self, snapshot: ConsoleSnapshot) -> None:
         operation = snapshot.operation_state
-        self._environment_label.setText(f'{operation.environment} / {operation.drive_mode}')
+        self._environment_label.setText(f'{operation.environment} / {operation.drive_mode}' if operation.environment != 'unknown' else '状態受信待ち')
         self._phase_label.setText(operation.phase)
         set_label_color(self._phase_label, phase_color(operation.phase))
         self._progress_label.setText(f'{operation.route_progress * 100.0:.1f}%')
@@ -199,10 +232,11 @@ class DashboardTab(QtWidgets.QWidget):
             f'{operation.current_waypoint or "-"} -> {operation.next_waypoint or "-"}'
         )
         self._manual_start_label.setText(str(operation.manual_start))
-        self._pause_reason_label.setText(operation.pause_reason or '-')
+        self._pause_reason_label.setText('停止理由：' + (operation.pause_reason or '—'))
 
         ordered_events = sort_by_priority(snapshot.event_banners)
-        self._top_event_label.setText(ordered_events[0].message if ordered_events else 'なし')
+        self._top_event_label.setText(ordered_events[0].message if ordered_events else '通知なし')
+        set_label_color(self._top_event_label, severity_color(ordered_events[0].severity) if ordered_events else '#62758a')
 
     def _update_route_follower_card(self, snapshot: ConsoleSnapshot) -> None:
         route = snapshot.route_state
@@ -222,8 +256,13 @@ class DashboardTab(QtWidgets.QWidget):
             f'{traveled_waypoint_count(route)}/{route.total_waypoints} '
             f'({route.progress_ratio * 100.0:.1f}%)'
         )
-        arrival_text = '到達' if target.within_arrival_threshold else '未到達'
-        self._target_distance_label.setText(f'{target.distance_m:.2f} m ({arrival_text})')
+        arrival_text = ('判定情報なし' if target.arrival_threshold_m is None else
+                        '到達' if target.within_arrival_threshold else '未到達')
+        distance = (f'{target.distance_m:.2f} m' if target.freshness == FreshnessLevel.OK
+                    and target.distance_m is not None and math.isfinite(target.distance_m)
+                    else FRESH[target.freshness] if target.freshness != FreshnessLevel.OK else '未算出')
+        self._target_distance_label.setText(f'{distance}（到達：{arrival_text}）')
+        set_label_color(self._target_distance_label, freshness_color(target.freshness))
 
     def _update_drive_cmd_vel_card(self, snapshot: ConsoleSnapshot) -> None:
         drive = snapshot.drive_mode_state
@@ -232,6 +271,7 @@ class DashboardTab(QtWidgets.QWidget):
         self._drive_auto_resume_label.setText(str(drive.auto_resume_pending))
         self._cmd_vel_label.setText(
             f'{drive.cmd_vel_linear_mps:.2f} m/s / {drive.cmd_vel_angular_dps:.1f} deg/s'
+            if drive.cmd_vel_freshness == FreshnessLevel.OK else FRESH[drive.cmd_vel_freshness]
         )
         set_label_color(self._cmd_vel_label, freshness_color(drive.cmd_vel_freshness))
         if drive.cmd_vel_autonomous_linear_mps is None:
@@ -254,7 +294,7 @@ class DashboardTab(QtWidgets.QWidget):
         self._ntrip_mount_label.setText(ntrip.mountpoint or '—')
         self._gps_rtk_label.setText(gps.rtk_state if gps.status_freshness == FreshnessLevel.OK
                                     else FRESH[gps.status_freshness])
-        set_label_color(self._gps_rtk_label, rtk_state_color(gps.rtk_state, gps.fix_freshness))
+        set_label_color(self._gps_rtk_label, rtk_state_color(gps.rtk_state, gps.status_freshness))
         self._gps_satellites_label.setText(f'{gps.num_satellites} sat')
         self._gps_hdop_label.setText(f'{gps.hdop:.2f}')
         self._gps_correction_label.setText(f'{gps.correction_age_s:.2f} s')

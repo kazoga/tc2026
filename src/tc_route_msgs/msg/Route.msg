@@ -23,3 +23,5 @@ tc_geo_msgs/MapProjection projection
 tc_route_msgs/Waypoint[] waypoints
 int32 start_index
 string start_waypoint_label
+# true: followerを開始待ちへ戻し、新しいmanual_startが来るまで走行目標を出さない。
+bool require_manual_start

@@ -1,6 +1,7 @@
 """MainWindow骨格の自動テスト（`QT_QPA_PLATFORM=offscreen` 前提）。"""
 
 import os
+from pathlib import Path
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -29,18 +30,13 @@ def qt_app():
     yield app
 
 
-def test_main_window_has_seven_tabs_in_expected_order(qt_app):
+def test_main_window_has_task_tabs_without_park_page(qt_app):
     window = MainWindow()
     tab_widget = window.tab_widget
 
-    assert tab_widget.count() == 7
-    assert tab_widget.tabText(0) == TAB_TITLE_DASHBOARD
-    assert tab_widget.tabText(1) == TAB_TITLE_LOCALIZATION_SENSOR
-    assert tab_widget.tabText(2) == TAB_TITLE_LAUNCH_SETTINGS
-    assert tab_widget.tabText(3) == TAB_TITLE_CONSOLE_LOG
-    assert tab_widget.tabText(4) == 'GNSS・基地局'
-    assert tab_widget.tabText(5) == 'ルート記録'
-    assert tab_widget.tabText(6) == '地図作成'
+    assert [tab_widget.tabText(i) for i in range(tab_widget.count())] == [
+        TAB_TITLE_DASHBOARD, TAB_TITLE_LAUNCH_SETTINGS, 'ログ記録', '地図作成',
+        TAB_TITLE_LOCALIZATION_SENSOR, 'GNSS・基地局', '音声案内', TAB_TITLE_CONSOLE_LOG]
     assert tab_widget.currentWidget() is window.dashboard_tab
 
 
@@ -50,15 +46,13 @@ def test_main_window_has_no_status_bar(qt_app):
     assert window.findChild(QtWidgets.QStatusBar) is None
 
 
-def test_central_widget_is_scaled_canvas_with_logical_size(qt_app):
+def test_central_widget_uses_native_layout(qt_app):
     window = MainWindow()
-    canvas = window.centralWidget()
-
-    assert isinstance(canvas, ScaledCanvas)
-    assert window.tab_widget.parent() is canvas.content
-    assert window.clock_sync_warning.parent() is canvas.content
-    assert canvas.content.size().width() == LOGICAL_WIDTH
-    assert canvas.content.size().height() == LOGICAL_HEIGHT
+    content = window.centralWidget()
+    assert not isinstance(content, ScaledCanvas)
+    assert window.tab_widget.parent() is content
+    assert window.clock_sync_warning.parent() is content
+    assert not hasattr(window, 'park_tab')
 
 
 def test_scaled_canvas_keeps_aspect_ratio_scale_uniform_after_resize(qt_app):
@@ -138,8 +132,7 @@ def test_launch_settings_plan_changes_propagate_to_dashboard_launch_control_card
     window.launch_settings_tab._on_apply_preset_clicked()
 
     card = window.dashboard_tab.launch_control_card
-    assert card._environment_combo.currentText() == '実機'
-    assert card._drive_mode_combo.currentText() == '自律走行'
+    assert '実機 / 自律走行' in card._plan_summary.text()
     assert card._ordered_profile_ids == window.launch_settings_tab.plan.ordered_profile_ids
     assert card._node_combo.count() == len(window.launch_settings_tab.plan.ordered_profile_ids)
 
@@ -193,6 +186,7 @@ class _FakeConsoleCore:
         self.simulator_enabled_calls: list = []
         self.launch_override_calls: list = []
         self.business_mode_calls: list = []
+        self.voice_commands: list = []
 
     def request_launch(self, profile_id: str) -> None:
         self.launched.append(profile_id)
@@ -202,6 +196,9 @@ class _FakeConsoleCore:
 
     def send_survey_command(self, value: str) -> None:
         pass
+
+    def send_voice_command(self, value: str) -> None:
+        self.voice_commands.append(value)
 
     def send_manual_start(self, value: bool) -> None:
         self.manual_start_calls.append(value)
@@ -340,25 +337,13 @@ def test_manual_ops_card_signals_are_connected_to_core(qt_app):
     assert core.frame_image_calls == ['/tmp/frame.png']
 
 
-def test_dashboard_apply_preset_updates_shared_launch_plan(qt_app):
-    """ダッシュボードでの業務モード選択・プリセット適用が起動・設定タブの
-    起動予定ノード一覧（唯一の実体）へ反映されることを確認する。"""
-
+def test_settings_preset_updates_dashboard_launch_plan(qt_app):
     window = MainWindow()
-    card = window.dashboard_tab.launch_control_card
-    card._environment_combo.setCurrentText('シミュレーション')
-    card._drive_mode_combo.setCurrentText('手動走行')
-
-    card.apply_preset_requested.emit(
-        card._environment_combo.currentText(), card._drive_mode_combo.currentText()
-    )
-
+    window.launch_settings_tab.apply_preset('シミュレーション', 'ログ記録')
     assert window.launch_settings_tab.plan.ordered_profile_ids == [
-        'obstacle_route_sim',
-        'drive_mode_manager',
-    ]
-    # 適用結果が起動操作カードへも反映される（plan_changed経由）。
-    assert card._ordered_profile_ids == ['obstacle_route_sim', 'drive_mode_manager']
+        'obstacle_route_sim', 'drive_mode_manager']
+    assert window.dashboard_tab.launch_control_card._ordered_profile_ids == [
+        'obstacle_route_sim', 'drive_mode_manager']
 
 
 def test_business_mode_selection_is_pushed_to_core(qt_app):
@@ -367,11 +352,11 @@ def test_business_mode_selection_is_pushed_to_core(qt_app):
     core = _FakeConsoleCore()
     window = MainWindow(core=core)
 
-    assert core.business_mode_calls == [('実機', '手動走行')]
+    assert core.business_mode_calls == [('実機', 'ログ記録')]
 
     window.launch_settings_tab._environment_combo.setCurrentText('シミュレーション')
 
-    assert core.business_mode_calls[-1] == ('シミュレーション', '手動走行')
+    assert core.business_mode_calls[-1] == ('シミュレーション', 'ログ記録')
 
 
 def test_entry_environment_updates_both_tabs_and_core(qt_app):
@@ -379,7 +364,7 @@ def test_entry_environment_updates_both_tabs_and_core(qt_app):
     window = MainWindow(core=core)
     window.launch_settings_tab.set_business_mode('デジタルツイン', '自律走行')
     assert core.business_mode_calls[-1] == ('デジタルツイン', '自律走行')
-    assert window.dashboard_tab.launch_control_card._environment_combo.currentText() == 'デジタルツイン'
+    assert 'デジタルツイン' in window.dashboard_tab.launch_control_card._plan_summary.text()
 
 
 def test_sensor_panel_renders_image_from_core_image_store(qt_app):
@@ -414,3 +399,59 @@ def test_sensor_panel_renders_image_from_core_image_store(qt_app):
     )
     assert panel._image_label.pixmap() is not None
     assert not panel._image_label.pixmap().isNull()
+
+
+@pytest.mark.parametrize('size', [(1280, 720), (1024, 768), (1440, 900)])
+def test_drive_controls_stay_visible_when_switching_diagnostics(qt_app, size):
+    from PyQt5 import QtCore
+    snapshot = ConsoleSnapshot()
+    snapshot.icp_status = dict(connected=True, state='ICP_TRACKING', has_pose=True,
+        map_correction_age_s=.1, metrics=dict(overlap=.98, median_m=.135))
+    window = MainWindow()
+    window.clock_sync_warning._timer.stop()
+    window.clock_sync_warning._reader = lambda: (False, 'PC時刻の監視情報が届いていません')
+    window.clock_sync_warning.refresh()
+    window.update_snapshot(snapshot)
+    window.resize(*size)
+    window.show()
+    qt_app.processEvents()
+    assert window.width() == size[0]
+    assert window.height() == size[1]
+    card = window.dashboard_tab.manual_ops_card
+    for index in range(window.dashboard_tab.detail_tabs.count()):
+        window.dashboard_tab.detail_tabs.setCurrentIndex(index)
+        qt_app.processEvents()
+        for button in (card._start_button, card._nearby_button, card._clear_button):
+            assert button.isVisible()
+            rect = QtCore.QRect(button.mapTo(window, QtCore.QPoint()), button.size())
+            assert window.rect().contains(rect)
+        assert card._start_button.height() >= 52
+    calls = []
+    card.manual_start_requested.connect(calls.append)
+    card._start_button.click()
+    assert calls == [True]
+    window.close()
+
+
+def test_recording_keeps_session_context_without_park_page(qt_app, tmp_path):
+    import json
+    from robot_console.core.bag_recorder import BagState
+    from types import SimpleNamespace
+    session = tmp_path / 'session'
+    session.mkdir()
+    (session / 'session.yaml').write_text('site: inagi')
+    output = tmp_path / 'bags' / 'capture'
+    output.mkdir(parents=True)
+    state = BagState(state='RECORDING', output=str(output))
+    calls = []
+    core = _FakeConsoleCore()
+    core.build_snapshot = lambda: ConsoleSnapshot(survey_state=dict(
+        connected=True, directory=str(tmp_path / 'survey')))
+    core.bag_recorder = SimpleNamespace(
+        start=lambda path: calls.append(path) or True, snapshot=lambda: state)
+    window = MainWindow(core=core)
+    window._start_bag('ignored')
+    assert calls == [str(tmp_path / 'bags')]
+    assert json.loads(Path(str(output) + '.context.json').read_text())['session'] == str(session)
+    assert window.dashboard_tab.bag_card.stop_button.isEnabled()
+    window.close()

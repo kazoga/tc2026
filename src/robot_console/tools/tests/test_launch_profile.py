@@ -29,6 +29,7 @@ def test_load_repository_profile_file_has_no_validation_errors():
 
     assert store.validation_errors == []
     profile_ids = [profile.profile_id for profile in profiles]
+    assert 'robot_voice' in profile_ids
     assert 'icart_icp_route' in profile_ids
     assert len(profile_ids) == len(set(profile_ids))
 

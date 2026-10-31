@@ -178,6 +178,26 @@ class NtripClient(threading.Thread):
 
 class CorrectedUM982Client(UM982Client):
     """固定submoduleを変更せず、NTRIPの受信実装のみ差し替える。"""
+    def __init__(self, *args, raw_capture=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.raw_capture = raw_capture
+
+    def _readline(self):
+        if not self._ser:
+            return None
+        data = self._ser.readline()
+        if not data:
+            return None
+        if self.raw_capture is not None:
+            self.raw_capture.record(data)
+        return data.decode('ascii', errors='ignore').strip()
+
+    def set_output_rate(self, *args, **kwargs):
+        super().set_output_rate(*args, **kwargs)
+        if self.raw_capture is not None:
+            self._write_line('GPGSV 1')
+            self._write_line('GPGSA 1')
+
     def start_ntrip(self, host, port, mountpoint, user, password, gga_interval=5.):
         self.stop_ntrip()
         self._ntrip_client = NtripClient(host, port, mountpoint, user, password,

@@ -37,6 +37,7 @@ def test_build_snapshot_includes_health_for_all_profiles():
 
     profile_ids = {item.profile_id for item in snapshot.health}
     assert profile_ids == {profile.profile_id for profile in core._profiles}
+    assert 'robot_voice' in profile_ids
     assert 'icart_icp_route' in profile_ids
     assert all(item.status == 'STOPPED' for item in snapshot.health)
 
@@ -346,7 +347,7 @@ def test_update_active_target_computes_distance_from_current_localization():
     assert target.freshness == FreshnessLevel.OK
 
 
-def test_update_active_target_without_localization_uses_zero_distance():
+def test_update_active_target_without_localization_keeps_distance_unknown():
     core = _make_core()
 
     core.update_active_target(
@@ -354,7 +355,18 @@ def test_update_active_target_without_localization_uses_zero_distance():
     )
     target = core.build_snapshot().target_state
 
-    assert target.distance_m == 0.0
+    assert target.distance_m is None
+    assert target.within_arrival_threshold is None
+
+
+def test_active_target_distance_is_unknown_after_enu_pose_stops_arriving():
+    from datetime import datetime, timedelta, timezone
+    core = _make_core()
+    core.update_pose_enu(_pose_enu_msg(0.0, 0.0))
+    core.update_active_target(
+        SimpleNamespace(pose=SimpleNamespace(position=SimpleNamespace(x=3.0, y=4.0, z=0.0))))
+    core.freshness.mark_received('localization.pose_enu', datetime.now(timezone.utc) - timedelta(seconds=4))
+    assert core.build_snapshot().target_state.distance_m is None
 
 
 def _image_msg(width=2, height=2, encoding='rgb8'):

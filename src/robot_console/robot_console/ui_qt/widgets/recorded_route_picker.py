@@ -42,9 +42,12 @@ class RecordedRoutePicker(QtWidgets.QWidget):
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self.combo = QtWidgets.QComboBox()
+        self.combo.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setMinimumContentsLength(16)
         self.combo.addItem('記録ルートを選択', '')
-        root = Path(root) if root else Path.home()/'route_surveys'
-        paths = sorted(root.glob('*/survey'), reverse=True)
+        from icart_bringup.record_paths import site_record_root
+        roots = [Path(root)] if root else [site_record_root('稲城'), site_record_root('つくば'), Path.home()/'route_surveys']
+        paths = sorted({path.parent for directory in roots for path in directory.rglob('survey.json')}, reverse=True)
         if current and Path(current) not in paths:
             paths.insert(0, Path(current))
         details = None
@@ -53,7 +56,7 @@ class RecordedRoutePicker(QtWidgets.QWidget):
                 info = inspect_recorded_route(path)
             except (ValueError, OSError, KeyError):
                 continue
-            self.combo.addItem(f"{path.parent.name}（{info['count']}点）", str(path))
+            self.combo.addItem(f"{path.parent.parent.name}/{path.parent.name}（{info['count']}点）", str(path))
             if str(path) == current:
                 details = info
         self.combo.setCurrentIndex(max(0, self.combo.findData(current)))
@@ -75,7 +78,8 @@ class RecordedRoutePicker(QtWidgets.QWidget):
         else:
             label.setText('「終了・保存」済みのルートを選択してください。')
         layout.addWidget(label)
-        layout.addWidget(RouteSketch(details['points'] if details else []))
+        if details:
+            layout.addWidget(RouteSketch(details['points']))
 
     def browse(self):
         path = QtWidgets.QFileDialog.getExistingDirectory(self, 'survey.jsonがある記録フォルダを選択', str(Path.home()/'route_surveys'))

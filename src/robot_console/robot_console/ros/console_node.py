@@ -1,6 +1,6 @@
 """robot_console 次期UI向けの ROS 2 Node実装。
 
-`RobotConsoleNode` はROS 2 topic購読・publishのみを担当し、受け取った
+`RobotConsoleNode` はROS 2 topic購読・publishと開始点設定サービスの通信を担当し、受け取った
 メッセージをそのまま `ConsoleCore` の `update_*()` へ委譲する薄いラッパーで
 ある（`robot_console_gui_architecture_design.md` 3.1節）。業務ロジック・
 状態集約は一切持たない。手動操作系publisherは `ConsoleCore.bind_publishers()`
@@ -10,6 +10,8 @@
 from __future__ import annotations
 
 import threading
+import time
+from tc_route_msgs.srv import SelectRouteStart
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -145,6 +147,10 @@ class RobotConsoleNode(Node):
     def __init__(self, core: ConsoleCore, *, node_name: str = DEFAULT_NODE_NAME) -> None:
         super().__init__(node_name)
         self._core = core
+        self._select_start_client = self.create_client(SelectRouteStart, 'select_route_start')
+        self._select_start_future = None
+        core.select_route_start_client = self._select_route_start
+        self.create_timer(0.2, self._check_select_start)
         core.survey_conflict_check = lambda: set(self.get_node_names()) & {
             'ypspur_node', 'drive_cmd_mux_node', 'manual_teleop_node',
             'fastlio_mapping', 'gnss_lio_fusion', 'route_survey', 'rtk_gps_um982_node',
@@ -153,6 +159,9 @@ class RobotConsoleNode(Node):
         self._survey_pub = self.create_publisher(String, '/route_survey/command', 10)
         core.survey_publisher = lambda value: self._survey_pub.publish(String(data=value))
         self.create_subscription(String, '/route_survey/status', core.update_survey_status, 10)
+        self._voice_pub = self.create_publisher(String, '/robot_voice/command', 10)
+        core.voice_publisher = lambda value: self._voice_pub.publish(String(data=value))
+        self.create_subscription(String, '/robot_voice/status', core.update_voice_status, 10)
         # 実機・模擬とも /rtk_gps の公開名を使用し、明示remapにも対応する。
         self.create_subscription(String, 'rtk_gps/ntrip_status', core.update_ntrip_status, 10)
         self.create_subscription(Bool, '/fusion/gnss_dropout_active', self._core.update_gnss_dropout, 10)
@@ -201,6 +210,7 @@ class RobotConsoleNode(Node):
         # 自身がpublishした値もDDS経由でエコーバックされるため、GUI送信の結果確認と
         # GUI以外（信号認識ノード・road_blockage_detector等）からの送信検知の双方を
         # これらの購読で扱う。
+        self.create_subscription(String, 'localization/icp_status', self._core.update_icp_status, 10)
         self.create_subscription(Bool, 'manual_start', self._core.update_manual_start, 10)
         self.create_subscription(Int32, 'sig_recog', self._core.update_sig_recog, 10)
         self.create_subscription(Bool, 'road_blocked', self._core.update_road_blocked, 10)
@@ -280,6 +290,30 @@ class RobotConsoleNode(Node):
             frame_image=lambda path: self._frame_image_path_pub.publish(String(data=path)),
         )
 
+
+    def _select_route_start(self, version, index):
+        if not self._select_start_client.service_is_ready():
+            self._core.complete_route_start(False, 'route_manager の開始点設定サービスが未起動です。', 0)
+            return
+        request = SelectRouteStart.Request(expected_route_version=version, waypoint_index=index)
+        self._select_start_deadline = time.monotonic() + 4.0
+        self._select_start_future = self._select_start_client.call_async(request)
+
+    def _check_select_start(self):
+        future = self._select_start_future
+        if future is None:
+            return
+        if future.done():
+            self._select_start_future = None
+            try:
+                response = future.result()
+                self._core.complete_route_start(response.success, response.message, response.route_version)
+            except Exception as error:
+                self._core.complete_route_start(False, str(error), 0)
+        elif time.monotonic() > self._select_start_deadline:
+            self._select_start_future = None
+            future.cancel()
+            self._core.complete_route_start(False, '応答がありません。現在の目標点を確認して再選択してください。', 0)
 
     def _subscribe_health_topics(self, core: ConsoleCore) -> None:
         """`health_topics` を健全性判定専用に購読する。

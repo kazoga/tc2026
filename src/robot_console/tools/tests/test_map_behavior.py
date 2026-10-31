@@ -33,11 +33,11 @@ const fakeMap = {
 };
 function layer() { return {
   addTo() { return this; }, bindTooltip() { return this; },
-  setLatLng() {}, setStyle() {}, setLatLngs() {}
+  setLatLng() {}, setStyle() {}, setLatLngs() {}, clearLayers() {}
 }; }
 const L = {map() { return fakeMap; },
   tileLayer(url, opts) { tiles.push(opts); return layer(); },
-  circleMarker: layer, polyline: layer};
+  circleMarker: layer, polyline: layer, layerGroup: layer};
 const window = {addEventListener() {}};
 const status = {textContent: ''};
 const document = {getElementById() { return status; }};

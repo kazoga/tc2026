@@ -59,6 +59,9 @@ ros2 run robot_navigator robot_navigator
 | `/motion_limits` | `tc_route_msgs/MotionLimits` | `require_motion_limits=true`のとき、ドライバの実効上限と鮮度を確認する。 | RELIABLE / VOLATILE / depth=1 |
 | `/localization/pose_enu` | `geometry_msgs/PoseWithCovarianceStamped` | 現在姿勢（位置・ヨー角）を取得。launch の `pose_enu_topic` で `/localization/pose_enu` などへ変更可能。 | RELIABLE / VOLATILE / depth=10 |
 | `/active_target` | `geometry_msgs/PoseStamped` | 追従対象の目標姿勢。 | RELIABLE / VOLATILE / depth=10 |
+| `/active_route` | `tc_route_msgs/Route` | 道路封鎖の経路更新と、開始点設定時の明示開始待ちを確認する。 | RELIABLE / TRANSIENT_LOCAL / depth=1 |
+| `/follower_state` | `tc_route_msgs/FollowerState` | 開始点設定後に同じ経路世代のRUNNINGを確認する。 | RELIABLE / VOLATILE / depth=10 |
+| `/road_blocked` | `std_msgs/Bool` | 道路封鎖による停止と解除確認に使う。 | RELIABLE / VOLATILE / depth=10 |
 | `/obstacle_avoidance_hint` | `tc_route_msgs/ObstacleAvoidanceHint` | `obstacle_distance_mode=hint` のとき使用。 | BEST_EFFORT / VOLATILE / depth=1 |
 | `/scan` | `sensor_msgs/LaserScan` | `obstacle_distance_mode=scan` のとき使用（SensorDataQoS）。 | BEST_EFFORT / VOLATILE / depth=1 |
 | `/localization/pose_enu_glitch_trigger` | `std_msgs/Bool` | `robot_simulator` が停止中に受信すると `pose_topic` へ単発オフセットを加算。 | RELIABLE / VOLATILE / depth=10 |
@@ -66,6 +69,7 @@ ros2 run robot_navigator robot_navigator
 ### Publisher
 | 名称 | 型 | 説明 | QoS |
 |------|----|------|-----|
+| `/navigation_status` | `tc_route_msgs/NavigationStatus` | 制御周期ごとの出力速度と停止理由。`tracking` / `obstacle_stop` / `target_reached` / `input_stale` / `waiting_input` / `road_blocked`。音声案内等の監視用で、走行許可ではない。 | RELIABLE / VOLATILE / depth=10 |
 | `/cmd_vel` または `/cmd_vel/autonomous` | `geometry_msgs/Twist` | `cmd_vel_topic` で指定した速度指令。統合起動時は `/cmd_vel/autonomous` を `drive_mode_manager` へ渡す。 | RELIABLE / VOLATILE / depth=10 |
 | `/direction_marker` | `visualization_msgs/Marker` | 進行方向矢印。`marker_frame` で指定したフレームに出力。 | RELIABLE / VOLATILE / depth=1 |
 
@@ -167,3 +171,11 @@ icart_bringupの共通実機profileは1秒を設定する。手動速度系に�
 同梱robot_simulatorの契約既定は最大線速度2.0 m/s・角速度3.0 rad/s、
 線加速度0.7 m/s²・線減速度1.5 m/s²・角加速度1.5 rad/s²である。
 加減速値は契約として配信される値であり、シミュレータの速度更新に物理的な加減速を再現するものではない。
+
+## 開始点設定時の待機
+
+`active_route.require_manual_start=true` を受信すると以前の目標を破棄し、速度ゼロを出力する。
+同じルート世代の `follower_state=RUNNING` と、そのルート発行時刻以降の目標を受け取るまで
+目標を受理しない。開始待ちの間に以前の目標へ戻ることを防ぐ。待機中の状態通知は
+`waiting_input` とする。これは開始点設定に対する待機処理であり、通常追従中の
+follower停止・ERROR・FINISHEDを受けて目標を失効させる機能ではない。

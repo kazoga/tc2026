@@ -47,11 +47,12 @@ Joy 0採取開始・1停止点・2信号停止点・3採取終了。実機はenv
 既にJoy配信中ならjoy_input:=externalとする。採取中に自律走行を開始しない。
 編集画面の生成・段差判定の制約はroute_survey/README.mdを参照する。
 
-実機の `real_survey.launch.py` は `localization_mode=icp` が既定。
-FIX拘束付き地図 `/media/nkb/TEST/icp_runtime_20261007/map_manifest.json` を参照し、
-地図の投影原点を新しいsessionと採取ルートへ引き継ぐ。
-`icp_map_manifest` で別の地図を選択できる。地図欠損・ハッシュ不一致・場所との不整合は起動前に拒否する。
-保存先の既定は `/media/nkb/TEST/route_surveys`。GNSS融合は `localization_mode:=gnss` で選ぶ。
+実機の `real_survey.launch.py` は `localization_mode=gnss` が既定。
+GNSS/LIO融合で手動記録し、既存のICP地図を必要としない。
+ログ記録はGNSS/LIO融合専用で、ICP指定はエラーとする。ICP地図照合は自律走行の `icp_route.launch.py` で使う。
+`output_root=auto` の保存先は場所に応じた `maps/inagi/日時/` または `maps/tsukuba/日時/`。
+起動ごとに新規ディレクトリを作成し、設定は `session/`、任意の経路採取は `survey/` に保存する。
+GUIの「ログ記録」でbag保存を開始・終了する。起動だけではbag記録は始まらない。
 既存sessionを渡す `survey.launch.py` はそのsessionの方式を使い、未指定はGNSS融合。
 route_surveyの比較表示では、GNSS単独軌跡と自己位置推定軌跡を切替できる。
 ICPは良好なFIX＋方位または手動初期位置で開始し、追跡中は地図照合とLIO予測を使う。
@@ -109,9 +110,9 @@ FIX条件にする。`session.yaml` の `gnss_start_fix_radius_m` で半径[m]�
 自己位置推定は共通launchの`localization_mode:=gnss|icp`で選択する。
 ICPでは固定地図にLIO点群を照合し、GNSS系と同じ`/localization/pose_enu`へ出力する。
 経路と走行制御は共通で、品質低下に連動する停止・FIX再初期化は行わない。
-GUIの「実機（ICP）／自律走行」は`icp_route.launch.py`を使う。
+GUIの「実機／自律走行」で自己位置「ICP」を選択した構成は`icp_route.launch.py`を使う。
 同じ記録ルートに加えて`icp_map_manifest`を指定する。
-通常版のICPプリセットには、メディア内のつくば3,704点ルート・FIX拘束地図・既存の
+通常版のICPプリセットには、メディア内のつくば3,704点ルート・ワークスペース内のFIX拘束地図・既存の
 small_gicpライブラリを初期設定する。ICP本体・起動ファイル・GUIを通常の`install`へ
 ビルドして利用する。地図とログはメディア内に保持する。
 設定・初期位置・品質診断は[ICP自己位置推定](../icp_localization/README.md)を参照する。
@@ -122,7 +123,22 @@ small_gicpライブラリを初期設定する。ICP本体・起動ファイル�
 主アンテナは車軸後方0.30 m、副アンテナは主アンテナ後方0.15 mとする。
 設定の正本は `params/hardware.yaml` で、生成済みsessionは独立コピーである。
 
-GUIの「実機／自律走行」は `recorded_route.launch.py` を使う。
+GUIの「実機／自律走行」で自己位置「GNSS・LIO融合」を選んだ構成は `recorded_route.launch.py` を使う。
 `route_directory` に終了済みの採取フォルダを指定し、経路と投影原点を走行用設定へコピーする。
-実機共通起動は時刻同期ゲート成立後に走行系を起動し、manual_startを待つ。
+GNSS・ICPとも `output_root=auto` はルートの場所に対応した `maps/場所/runs/日時/session/` に設定を保存する。
+実機共通起動はNTP同期を待たずにセンサ・車輪・位置推定・走行制御を起動し、manual_startを待つ。
+NTPの未同期・喪失・品質低下、時刻監視情報の欠落は起動待ち・減速・停止の条件にしない。
+PTPは専用LANの接続時にPC時計を配信し、NTP状態と独立して動作する。
+時刻状態はGUIの診断表示だけに使用する。走行入力の途絶や障害物による停止は各制御ノードが判定する。
+NTP未成立・喪失時のPTP継続と起動構成は自動試験対象で、実機走行は未検証。
 詳しい条件は[共通起動設計](docs/共通起動設計.md)を参照する。
+
+## 記録から地図作成・走行へ
+
+GUIの「起動・設定」で実行環境「実機」、作業「ログ記録」、場所と補正局を選び、
+GNSS/LIO融合の構成を起動する。「ログ記録」でbagを保存し、保存後はRTK評価、
+「地図作成」で地図生成とルート・幅候補の確認へ進む。走行するルートと地図は利用者が確認して選択する。
+`real_survey.launch.py` の `master_height_ground_m` は地面から主アンテナ基準点までの実測高さで、
+空欄は既存設定を継承する。採取sessionへ地面基準の高さと車軸基準への換算に必要な取付設定を保存し、
+地図生成・ICP走行へ引き継ぐ。`record_bag=false` はGUI側の明示操作による記録に使う。
+操作・異常時の扱いは[屋外記録・地図作成・走行の運用](../../docs/公園テスト運用.md)を参照する。

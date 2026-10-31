@@ -44,6 +44,7 @@ CATEGORY_LABELS: Dict[str, str] = {
     'obstacle_stack': '障害物監視',
     'perception_stack': '認識・判定',
     'visualization': '可視化',
+    'audio': '音声案内',
 }
 
 PLAN_TABLE_COLUMNS = ['順', 'Profile', 'カテゴリ', 'Config', 'Override', '状態', 'Health', '']
@@ -80,13 +81,28 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         outer = QtWidgets.QVBoxLayout(self)
         outer.addLayout(self._build_toolbar())
 
-        splitter = QtWidgets.QHBoxLayout()
-        splitter.addWidget(self._build_candidate_tree_panel(), 1)
-        splitter.addWidget(self._build_plan_panel(), 2)
-        splitter.addWidget(self._build_config_panel(), 2)
-        outer.addLayout(splitter, 1)
-
-        outer.addWidget(self._build_preview_panel())
+        from .widgets.layout import make_scrollable
+        splitter = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
+        self._configuration_tabs = QtWidgets.QTabWidget()
+        candidates = self._build_candidate_tree_panel()
+        self._configuration_tabs.addTab(self._build_plan_panel(), '起動予定')
+        self._configuration_tabs.addTab(candidates, '個別ノードを追加')
+        splitter.addWidget(self._configuration_tabs)
+        config_page = QtWidgets.QWidget()
+        config_layout = QtWidgets.QVBoxLayout(config_page)
+        config_layout.setContentsMargins(0, 0, 0, 0)
+        config_layout.addWidget(self._build_config_panel())
+        config_layout.addStretch(1)
+        make_scrollable(config_page)
+        splitter.addWidget(config_page)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 2)
+        splitter.setSizes([380, 820])
+        splitter.setChildrenCollapsible(False)
+        outer.addWidget(splitter, 1)
+        preview = self._build_preview_panel()
+        preview.setMaximumHeight(110)
+        outer.addWidget(preview)
 
         self._rebuild_tree()
         self._refresh_plan_table()
@@ -100,6 +116,11 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         self._environment_combo.addItems(ENVIRONMENTS)
         self._drive_mode_combo = QtWidgets.QComboBox()
         self._drive_mode_combo.addItems(DRIVE_MODES)
+        self._localization_combo = QtWidgets.QComboBox()
+        self._localization_combo.addItem('GNSS・LIO融合', 'gnss')
+        self._localization_combo.addItem('ICP・保存済み地図照合', 'icp')
+        self._localization_combo.setEnabled(False)
+        self._localization_combo.currentTextChanged.connect(self._on_business_mode_changed)
 
         # 業務モードはプリセット適用の入力であると同時に、ダッシュボードの
         # 運行フェーズ領域が表示する実行環境・走行モードの元データでもあるため、
@@ -112,8 +133,10 @@ class LaunchSettingsTab(QtWidgets.QWidget):
 
         layout.addWidget(QtWidgets.QLabel('実行環境:'))
         layout.addWidget(self._environment_combo)
-        layout.addWidget(QtWidgets.QLabel('走行モード:'))
+        layout.addWidget(QtWidgets.QLabel('作業モード:'))
         layout.addWidget(self._drive_mode_combo)
+        layout.addWidget(QtWidgets.QLabel('自律走行の自己位置:'))
+        layout.addWidget(self._localization_combo)
         layout.addWidget(apply_preset_button)
         layout.addStretch(1)
         return layout
@@ -127,6 +150,7 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         側で別の実体を持たせないようにするための入口である。
         """
 
+        environment, drive_mode = self._normalize_mode(environment, drive_mode)
         environment_index = self._environment_combo.findText(environment)
         if environment_index >= 0:
             self._environment_combo.setCurrentIndex(environment_index)
@@ -138,6 +162,7 @@ class LaunchSettingsTab(QtWidgets.QWidget):
     def _on_business_mode_changed(self, _text: str) -> None:
         """業務モードコンボの選択変更を外部（ConsoleCore・ダッシュボード）へ通知する。"""
 
+        self._localization_combo.setEnabled(self._drive_mode_combo.currentText() == '自律走行' and self._environment_combo.currentText() == '実機')
         self.business_mode_changed.emit(
             self._environment_combo.currentText(), self._drive_mode_combo.currentText()
         )
@@ -154,7 +179,7 @@ class LaunchSettingsTab(QtWidgets.QWidget):
 
         environment = self._environment_combo.currentText()
         drive_mode = self._drive_mode_combo.currentText()
-        preset = get_preset(environment, drive_mode)
+        preset = get_preset(environment, drive_mode, self._localization_combo.currentData())
 
         self._plan.apply_preset(preset)
         for entry in preset:
@@ -168,11 +193,14 @@ class LaunchSettingsTab(QtWidgets.QWidget):
 
         self._sync_tree_checkboxes_with_plan()
         self._refresh_plan_table()
+        if preset:
+            self._selected_profile_id = preset[0].profile_id
+            self._select_plan_row_for(self._selected_profile_id)
         self._update_config_panel()
 
     # ---------- 起動候補ツリー（4.4節） ----------
     def _build_candidate_tree_panel(self) -> QtWidgets.QGroupBox:
-        group = QtWidgets.QGroupBox('起動候補ツリー')
+        group = QtWidgets.QGroupBox('追加するノードを選択')
         self._tree = QtWidgets.QTreeWidget()
         self._tree.setHeaderLabels(['Profile', '状態', 'Health'])
         self._tree.itemChanged.connect(self._on_tree_item_changed)
@@ -236,13 +264,21 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         self._plan_table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self._plan_table.itemSelectionChanged.connect(self._on_plan_selection_changed)
 
-        move_up_button = QtWidgets.QPushButton('起動順を上げる')
+        move_up_button = QtWidgets.QPushButton('上へ')
         move_up_button.clicked.connect(lambda: self._move_selected_plan_entry(-1))
-        move_down_button = QtWidgets.QPushButton('起動順を下げる')
+        move_down_button = QtWidgets.QPushButton('下へ')
         move_down_button.clicked.connect(lambda: self._move_selected_plan_entry(1))
         button_row = QtWidgets.QHBoxLayout()
         button_row.addWidget(move_up_button)
         button_row.addWidget(move_down_button)
+        remove = QtWidgets.QPushButton('予定から外す')
+        remove.clicked.connect(lambda: self._on_remove_from_plan_clicked(self._selected_profile_id)
+                               if self._selected_profile_id else None)
+        button_row.addWidget(remove)
+        for column in (2, 3, 4, 6, 7):
+            self._plan_table.setColumnHidden(column, True)
+        self._plan_table.verticalHeader().hide()
+        self._plan_table.horizontalHeader().setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
 
         layout = QtWidgets.QVBoxLayout(group)
         layout.addWidget(self._plan_table)
@@ -282,8 +318,11 @@ class LaunchSettingsTab(QtWidgets.QWidget):
                 item = self._plan_table.item(row, column)
                 if item is not None:
                     item.setData(PROFILE_ID_ROLE, profile_id)
+                    item.setToolTip(item.text())
         for column in range(7):
             self._plan_table.resizeColumnToContents(column)
+        self._plan_table.setColumnWidth(0, 32)
+        self._plan_table.setColumnWidth(5, 90)
         self._plan_table.setColumnWidth(7, 180)
         self._plan_table.resizeRowsToContents()
         self._plan_table.blockSignals(False)
@@ -315,6 +354,26 @@ class LaunchSettingsTab(QtWidgets.QWidget):
             self._selected_profile_id = item.data(PROFILE_ID_ROLE) if item else None
         self._update_config_panel()
 
+    def configure_recorded_workflow(self, profile_id: str, overrides: dict) -> None:
+        """保存結果の明示選択を、共通の起動プランとoverrideへ反映する。"""
+        if profile_id not in ('icart_real_survey', 'icart_icp_route'):
+            raise ValueError('記録・走行構成の起動対象が不正です')
+        environment = '実機'
+        mode = 'ログ記録' if profile_id == 'icart_real_survey' else '自律走行'
+        self._localization_combo.setCurrentIndex(0 if profile_id == 'icart_real_survey' else 1)
+        self._environment_combo.setCurrentText(environment)
+        self._drive_mode_combo.setCurrentText(mode)
+        self._plan.apply_preset(get_preset(environment, mode, self._localization_combo.currentData()))
+        self._states[profile_id].simulator_enabled = False
+        self.simulator_toggled.emit(profile_id, False)
+        for key, value in overrides.items():
+            self._states[profile_id].override_inputs[key] = str(value)
+            self.argument_changed.emit(profile_id, key, str(value))
+        self._selected_profile_id = profile_id
+        self._sync_tree_checkboxes_with_plan()
+        self._refresh_plan_table()
+        self._update_preview()
+
     def configure_icp_map(self, manifest: str, backend: str) -> None:
         """完成地図を次回ICP起動へ渡す。起動中の構成・経路は変更しない。"""
         from pathlib import Path
@@ -327,7 +386,7 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         projection_file = Path(values['route_directory']).expanduser()/'projection.yaml'
         projection = vars(load_projection_config_from_yaml(str(projection_file)))
         load_manifest(manifest, projection)
-        for target in (profile_id, 'icart_real_survey'):
+        for target in (profile_id,):
             for key, value in [('icp_map_manifest', manifest), ('icp_backend_python_path', backend)]:
                 self._states[target].override_inputs[key] = value
                 self.argument_changed.emit(target, key, value)
@@ -345,8 +404,10 @@ class LaunchSettingsTab(QtWidgets.QWidget):
 
     # ---------- ノード設定編集パネル（4.6節・4.7節） ----------
     def _build_config_panel(self) -> QtWidgets.QGroupBox:
-        self._config_group = QtWidgets.QGroupBox('ノード設定編集パネル')
+        self._config_group = QtWidgets.QGroupBox('選択したノードの設定')
         self._config_form = QtWidgets.QFormLayout()
+        self._config_form.setRowWrapPolicy(QtWidgets.QFormLayout.WrapAllRows)
+        self._config_form.setFieldGrowthPolicy(QtWidgets.QFormLayout.AllNonFixedFieldsGrow)
         self._config_group.setLayout(self._config_form)
         return self._config_group
 
@@ -380,10 +441,10 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         profile = self._profiles_by_id.get(profile_id) if profile_id else None
         state = self._states.get(profile_id) if profile_id else None
         if profile is None or state is None:
-            self._config_group.setTitle('ノード設定編集パネル（未選択）')
+            self._config_group.setTitle('起動予定から設定するノードを選択')
             self._update_preview()
             return
-        self._config_group.setTitle(f'ノード設定編集パネル: {profile.display_name}')
+        self._config_group.setTitle(f'設定：{profile.display_name}')
 
         param_edit = QtWidgets.QLineEdit(state.selected_param or '')
         param_edit.editingFinished.connect(
@@ -394,11 +455,11 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         else:
             param_edit.deleteLater()
         if profile_id in ('icart_recorded_route', 'icart_icp_route'):
-            note = QtWidgets.QLabel('記録ルートを選択して一斉起動。\n起動後は始点と車体位置を確認し、\nダッシュボードの「自律走行開始」を押してください。\n切替前に手動採取の起動項目を停止してください。')
+            note = QtWidgets.QLabel('記録ルートを選択して一斉起動。\n起動後は始点と車体位置を確認し、\n運行の「自律走行を開始 / 再開」を押してください。\n切替前に手動採取の起動項目を停止してください。')
             note.setWordWrap(True)
             self._config_form.addRow(note)
         if profile_id == 'icart_real_survey':
-            note = QtWidgets.QLabel('場所・保存先を設定して一斉起動。\nGNSS・LiDAR・融合・車輪・Joy・採取を起動します。\n×で採取開始、□で終了。L1を押して手動操縦。\n切替前に既存の起動項目を停止してください。')
+            note = QtWidgets.QLabel('場所を選択して一斉起動。既存地図は不要です。\nログ記録タブで記録開始 → L1を押して手動操縦。\n停車後にログを停止・保存してください。\n保存先はmaps配下に自動設定します。\n切替前に既存の起動項目を停止してください。')
             note.setWordWrap(True)
             self._config_form.addRow(note)
 
@@ -419,11 +480,18 @@ class LaunchSettingsTab(QtWidgets.QWidget):
             self._config_form.addRow('', simulator_check)
 
         for argument_name in profile.user_arguments:
+            if profile_id == 'icart_real_survey' and argument_name in ('localization_mode', 'icp_map_manifest', 'icp_backend_python_path'):
+                continue
+            if (profile_id == 'icart_real_survey' and argument_name in ('icp_map_manifest', 'icp_backend_python_path')
+                    and state.override_inputs.get('localization_mode', 'gnss') != 'icp'):
+                continue
             widget = self._build_argument_widget(profile_id, state, argument_name)
             self._argument_widgets[argument_name] = widget
-            label = {'site': '場所', 'station': 'RTK補正局', 'ntrip_config': '独自局の設定ファイル', 'route_directory': '記録ルート', 'antenna_baseline_m': '現在のアンテナ間隔［m］',
+            label = {'master_height_ground_m': '主アンテナの地面からの高さ［m］', 'record_bag': '起動側の自動bag記録', 'site': '場所', 'station': 'RTK補正局', 'ntrip_config': '独自局の設定ファイル', 'route_directory': '記録ルート', 'antenna_baseline_m': '現在のアンテナ間隔［m］',
                      'master_forward_m': '主アンテナ前後位置［m］（後方−）',
-                     'icp_map_manifest': 'ICP地図manifest JSON',
+                     'master_height_ground_m': '地面から主アンテナまでの高さ［m］',
+                     'icp_map_manifest': '走行に使うICP地図',
+                     'reference_map_manifest': '参照地図（任意・GNSSの位置補正には使いません）',
                      'localization_mode': '記録の自己位置（icp／gnss融合）',
                      'icp_backend_python_path': 'small_gicpのPythonフォルダ（任意）',
                      'output_root': '走行設定の保存先' if profile_id in ('icart_recorded_route', 'icart_icp_route') else '軌跡の保存先'}.get(argument_name, argument_name)
@@ -434,10 +502,31 @@ class LaunchSettingsTab(QtWidgets.QWidget):
     def _build_argument_widget(
         self, profile_id: str, state: LaunchProfileState, argument_name: str
     ) -> QtWidgets.QWidget:
+        if argument_name in ('icp_map_manifest', 'reference_map_manifest'):
+            from .widgets.saved_map_picker import SavedMapPicker
+            widget = SavedMapPicker(state.override_inputs.get(argument_name, ''))
+            widget.selected.connect(lambda value: self._on_argument_changed(profile_id, argument_name, value))
+            return widget
         if argument_name == 'route_directory':
             from .widgets.recorded_route_picker import RecordedRoutePicker
             widget = RecordedRoutePicker(state.override_inputs.get(argument_name, ''))
             widget.selected.connect(lambda value: self._on_argument_changed(profile_id, argument_name, value))
+            return widget
+        if profile_id in ('icart_real_survey', 'icart_icp_route', 'icart_recorded_route') and argument_name == 'output_root':
+            from icart_bringup.record_paths import site_record_root
+            try:
+                if profile_id == 'icart_real_survey':
+                    directory = site_record_root(state.override_inputs.get('site', ''))
+                else:
+                    from icart_bringup.recorded_route import inspect_recorded_route
+                    route = inspect_recorded_route(state.override_inputs.get('route_directory', ''))
+                    directory = site_record_root({'inagi': '稲城', 'tsukuba': 'つくば'}[route['site']])/'runs'
+                text = str(directory) + '/日時（自動作成）'
+            except (ValueError, OSError, KeyError):
+                text = '場所・走行ルートを選択すると自動設定されます'
+            widget = QtWidgets.QLineEdit(text)
+            widget.setReadOnly(True)
+            widget.setCursorPosition(0)
             return widget
         kind = widget_kind(argument_name)
         current_value = state.override_inputs.get(argument_name, '')
@@ -530,6 +619,12 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         if state is None:
             return
         state.override_inputs[argument_name] = value
+        if profile_id in ('icart_icp_route', 'icart_recorded_route') and argument_name == 'route_directory':
+            state.override_inputs['output_root'] = 'auto'
+            self.argument_changed.emit(profile_id, 'output_root', 'auto')
+        if profile_id == 'icart_real_survey' and argument_name == 'site':
+            state.override_inputs['output_root'] = 'auto'
+            self.argument_changed.emit(profile_id, 'output_root', 'auto')
         if argument_name == 'site' and 'station' in state.override_inputs:
             allowed = {key for _, key in station_choices(value)}
             if state.override_inputs['station'] not in allowed:
@@ -537,6 +632,8 @@ class LaunchSettingsTab(QtWidgets.QWidget):
                 self.argument_changed.emit(profile_id, 'station', '地域の既定局')
             if self._selected_profile_id == profile_id:
                 self._update_config_panel()
+        if argument_name == 'localization_mode' and self._selected_profile_id == profile_id:
+            self._update_config_panel()
         self._refresh_plan_table()
         self.argument_changed.emit(profile_id, argument_name, value)
 
@@ -607,8 +704,15 @@ class LaunchSettingsTab(QtWidgets.QWidget):
 
         return dict(self._profiles_by_id)
 
+    def _normalize_mode(self, environment, drive_mode):
+        if environment in ('実機（融合）', '実機（ICP）'):
+            self._localization_combo.setCurrentIndex(1 if environment == '実機（ICP）' else 0)
+            environment = '実機'
+        return environment, 'ログ記録' if drive_mode == '手動走行' else drive_mode
+
     def set_business_mode(self, environment: str, drive_mode: str) -> None:
         """正式入口の初期選択を、タブ・Core・ダッシュボードへ同じ経路で反映する。"""
+        environment, drive_mode = self._normalize_mode(environment, drive_mode)
         if (self._environment_combo.findText(environment) < 0
                 or self._drive_mode_combo.findText(drive_mode) < 0):
             raise ValueError('未対応の実行環境・走行モードです')

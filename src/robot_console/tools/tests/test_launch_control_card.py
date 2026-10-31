@@ -33,8 +33,7 @@ def test_update_plan_reflects_environment_and_drive_mode(qt_app):
         profiles_by_id={},
     )
 
-    assert card._environment_combo.currentText() == '実機'
-    assert card._drive_mode_combo.currentText() == '自律走行'
+    assert '実機 / 自律走行' in card._plan_summary.text()
 
 
 def test_update_plan_populates_node_combo_with_display_names(qt_app):
@@ -161,19 +160,9 @@ def test_update_plan_preserves_selection_when_still_present(qt_app):
     assert card._node_combo.currentData() == 'route_manager'
 
 
-def test_apply_preset_requested_carries_selected_environment_and_drive_mode(qt_app):
+def test_empty_plan_does_not_offer_batch_start_or_stop(qt_app):
     card = LaunchControlCard()
-    card._environment_combo.setCurrentText('机上確認')
-    card._drive_mode_combo.setCurrentText('自律走行')
-
-    received = []
-    card.apply_preset_requested.connect(lambda env, mode: received.append((env, mode)))
-
-    apply_button = [
-        widget
-        for widget in card.findChildren(QtWidgets.QPushButton)
-        if widget.text() == 'プリセット適用'
-    ][0]
-    apply_button.click()
-
-    assert received == [('机上確認', '自律走行')]
+    card.update_plan(environment='実機', drive_mode='ログ記録',
+                     ordered_profile_ids=[], profiles_by_id={})
+    assert not card.launch_all_button.isEnabled()
+    assert not card.stop_all_button.isEnabled()

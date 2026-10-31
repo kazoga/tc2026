@@ -56,6 +56,27 @@ var knownRouteGeometry = null;
 var routeBounds = [];
 var ROUTE_TRAVELED_COLOR = '#757575';
 var ROUTE_UNTRAVELED_COLOR = '#66bb6a';
+var nearbyLayer = L.layerGroup().addTo(map);
+var nearbyFocusKey = null;
+function updateNearby(points, current, selected, direction) {
+  nearbyLayer.clearLayers();
+  var bounds = [];
+  if (current.latitude !== null && current.longitude !== null) bounds.push([current.latitude, current.longitude]);
+  points.forEach(function(wp) {
+    if (wp.latitude === null || wp.longitude === null) return;
+    var ll = [wp.latitude, wp.longitude];
+    bounds.push(ll);
+    var color = wp.index === selected ? '#df7410' : '#238456';
+    L.circleMarker(ll, {radius: 8, color: color, fillColor: 'white', fillOpacity: 1, weight: 3})
+      .bindTooltip('#' + wp.index, {permanent: true, direction: 'top'}).addTo(nearbyLayer);
+  });
+  L.polyline(direction, {color: '#df7410', weight: 5}).addTo(nearbyLayer);
+  var key = JSON.stringify([points.map(function(p) {return p.index;}), selected]);
+  if (bounds.length && key !== nearbyFocusKey) {
+    map.fitBounds(bounds, {padding: [45, 45], maxZoom: 20});
+    nearbyFocusKey = key;
+  }
+}
 
 function fitRouteBounds() {
   if (routeBounds.length > 0) {
@@ -255,6 +276,21 @@ class MapView(QWebEngineView):
             return
         self._last_route_script = script
         self.page().runJavaScript(script)
+
+    def update_nearby(self, route, localization, candidates, selected):
+        if not self._page_loaded:
+            return
+        points = [dict(index=c.index, latitude=route.waypoints[c.index].latitude,
+                       longitude=route.waypoints[c.index].longitude) for c in candidates]
+        direction = [] if selected is None else [
+            [w.latitude, w.longitude] for w in route.waypoints[selected:selected + 5]
+            if w.latitude is not None and w.longitude is not None]
+        current = dict(latitude=localization.latitude, longitude=localization.longitude)
+        script = 'updateNearby({}, {}, {}, {});'.format(
+            json.dumps(points), json.dumps(current), json.dumps(selected), json.dumps(direction))
+        if script != getattr(self, '_last_nearby_script', None):
+            self._last_nearby_script = script
+            self.page().runJavaScript(script)
 
     def fit_route(self) -> None:
         """ユーザー操作で受信ルート全体を再表示する。"""

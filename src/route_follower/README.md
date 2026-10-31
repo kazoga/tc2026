@@ -7,7 +7,7 @@
 `/report_stuck` サービス呼び出しを統合しています。
 
 ## 主な機能
-- `/active_route` 受信時に `FollowerCore` へ適用し、`start_immediately` 設定に応じて自動開始。
+- `/active_route` 受信時に `FollowerCore` へ適用。通常ルートは `start_immediately` に従い、`require_manual_start=true` は新しい開始入力を待つ。
 - `/localization/pose_enu`・`/obstacle_avoidance_hint`・`/sig_recog`・`/manual_start` を購読し、追従状態や滞留判定に利用。
 - `FollowerCore.tick()` の結果を `/active_target` と `/follower_state` へ出力し、滞留統計も Publish。
 - 滞留検知時に `/report_stuck` を呼び出し、`decision_code` や `offset_hint` を反映して走行継続・スキップ・失敗を判定。
@@ -40,6 +40,7 @@ ros2 launch route_follower route_follower.launch.py \
 ### 配信トピック
 | 名称 | 型 | 説明 | QoS |
 |------|----|------|-----|
+| `/avoidance_status` | `tc_route_msgs/AvoidanceStatus` | 採用した局所回避のID、開始時のロボット正面を基準とする左右・横移動距離、active/completed/cancelled。制御周期で配信し、音声案内に使用。 | RELIABLE / VOLATILE |
 | `/active_target` | `geometry_msgs/PoseStamped` | 現在向かうべきターゲット Pose。`target_frame` を frame_id に設定。 | RELIABLE / VOLATILE |
 | `/recog_flag` | `std_msgs/Int32` | 信号認識の実行制御。 | RELIABLE / VOLATILE |
 | `/follower_state` | `tc_route_msgs/FollowerState` | 状態・route_version・滞留統計を Publish。 | RELIABLE / VOLATILE |
@@ -55,7 +56,7 @@ ros2 launch route_follower route_follower.launch.py \
 | `arrival_threshold` | double | `0.6` | Waypoint 到達判定距離[m]。 |
 | `control_rate_hz` | double | `20.0` | `FollowerCore.tick()` を呼ぶ周期[Hz]。0 以下の場合は 20Hz に補正。 |
 | `resend_interval_sec` | double | `1.0` | `/active_target` 再送周期[s]。内部で `republish_target_hz = 1.0 / resend_interval_sec` を設定。 |
-| `start_immediately` | bool | `false` | ルート受信直後に自動で RUNNING へ遷移するか。 |
+| `start_immediately` | bool | `false` | 通常ルート受信後に自動で RUNNING へ遷移するか。`require_manual_start=true` のルートには適用しない。 |
 | `target_frame` | string | `"map"` | Publish する Pose の frame_id。 |
 
 ## 状態管理・処理フロー
@@ -64,7 +65,7 @@ ros2 launch route_follower route_follower.launch.py \
 
 | 状態 | 説明 |
 |------|------|
-| `IDLE` | ルート未適用。`start_immediately=false` で manual_start 待ち。 |
+| `IDLE` | ルート未適用、または明示開始待ち。`start_immediately=false` および `require_manual_start=true` は新しいmanual_startを待つ。 |
 | `RUNNING` | 通常追従中。 |
 | `WAITING_STOP` | 停止属性のある点に到達して待機。manual_startで再開し、信号停止はsig_recog=1でも再開。 |
 | `STAGNATION_DETECTED` | 滞留を検知し、局所回避や待機準備を実施。 |
@@ -97,3 +98,10 @@ WAITING_STOPやFINISHEDは位置・状態の判定であり、実測速度ゼロ
 目標の再送停止だけでnavigatorの保持目標は消えません。manual_start=falseも走行停止ではありません。
 停止・ERROR・終了と下位の指令失効の結合を別途確認する必要があります。
 回避目標の最低オフセットが小さい許可幅を上回る場合があり、左右幅を厳密な境界保証として使えません。
+
+## 選択したウェイポイントからの開始
+
+`Route.require_manual_start=true` を受信すると、完走・エラー状態を含めてIDLEへ戻り、
+`start_index` を最初の目標に設定する。以前のmanual_start・sig_recog入力と回避状態は破棄する。
+`start_immediately=true` でも、新しいmanual_startを受けるまで目標を配信しない。
+開始後は選択点そのものへ向かい、停止線・信号等の属性を通常どおり処理する。

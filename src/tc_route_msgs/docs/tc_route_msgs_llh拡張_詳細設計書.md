@@ -61,6 +61,11 @@ src/tc_route_msgs/
 
 `route_id` は route 設定を識別する文字列である。`map_frame_id` は ENU pose の frame、`earth_frame_id` は LLH pose の frame を表す。`projection` は `/active_route` の ENU pose と LLH pose を対応付ける条件である。
 
+`start_index` と `start_waypoint_label` は追従開始点を示す。`require_manual_start=true` は
+新しい開始入力を待つ指定であり、routeのLLH・projection・停止属性を変更しない。
+停止中の開始点設定は `SelectRouteStart` を使う。受理条件と下流への反映は
+[route_manager詳細設計](../../route_manager/docs/route_manager_詳細設計書_phase3.md)を参照する。
+
 ### `ActiveTargetLlh.msg`
 
 `target_index` と `target_label` は follower の active waypoint と対応する。`target_pose` は route waypoint の LLH があればそれを優先し、なければ active target ENU pose を projection で LLH に変換した値を使う。`distance_m` と `bearing_deg` は現在自己位置から target への目安であり、制御には使わない。

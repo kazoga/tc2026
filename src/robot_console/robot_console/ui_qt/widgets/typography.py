@@ -9,19 +9,17 @@ robot_console はロボット搭載ノートPCの画面に表示され、走行�
 
 from __future__ import annotations
 
-# アプリ全体の既定フォントサイズ。1920x1080論理キャンバス上で改行・
-# オーバーフローが起きない範囲の最大値として14ptを採用する
-# （Qt既定は12pt）。
-BASE_FONT_POINT_SIZE = 14
+# ネイティブレイアウトで使用する実寸の文字サイズ。画面全体は縮小しない。
+BASE_FONT_POINT_SIZE = 11
 
 # ダッシュボード運行フェーズ: 最重要の一目情報。
-PHASE_STATUS_FONT_POINT_SIZE = 40
-PHASE_DETAIL_FONT_POINT_SIZE = 18
+PHASE_STATUS_FONT_POINT_SIZE = 28
+PHASE_DETAIL_FONT_POINT_SIZE = 11
 
 # Eventカード: 走行中に遠目でも認識できる大きな表示
 # （screen_function_design.md 6.7節）。
-EVENT_PRIMARY_FONT_POINT_SIZE = 32
-EVENT_HISTORY_FONT_POINT_SIZE = 18
+EVENT_PRIMARY_FONT_POINT_SIZE = 16
+EVENT_HISTORY_FONT_POINT_SIZE = 11
 
 # Node Healthカード集計行: 異常有無を一目で把握するための強調表示。
-NODE_HEALTH_SUMMARY_FONT_POINT_SIZE = 24
+NODE_HEALTH_SUMMARY_FONT_POINT_SIZE = 13

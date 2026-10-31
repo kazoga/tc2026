@@ -1,0 +1,7 @@
+# 停止中に配信ルートの開始位置を変更する。走行開始入力は別途必要。
+int32 expected_route_version
+int32 waypoint_index
+---
+bool success
+string message
+int32 route_version

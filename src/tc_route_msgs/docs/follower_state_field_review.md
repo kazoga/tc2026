@@ -18,5 +18,11 @@
 
 
 姿勢は/localization/pose_enu、停止属性はactive_routeのWaypointから取得する。
-FollowerStateの状態は実測速度ゼロの保証ではない。
+FollowerStateの状態は実測速度ゼロの保証ではない。`IDLE` はルート未設定に加え、
+`Route.require_manual_start=true` の開始点設定後の待機も表す。
+開始点設定ではroute_versionの一致を確認してから新しい開始入力を送る。
+採用した回避計画の方向・横移動成分は `AvoidanceStatus` を使い、
+本型のleft_offset_m／right_offset_mから採用方向を推測しない。
+Navigatorの停止理由と発行速度は `NavigationStatus`、最終出力・実速度は
+`DriveModeStatus` とodomで確認する。
 型の正本は[msg/FollowerState.msg](../msg/FollowerState.msg)を参照する。

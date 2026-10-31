@@ -7,7 +7,7 @@ class SurveyCard(QtWidgets.QGroupBox):
     command_requested = QtCore.pyqtSignal(str)
 
     def __init__(self):
-        super().__init__('ルート記録')
+        super().__init__('ルート採取（任意）')
         layout = QtWidgets.QVBoxLayout(self)
         self.status = QtWidgets.QLabel()
         self.status.setWordWrap(True)
@@ -15,10 +15,10 @@ class SurveyCard(QtWidgets.QGroupBox):
         row = QtWidgets.QHBoxLayout()
         self.start = QtWidgets.QPushButton('ルート記録開始')
         self.finish = QtWidgets.QPushButton('終了・保存')
-        self.start.setMinimumHeight(72)
-        self.finish.setMinimumHeight(72)
+        self.start.setMinimumHeight(40)
+        self.finish.setMinimumHeight(40)
         font = self.status.font()
-        font.setPointSize(24)
+        font.setPointSize(14)
         self.status.setFont(font)
         self.start.clicked.connect(lambda: self.command_requested.emit('start'))
         self.finish.clicked.connect(lambda: self.command_requested.emit('finish'))
@@ -27,7 +27,7 @@ class SurveyCard(QtWidgets.QGroupBox):
         layout.addLayout(row)
         self.width = QtWidgets.QLabel()
         self.width.setWordWrap(True)
-        font = self.width.font(); font.setPointSize(18); self.width.setFont(font)
+        font = self.width.font(); font.setPointSize(11); self.width.setFont(font)
         layout.addWidget(self.width)
         self.directory = QtWidgets.QLabel()
         self.directory.setWordWrap(True)
@@ -42,7 +42,7 @@ class SurveyCard(QtWidgets.QGroupBox):
         pose = state.get('pose_fresh', False)
         source = 'ICP' if state.get('localization_mode') == 'icp' else 'GNSS融合'
         if not connected:
-            text = '記録ノード未接続（起動・設定から実機・手動走行を起動）'
+            text = '記録ノード未接続（起動・設定から実機・ログ記録を起動）'
         elif state.get('error'):
             text = '保存エラー: ' + state['error']
         elif active:

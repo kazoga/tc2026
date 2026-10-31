@@ -20,6 +20,25 @@ def read_yaml(path: Path) -> dict:
     return value
 
 
+def with_antenna_ground_height(config: dict, height_m: float) -> dict:
+    """地面から主アンテナ基準点までの実測値を車軸基準へ換算する。"""
+    from copy import deepcopy
+    result = deepcopy(config)
+    height = float(height_m)
+    base = float(config.get('base_link_height_m', .148248))
+    lidar = float(config['mid360']['xyz'][2])
+    if not math.isfinite(height) or not .2 <= height <= 3.:
+        raise ValueError('主アンテナの地面からの高さは0.2〜3.0 mの実測値を指定してください')
+    above = height - base - lidar
+    if not math.isfinite(above) or above <= 0:
+        raise ValueError('主アンテナの基準点はLiDAR原点より高い位置を指定してください')
+    result['base_link_height_m'] = base
+    result['gnss']['master_height_ground_m'] = height
+    result['gnss']['master_above_lidar_m'] = above
+    geometry(result)
+    return result
+
+
 def coordinator_parameter(config: dict) -> Path:
     """インストール済みpackage URIまたは従来のファイルパスを解決する。"""
     value = config['wheel']['coordinator_param']

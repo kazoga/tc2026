@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import Dict, List
 
 BOOL_ARGUMENTS = {
+    'record_bag',
+    'announce_waypoints',
     'start_coordinator',
     'enable_pylons',
     'enable_route_blocker',
@@ -28,6 +30,7 @@ ENUM_ARGUMENTS: Dict[str, List[str]] = {
 }
 
 NUMBER_ARGUMENTS = {
+    'master_height_ground_m': float,
     'antenna_baseline_m': float,
     'master_forward_m': float,
     'road_width': float,

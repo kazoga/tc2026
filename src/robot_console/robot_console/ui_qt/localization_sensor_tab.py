@@ -2,7 +2,7 @@
 
 ローカルGUIで詳細確認が必要な場合に使う補助画面（robot_console_gui_screen_
 function_design.md 7章）。走行中の通常監視はダッシュボード、遠隔または並行
-確認はHTML UIを主とするため、本タブには手動介入・起動停止操作は置かない。
+確認はHTML UIを主とするため、本タブには近傍ウェイポイント再開ダイアログへの入口を置く。起動停止操作はダッシュボードで行う。
 
 運行サマリでダッシュボードと同等の状況把握ができるため、GPS/自己位置の
 詳細数値カード（ダッシュボードのGPS/Poseカードと重複する内容）は置かず、
@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional
 
-from PyQt5 import QtWidgets
+from PyQt5 import QtCore, QtWidgets
 
 from robot_console.core.freshness import FreshnessLevel
 from robot_console.core.image_store import ImageStore
@@ -65,6 +65,7 @@ DEFAULT_SENSOR_PANELS: List[ImageReference] = [
 
 class LocalizationSensorTab(QtWidgets.QWidget):
     """自己位置・センサ情報の詳細確認画面。"""
+    nearby_resume_requested = QtCore.pyqtSignal()
 
     def __init__(
         self,
@@ -123,6 +124,9 @@ class LocalizationSensorTab(QtWidgets.QWidget):
         fit_button = QtWidgets.QPushButton('ルート全体')
         fit_button.clicked.connect(self._map_view.fit_route)
         layout.addWidget(fit_button)
+        resume_button = QtWidgets.QPushButton('近くのウェイポイントから再開…')
+        resume_button.clicked.connect(self.nearby_resume_requested.emit)
+        layout.addWidget(resume_button)
         self._route_status_label = QtWidgets.QLabel('ルート未受信')
         self._route_status_label.setWordWrap(True)
         layout.addWidget(self._route_status_label)

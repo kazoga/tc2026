@@ -19,7 +19,8 @@ GNSS系と同じ`/localization/pose_enu`（`geometry_msgs/PoseWithCovarianceStam
 
 ## 初期位置と追跡
 
-初期値は起動時に1回、同時刻のFIXと方位から設定する。水平標準偏差0.3 m以下、方位標準偏差3度以下、既知の共分散を要求する。主アンテナ位置のレバーアームを補正し、高さ・傾斜は地図の車体姿勢アンカーから設定する。地図ZにGNSS高度を直接代入しない。アンテナ間隔の設定値を実測値とみなした選別は行わない。
+初期値は起動時に1回、同時刻のFIXと方位から設定する。実機共通起動のUM982は `gnss_seed_quality=fix_hdop` を使い、FIX・衛星20以上・0<HDOP<=1・補正齢0〜1.5秒・0<方位標準偏差<=3度を要求する。HDOP換算のNavSatFix共分散は実測誤差として初期候補の判定に使わない。
+単独起動の既定 `receiver_covariance` は既知の水平標準偏差0.3 m以下を要求し、受信機由来の共分散がある配信元向けである。どちらも受信時の鮮度と同時刻の位置・品質を確認し、ICP照合が成立してから自己位置を配信する。主アンテナ位置のレバーアームを補正し、高さ・傾斜は地図の車体姿勢アンカーから設定する。地図ZにGNSS高度を直接代入しない。アンテナ間隔の設定値を実測値とみなした選別は行わない。
 
 `initialize_from_gnss:=false`の場合、または利用者が位置を設定したい場合は`/initialpose`を与える。地図座標と取付位置を確認し、ICPで地図との一致を確認してからpose配信を始める。
 
@@ -31,37 +32,52 @@ ICP採用条件は、地図まで0.5 m以内の一致率60%以上、距離中央
 
 ## 起動
 
-通常ワークスペースの`install/setup.bash`を読み込んだGUIで「起動・設定」を開き、実行環境「実機（ICP）」・走行モード「自律走行」を選んでプリセットを適用する。「実機・ICP地図照合走行」の設定を確認して一斉起動する。GNSS系から切り替える際は現在の走行を停止し、起動中の構成を終了してから切り替える。
+通常ワークスペースの`install/setup.bash`を読み込んだGUIで「起動・設定」を開き、実行環境「実機」・作業「自律走行」・自己位置「ICP」を選んでプリセットを適用する。「実機・ICP地図照合走行」の設定を確認して一斉起動する。GNSS系から切り替える際は現在の走行を停止し、起動中の構成を終了してから切り替える。
 
 GUIと`icp_route.launch.py`の初期値は共通である。
 
 |設定|初期値|
 |---|---|
 |記録ルート|`/media/nkb/TEST/autonomous_route_20261005/route`|
-|地図manifest|`/media/nkb/TEST/icp_runtime_20261007/map_manifest.json`|
+|地図manifest|`/home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json`|
 |small_gicpディレクトリ|`/home/nkb/colcon_ws_experiments/glim_runtime/python`|
-|走行設定の保存先|`/media/nkb/TEST/icp_route_runs`|
+|走行設定の保存先|`auto`：ルートの場所に対応した `maps/inagi/runs/日時/session/` または `maps/tsukuba/runs/日時/session/`|
 
-全3,704点の記録ルートを使う。GNSS系でも同じ記録ルートを選ぶ。保存済みの利用者設定があればそちらを優先する。メディアが未接続、ファイルが不足、地図と経路の投影が不一致の場合は起動できない。媒体・設定を確認して再度起動する。通常のGUIから利用でき、一時領域へのoverlay配置や隔離版GUIの専用起動は不要。
+全3,704点の記録ルートを使う。GNSS系でも同じ記録ルートを選ぶ。保存済みの利用者設定があればそちらを優先する。記録ルートを保存するメディアが未接続、ファイルが不足、地図と経路の投影が不一致の場合は起動できない。媒体・設定を確認して再度起動する。通常のGUIから利用でき、一時領域へのoverlay配置や隔離版GUIの専用起動は不要。
 
 ```bash
 ros2 launch icart_bringup icp_route.launch.py \
-  output_root:=/media/nkb/TEST/icp_route_runs
+  output_root:=auto
 ```
 
-共通launchは`localization_mode:=icp`またはsessionの同名設定でも選択できる。GNSS系は`gnss`を指定する。初期位置の配信を確認してから、既存の「自律走行開始」を操作する。地図読み込み・初期照合中はposeが出ない。
+共通launchは`localization_mode:=icp`またはsessionの同名設定でも選択できる。GNSS系は`gnss`を指定する。
+GUIの「運行」で地図読み込み・初期照合と自己位置の配信を確認して「自律走行を開始 / 再開」を操作する。
+地図読み込み・初期照合中はposeが出ない。GUIは新鮮なICP診断と自己位置の成立を開始条件にし、
+診断の未受信・途絶時も開始を受け付けない。追跡開始後の照合不良は上記のLIO予測として扱う。
 
 small_gicpを通常のPython環境に追加する必要はなく、隔離された既存のPython拡張を`icp_backend_python_path`で指定できる。拡張は実行するPythonのバージョン・CPUに一致する必要がある。
 
 ## 地図manifest
 
+つくば2026のベース地図は `/home/nkb/colcon_ws/maps/tsukuba2026_base/` に置く。
+RTK FIX拘束付きの3,679,002点のENU点群で、ICPが読む `map_enu_xyz_intensity.npy`、
+閲覧用の `map_rtk_constrained_enu.pcd`・`.ply`、初期化用の `base_anchors.npy` を同梱する。
+`projection.yaml` は対応ルートと同じ投影、`hardware.yaml` は作図時の取付設定、
+`overview.png` は軽量な俯瞰図、`provenance.json` は入力元とファイルのSHA256を示す。
+manifest内のファイル参照はこのフォルダを基準とする相対パスで、地図読み込みは実験フォルダに依存しない。
+GUIのICP自律走行とCLIの既定地図に使用する。
+ワークスペース直下の `maps/` はGit管理対象外で、`COLCON_IGNORE` によりビルド対象からも除外する。
+Gitからのcloneだけでは地図は用意されないため、別PCでは地図一式を配置する。
+地図一式を別の保存先へ配置する場合は、全ファイルを揃えて `icp_map_manifest` を指定する。
+ワークスペースの保存先が変わった場合も参照先を更新する。
+
 JSONの`schema`は1。`projection`に原点緯度・経度・高度、`map_yaw_offset_rad`、`map_frame_id`、`datum`を明示する。`points`と`base_anchors`はそれぞれ`path`・`sha256`を持つ。点群はN×3以上のNPY、アンカーはN×4×4の地図→車軸中心SE3配列。パスはmanifest基準または絶対パス。高さアンカーは初期Z/傾斜の参考であり、XY・yawを記録軌跡へ固定する拘束ではない。アンカーから5 m超の地点や、高さが曖昧な重複地点ではGNSS初期値を採用しない。
 
 ## ルート記録とGNSSとの比較
 
-「実機／手動走行」のルート記録は、上記FIX拘束済み地図によるICPを既定とする。
-地図の原点を採取sessionへ引き継ぎ、同じ車軸中心の位置をLLHのウェイポイントとして保存する。
-「実機（融合）／手動走行」はGNSS融合を使う。どちらもGNSS生位置を比較用に別保存する。
+「実機／ログ記録」はGNSS/LIO融合を使い、既存地図へのICP照合は行わない。
+ICPは自律走行で保存済み地図へ自己位置を合わせるために使う。
+ログから地図を生成する処理は別機能であり、記録後にFIX拘束・ICP区間接続・ループ閉合を行う。
 記録・保存中の挙動は[経路採取](../route_survey/README.md)を参照する。
 
 同じ走行で良好なFIXと正常なICP照合が続く場合、両方式のルートは近くなると期待できる。

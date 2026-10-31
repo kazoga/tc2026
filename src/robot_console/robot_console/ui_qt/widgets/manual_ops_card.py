@@ -8,6 +8,7 @@ CommandQueue）へ通知する。
 
 from __future__ import annotations
 
+import math
 from datetime import datetime
 from typing import Optional
 
@@ -16,10 +17,10 @@ from PyQt5 import QtCore, QtWidgets
 from robot_console.core.snapshot_model import ManualControlsView
 
 TAB_TITLE_MANUAL_START = '自律走行'
-TAB_TITLE_SIGNAL = 'signal'
-TAB_TITLE_ROAD_BLOCKED = 'road_blocked'
-TAB_TITLE_OBSTACLE_HINT = 'obstacle_hint'
-TAB_TITLE_FRAME_IMAGE = 'frame_image'
+TAB_TITLE_SIGNAL = '信号'
+TAB_TITLE_ROAD_BLOCKED = '経路封鎖'
+TAB_TITLE_OBSTACLE_HINT = '障害物'
+TAB_TITLE_FRAME_IMAGE = '静止画'
 
 SIG_RECOG_GO = 1
 SIG_RECOG_STOP = 2
@@ -35,6 +36,7 @@ class ManualOpsCard(QtWidgets.QGroupBox):
     """走行中の手動介入操作をタブ切替で提供するカード。"""
 
     manual_start_requested = QtCore.pyqtSignal(bool)
+    nearby_resume_requested = QtCore.pyqtSignal()
     sig_recog_requested = QtCore.pyqtSignal(int)
     road_blocked_requested = QtCore.pyqtSignal(bool)
     obstacle_hint_override_requested = QtCore.pyqtSignal(bool, float, float, float)
@@ -51,6 +53,9 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         self._tabs.addTab(self._build_obstacle_hint_tab(), TAB_TITLE_OBSTACLE_HINT)
         self._tabs.addTab(self._build_frame_image_tab(), TAB_TITLE_FRAME_IMAGE)
         self._tabs.setCurrentIndex(0)
+        self._start_button.setMinimumHeight(52)
+        self._start_button.setProperty('primary', True)
+        self._start_button.setStyleSheet('min-height: 38px;')
 
         layout = QtWidgets.QVBoxLayout()
         layout.addWidget(self._tabs)
@@ -62,10 +67,17 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         self._manual_start_value_label = QtWidgets.QLabel('-')
         self._manual_start_time_label = QtWidgets.QLabel('未送信')
 
-        send_button = QtWidgets.QPushButton('自律走行開始／停止点から再開')
+        send_button = self._start_button = QtWidgets.QPushButton('自律走行を開始 / 再開')
         send_button.clicked.connect(lambda: self.manual_start_requested.emit(True))
-        clear_button = QtWidgets.QPushButton('開始入力を解除（車体停止ではありません）')
+        self._icp_check_label = QtWidgets.QLabel('自己位置推定はノード起動後から動作します。開始ボタンは走行だけを開始します。')
+        self._icp_check_label.setWordWrap(True)
+        self._icp_check_label.setMinimumHeight(58)
+        self._icp_check_label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Minimum)
+        clear_button = self._clear_button = QtWidgets.QPushButton('開始入力を解除（走行停止ではない）')
+        clear_button.setToolTip('開始入力の解除は車体の停止操作ではありません')
         clear_button.clicked.connect(lambda: self.manual_start_requested.emit(False))
+        nearby_button = self._nearby_button = QtWidgets.QPushButton('近くのウェイポイントから再開…')
+        nearby_button.clicked.connect(self.nearby_resume_requested.emit)
 
         status_row = QtWidgets.QHBoxLayout()
         status_row.addWidget(QtWidgets.QLabel('現在値:'))
@@ -75,10 +87,12 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         status_row.addStretch(1)
 
         layout = QtWidgets.QVBoxLayout(widget)
-        layout.addLayout(status_row)
+        layout.addWidget(self._icp_check_label)
         layout.addWidget(send_button)
-        layout.addWidget(clear_button)
+        layout.addWidget(nearby_button)
         layout.addStretch(1)
+        layout.addLayout(status_row)
+        layout.addWidget(clear_button)
         return widget
 
     # ---------- signal ----------
@@ -274,6 +288,33 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         path = self._frame_image_path_edit.text().strip()
         if path:
             self.frame_image_requested.emit(path)
+
+    def update_localization_check(self, snapshot):
+        from robot_console.core.icp_readiness import icp_ready, requires_icp
+        data = snapshot.icp_status
+        active = requires_icp(snapshot.launch_profiles, data)
+        if not active:
+            self._start_button.setEnabled(True)
+            self._icp_check_label.setText('自己位置推定はノード起動後から動作します。地図上の位置・向きを確認して開始してください。')
+            self._icp_check_label.setStyleSheet('')
+            return
+        ready = icp_ready(data)
+        labels = {'WAIT_INITIAL_POSE':'初期位置待ち', 'INITIALIZING':'初期照合中', 'ICP_TRACKING':'ICP地図照合中', 'LIO_PREDICTION':'LIO予測中（ICP未確認）', 'NO_LIO':'LiDAR姿勢未受信'}
+        label = labels.get(data.get('state'), '状態未受信') if data.get('connected') else '状態未受信・情報途絶'
+        text = ('自己位置推定：'+label+'\n'+('位置確認可。地図上の位置・向きを確認後、開始してください。' if ready else '走行開始は未受付です。成立後に改めて開始してください。'))
+        metrics = data.get('metrics', {})
+        if isinstance(metrics, dict):
+            overlap, median = metrics.get('overlap'), metrics.get('median_m')
+            if all(isinstance(v,(int,float)) and math.isfinite(v) for v in (overlap, median)):
+                text += f'\n一致率 {overlap*100:.1f}%　照合距離の中央値 {median:.3f} m（絶対位置精度ではありません）'
+        loc = snapshot.localization_state
+        if ready and all(v is not None and math.isfinite(v) for v in (loc.x_m,loc.y_m,loc.yaw_deg)):
+            text += f'\n位置 X={loc.x_m:.2f} m　Y={loc.y_m:.2f} m　向き={loc.yaw_deg:.1f}°'
+        if data.get('reason') and not ready:
+            text += '\n'+str(data['reason'])
+        self._icp_check_label.setText(text)
+        self._icp_check_label.setStyleSheet('background:#e2f4e8;color:#174f2c;padding:8px;' if ready else 'background:#fff0cf;color:#624400;padding:8px;')
+        self._start_button.setEnabled(ready)
 
     # ---------- Snapshot反映 ----------
     def update_snapshot(self, manual_controls: ManualControlsView) -> None:

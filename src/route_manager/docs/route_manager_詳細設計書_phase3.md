@@ -10,7 +10,9 @@ route_manager_nodeがROS入出力、manager_coreが経路・再計画判断、ma
 
 active_routeとmission_infoはRELIABLE / TRANSIENT_LOCAL / depth 1、
 route_stateとmanager_statusは継続配信する。
-follower_stateを購読して進捗・完了を反映し、report_stuckで滞留の詳細を受ける。
+follower_stateを購読して同じルート世代の進捗・完了を反映し、report_stuckで滞留の詳細を受ける。
+開始点設定用にdrive_mode_status、odom、localization/pose_enuも購読する。
+採用したSHIFTはavoidance_statusで選択・追従開始・完了・取消を継続通知する。
 型・設定の一覧は[README](../README.md)を参照する。
 
 plannerのRoute.versionはmajor版。managerはmajor/minorを持ち、公開値を
@@ -38,9 +40,38 @@ route_version、current_index、current_wp_label、回避試行・hint・適用�
 応答はdecision_code、waiting_deadline、offset_hint、noteである。
 [サービス定義](../../tc_route_msgs/srv/ReportStuck.srv)を正とする。
 
+## 開始点設定
+
+`select_route_start` は利用者が選んだ0始まりのindexと表示時のルート世代を受ける。
+`resume_guard.py` が停止継続・手動モード・入力と計測時刻の鮮度・座標系・30 m以内の距離を検証する。
+FSMの再計画処理とはロックで直列化し、処理中の要求は拒否する。条件を満たした場合は
+全ウェイポイント・停止属性・投影設定を保持して世代を進め、start_indexと
+require_manual_startを設定する。経路接続の探索や車体停止は行わない。
+
+Coreの運用状態はidle、FSMはACTIVEとなる。followerはIDLEへ戻り、古い開始入力を破棄する。
+navigatorは保持目標を破棄してゼロ速度を発行する。同世代のfollowerがRUNNINGになり、
+ルート発行時刻以降の目標が届くまでnavigatorは新しい目標を受理しない。
+完走後にも開始点を設定できる。別世代の進捗・滞留通知は状態を更新しない。
+
+拒否時は理由を返して経路を変更しない。タイムアウトでは適用済みの可能性を残すため、
+操作者はactive_routeとfollowerの世代を確認する。成功後も開始点までの経路を確認し、
+新しいmanual_startを送る操作が必要である。GUIでの表示・操作は
+[画面仕様](../../robot_console/docs/robot_console_gui_screen_function_design.md)を参照する。
+
+## 回避計画の通知
+
+SHIFT採用時にロボット姿勢から横移動成分の左右と距離を求め、計画IDとともにselectedで通知する。
+対応世代のfollowerがRUNNING／AVOIDINGならactive、対象点通過またはFINISHEDならcompleted、
+IDLE／ERRORまたは経路置換ならcancelledとする。通知は速度指令を生成しない。
+局所回避の通知はroute_followerが別source・plan_idで発行する。
+
 ## 実行・確認
 
 planner接続待ち、サービスtimeout・retry、状態配信周期はノードパラメータで設定する。
 FSM状態とroute_state.statusの表現は異なるため、文字列をそのまま相互代用しない。
 異常応答、世代不一致、固定／可変、各滞留理由、停止属性を伴うskipを確認する。
 経路・projection・LLH付帯情報が更新後も維持されることを確認する。
+`tests/test_manager_selected_start.py` は世代・index・停止条件・鮮度・座標系・距離・古い進捗の拒否を対象とする。
+`tests/test_resume_service.py` はROSサービスでの開始点反映、
+`tests/test_shift_voice_reporting.py` はSHIFTの左右・距離・採用・完了・取消を対象とする。
+これらの模擬入力による確認は、実機停止精度や選択点までの通行可能性の検証とは別である。

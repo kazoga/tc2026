@@ -23,6 +23,7 @@ from tc_diagnostics import DiagnosticReporter, report_alive, ASPECT_QUALITY, OK,
 from geo_pose_converter.geo_core import LlhPoint, ProjectionConfig, llh_to_enu
 
 from .registration import Engine, load_manifest
+from .gnss_seed import seed_rejection
 from .tracker import QualityConfig, Tracker
 
 
@@ -55,12 +56,15 @@ class Localizer(Node):
             origin_altitude=0., map_yaw_offset_rad=0., map_frame_id='map', datum='WGS84',
             base_imu_xyz=[0., 0., .6], base_imu_rpy_deg=[0., 0., 0.],
             antenna_xyz=[0., 0., .7], gnss_heading_offset_deg=180., publish_base_tf=True,
-            initialize_from_gnss=True).items()}
+            initialize_from_gnss=True, gnss_seed_quality='receiver_covariance').items()}
         self.projection = ProjectionConfig(**{k: values[k] for k in (
             'origin_latitude', 'origin_longitude', 'origin_altitude', 'map_yaw_offset_rad',
             'map_frame_id', 'datum')})
         self.heading_offset = values['gnss_heading_offset_deg']
         self.initialize_from_gnss = values['initialize_from_gnss']
+        self.gnss_seed_quality = values['gnss_seed_quality']
+        if self.gnss_seed_quality not in ('receiver_covariance', 'fix_hdop'):
+            raise ValueError('Unknown gnss_seed_quality policy')
         self.core = Tracker(QualityConfig(**{
             f.name: self.declare_parameter('quality.'+f.name, getattr(QualityConfig(), f.name)).value
             for f in fields(QualityConfig)}))
@@ -176,16 +180,9 @@ class Localizer(Node):
                 or self.core.pose is not None or self.pending_seed is not None
                 or not self.fresh(f) or not self.fresh(s)):
             return
-        if not (s.rtk_state == 4 and f.status.status >= 0
-                and f.position_covariance_type != NavSatFix.COVARIANCE_TYPE_UNKNOWN
-                and -90 <= f.latitude <= 90 and -180 <= f.longitude <= 180
-                and 0 <= s.heading_deg <= 360 and 0 < s.heading_stddev_deg <= 3.):
-            return
-        cov = np.array(f.position_covariance).reshape(3, 3)[:2, :2]
-        if not np.isfinite(cov).all() or not np.allclose(cov, cov.T):
-            return
-        eig = np.linalg.eigvalsh(cov)
-        if eig[0] <= 0 or eig[-1] > .3**2:
+        rejection = seed_rejection(f, s, self.gnss_seed_quality)
+        if rejection:
+            self.core.reason = rejection
             return
         point = llh_to_enu(LlhPoint(f.latitude, f.longitude, self.projection.origin_altitude), self.projection)
         yaw = math.radians(90-s.heading_deg+self.heading_offset)-self.projection.map_yaw_offset_rad

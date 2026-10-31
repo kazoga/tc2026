@@ -217,7 +217,7 @@ def test_topic_loss_after_reception_does_not_fall_back_to_not_started():
         follower_freshness=FreshnessLevel.LOST,
     )
 
-    assert state.phase == PHASE_DRIVING
+    assert state.phase == '状態確認待ち'
 
 
 def test_drive_mode_display_prefers_drive_mode_status_over_selection():
@@ -284,4 +284,4 @@ def test_stale_running_state_does_not_override_missing_manual_start():
     state = _build(route=RouteView(state='running', total_waypoints=3),
                    follower=FollowerView(state='RUNNING'), manual_start=False,
                    route_freshness=FreshnessLevel.STALE, follower_freshness=FreshnessLevel.STALE)
-    assert state.phase == PHASE_READY
+    assert state.phase == '状態確認待ち'

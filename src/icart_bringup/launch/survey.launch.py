@@ -21,6 +21,7 @@ def setup(context):
         launch_arguments={'environment': environment, 'session': session,
                           'start_ui': context.launch_configurations.get('start_ui', 'true'), 'initial_drive_mode': 'manual',
                           'allow_auto_resume': 'false', 'start_teleop': 'true',
+                          'record_bag': context.launch_configurations.get('record_bag', 'false'),
                           'joy_input': joy_input}.items()),
         Node(package='route_survey', executable='recorder', output='screen', parameters=[
             LaunchConfiguration('recorder_params').perform(context),
@@ -38,6 +39,7 @@ def generate_launch_description():
     return LaunchDescription([
         DeclareLaunchArgument('environment', default_value='simulation', choices=['simulation','real']),
         DeclareLaunchArgument('start_ui', default_value='true', choices=['true', 'false']),
+        DeclareLaunchArgument('record_bag', default_value='false', choices=['true', 'false']),
         DeclareLaunchArgument('session'), DeclareLaunchArgument('output'),
         DeclareLaunchArgument('recorder_params', default_value=str(
             Path(get_package_share_directory('route_survey'))/'params/default.yaml')),

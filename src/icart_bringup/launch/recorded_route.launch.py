@@ -1,5 +1,4 @@
 """GUIで選択した記録経路を実機自律走行へ渡す。起動後は開始操作を待つ。"""
-from datetime import datetime
 import os
 from pathlib import Path
 from ament_index_python.packages import get_package_share_directory
@@ -8,6 +7,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, Opaq
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from icart_bringup.recorded_route import inspect_recorded_route
+from icart_bringup.record_paths import site_record_root, create_record_directory
 from icart_bringup.hardware_core import prepare_real, read_yaml, write_yaml
 from icart_bringup.session_core import validate_domain
 from icart_bringup.localization_config import localization_settings
@@ -20,9 +20,9 @@ def setup(context):
     route = inspect_recorded_route(directory)
     validate_domain({}, 'real', int(os.environ.get('ROS_DOMAIN_ID', '0')))
     root = LaunchConfiguration('output_root').perform(context).strip()
-    if not root:
-        raise ValueError('走行設定の保存先を指定してください')
-    output = Path(root).expanduser().resolve() / datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    if not root or root == 'auto':
+        root = site_record_root({'inagi': '稲城', 'tsukuba': 'つくば'}[route['site']])/'runs'
+    output = create_record_directory(root)/'session'
     shares = [Path(get_package_share_directory(p)) for p in
               ['icart_bringup', 'route_planner', 'fast_lio', 'livox_ros_driver2']]
     source = Path(route['session']).parent
@@ -78,5 +78,5 @@ def generate_launch_description():
         DeclareLaunchArgument('icp_backend_python_path', default_value=''),
         DeclareLaunchArgument('antenna_baseline_m', default_value='0', description='0は採取時の間隔を継承。変更時は実測mを指定'),
         DeclareLaunchArgument('master_forward_m', default_value='', description='車輪中心からの主アンテナ前後位置m。後方は負。空欄は採取時の位置を継承'),
-        DeclareLaunchArgument('output_root', default_value='~/route_runs'),
+        DeclareLaunchArgument('output_root', default_value='auto'),
         OpaqueFunction(function=setup)])

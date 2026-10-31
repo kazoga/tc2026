@@ -58,27 +58,29 @@ def test_path_outside_bag_is_rejected(tmp_path):
         job.inspect_bag(bag)
 
 
-def test_isolation_writes_only_job_directory_without_shell_interpolation(tmp_path):
+def test_local_worker_keeps_venv_and_paths_without_shell_interpolation(tmp_path):
     path = tmp_path/'job.json'
     path.write_text(json.dumps({'python': '/some venv/bin/python3'}))
-    command = job.isolated_command(path)
-    assert command[:4] == ['bwrap', '--ro-bind', '/', '/']
-    assert command[4:7] == ['--bind', str(tmp_path), str(tmp_path)]
-    assert '--unshare-net' in command and '--unshare-pid' in command and '--die-with-parent' in command
-    assert command.count('--bind') == 1
-    assert '/some venv/bin/python3' in command
-    assert not any(x in command for x in ('bash', '-c', 'ros2'))
+    command = job.worker_command(path)
+    assert command[:2] == ['/some venv/bin/python3', '-u']
+    assert command[2].endswith('/pipeline/worker.py')
+    assert len(command) == 3
+    environment = job.worker_environment(path)
+    assert environment['ICART_MAPPING_CONFIG'] == str(path)
+    assert environment['MPLCONFIGDIR'] == str(tmp_path/'cache/matplotlib')
+    assert environment.get('HOME') == os.environ.get('HOME')
+    assert not any(x in command for x in ('bwrap', 'bash', '-c', 'ros2'))
 
 
 def test_supervisor_failure_and_cancellation_never_mark_complete(tmp_path, monkeypatch):
     path = tmp_path/'job.json'
     path.write_text('{}')
     job.atomic_json(tmp_path/'status.json', dict(state='running', phase='test', percent=10))
-    monkeypatch.setattr(job, 'isolated_command', lambda _: [sys.executable, '-c', 'raise SystemExit(4)'])
+    monkeypatch.setattr(job, 'worker_command', lambda _: [sys.executable, '-c', 'raise SystemExit(4)'])
     assert job.run(path) == 1
     assert json.loads((tmp_path/'status.json').read_text())['state'] == 'failed'
     job.atomic_json(tmp_path/'status.json', dict(state='running', phase='test', percent=10))
-    monkeypatch.setattr(job, 'isolated_command', lambda _: [sys.executable, '-c', 'import time; time.sleep(30)'])
+    monkeypatch.setattr(job, 'worker_command', lambda _: [sys.executable, '-c', 'import time; time.sleep(30)'])
     timer = threading.Timer(.25, lambda: os.kill(os.getpid(), signal.SIGTERM))
     timer.start()
     try:
@@ -102,3 +104,37 @@ def test_mapping_geometry_matches_recorded_vehicle_transform():
     hardware['mid360']['xyz'][0] = float('nan')
     with pytest.raises(ValueError):
         geometry(hardware)
+
+
+def test_real_local_worker_rejects_changed_input_without_modifying_it(tmp_path):
+    bag = bag_fixture(tmp_path)
+    before = (bag/'data.db3').read_bytes()
+    path = tmp_path/'job.json'
+    job.atomic_json(path, dict(
+        python=sys.executable, directory=str(tmp_path),
+        bag=dict(directory=str(bag), metadata_sha256='changed')))
+    job.atomic_json(tmp_path/'status.json', dict(state='queued'))
+    assert job.run(path) == 1
+    status = json.loads((tmp_path/'status.json').read_text())
+    assert status['state'] == 'failed'
+    assert 'metadataが選択後に変更' in status['error']
+    assert (bag/'data.db3').read_bytes() == before
+
+
+def test_empty_mapping_fields_use_recorded_context_instead_of_cwd(tmp_path):
+    bag = tmp_path/'bags/log'; bag.mkdir(parents=True)
+    session = tmp_path/'session'; session.mkdir()
+    for key in ('projection', 'hardware'):
+        (session/(key+'.yaml')).write_text('test')
+    values = job.resolve_recorded_inputs(dict(bag=str(bag), projection='', hardware=''))
+    assert values['projection'] == str(session/'projection.yaml')
+    assert values['hardware'] == str(session/'hardware.yaml')
+    custom = tmp_path/'external/log'; custom.mkdir(parents=True)
+    Path(str(custom)+'.context.json').write_text(json.dumps(dict(session=str(session))))
+    assert job.resolve_recorded_inputs(dict(bag=str(custom)))['hardware'] == str(session/'hardware.yaml')
+
+
+def test_missing_mapping_fields_report_specific_yaml_without_errno21(tmp_path):
+    bag = tmp_path/'bags/log'; bag.mkdir(parents=True)
+    with pytest.raises(ValueError, match='projection.yaml'):
+        job.resolve_recorded_inputs(dict(bag=str(bag), projection=str(tmp_path)))

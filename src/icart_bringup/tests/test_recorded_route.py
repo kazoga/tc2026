@@ -41,17 +41,21 @@ def test_reject_active_and_one_point_route(recorded):
         inspect_recorded_route(recorded)
 
 
-def test_launch_preserves_selected_route_and_waits_for_start(recorded, tmp_path, monkeypatch):
+@pytest.mark.parametrize('automatic', [False, True])
+def test_launch_preserves_selected_route_and_waits_for_start(recorded, tmp_path, monkeypatch, automatic):
     from launch import LaunchContext
     spec=importlib.util.spec_from_file_location('recorded_launch',ROOT/'src/icart_bringup/launch/recorded_route.launch.py')
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     packages={'icart_bringup':'icart_bringup','route_planner':'route_planner','fast_lio':'FAST_LIO','livox_ros_driver2':'livox_ros_driver2'}
     monkeypatch.setattr(module,'get_package_share_directory',lambda p:str(ROOT/'src'/packages[p]))
     monkeypatch.setenv('ROS_DOMAIN_ID','0')
-    context=LaunchContext();context.launch_configurations.update(route_directory=str(recorded),output_root=str(tmp_path/'runs'), antenna_baseline_m='0.15', master_forward_m='-0.30')
+    monkeypatch.setattr(module,'site_record_root',lambda site:tmp_path/'maps/inagi')
+    context=LaunchContext();context.launch_configurations.update(route_directory=str(recorded),output_root='auto' if automatic else str(tmp_path/'runs'), antenna_baseline_m='0.15', master_forward_m='-0.30')
     action=module.setup(context)[0]
     args=dict(action.launch_arguments)
     assert args['start_ui']=='false' and args['initial_drive_mode']=='autonomous'
+    if automatic:
+        assert Path(args['session']).parents[2] == tmp_path/'maps/inagi/runs'
     session=load_session(Path(args['session']),'real')
     from geo_pose_converter.geo_core import load_projection_config_from_yaml
     builder=RouteBuilder(session['route_config'],session['csv_base_dir'],

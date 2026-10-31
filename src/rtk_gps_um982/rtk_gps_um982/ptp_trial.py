@@ -81,7 +81,7 @@ def chrony_ready(sources: str, tracking: str, max_offset: float) -> bool:
 
 
 def ntp_ready(sources: str, tracking: str, max_offset: float) -> bool:
-    """NTP trial gate: fresh selected server and estimated total error <=35 ms.
+    """Diagnostic NTP quality: fresh source and estimated error <=35 ms.
 
     This bound assumes the upstream clock is correct, not independent proof.
     """
@@ -110,19 +110,32 @@ def ntp_ready(sources: str, tracking: str, max_offset: float) -> bool:
 
 
 def check(interface: str, max_offset: float, clock_source: str = 'gnss') -> dict:
-    """NICとchronyを読み取り、試験開始条件を返す。"""
+    """Read local PTP prerequisites separately from optional clock diagnostics."""
     nic = Path('/sys/class/net')/interface
     tools = {name: shutil.which(name) is not None for name in ('ptp4l', 'chronyc', 'ethtool')}
     result = dict(interface=interface, tools=tools, link=False, clock_ready=False)
     try:
         result['link'] = (nic/'carrier').read_text().strip() == '1'
+    except OSError as exc:
+        result['link_error'] = str(exc)
+    # Local software PTP needs a live interface and ptp4l, not a selected NTP
+    # source, chronyc, or a successful diagnostic command.
+    result['ptp_ready'] = bool(result['link'] and tools['ptp4l'])
+    try:
         result['timestamping'] = command(['ethtool', '-T', interface])
+    except (OSError, subprocess.SubprocessError) as exc:
+        result['timestamping_error'] = str(exc)
+    try:
         result['sources'] = command(['chronyc', '-n', 'sources'])
         result['tracking'] = command(['chronyc', 'tracking'])
         validator = ntp_ready if clock_source == 'ntp' else chrony_ready
         result['clock_ready'] = validator(result['sources'], result['tracking'], max_offset)
     except (OSError, subprocess.SubprocessError) as exc:
-        result['error'] = str(exc)
+        result['clock_error'] = str(exc)
+    errors = [result[key] for key in ('link_error', 'timestamping_error', 'clock_error')
+              if result.get(key)]
+    if errors:
+        result['error'] = '; '.join(errors)
     result['ready'] = bool(all(tools.values()) and result['link'] and result['clock_ready'])
     return result
 

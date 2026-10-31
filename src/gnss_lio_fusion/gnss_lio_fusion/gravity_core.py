@@ -61,7 +61,7 @@ class GravityAlignment:
             mean = ups.mean(axis=0)
             deviations = np.linalg.norm(ups-mean, axis=1)
             # Judge the window dispersion, not a single normal IMU noise spike.
-            if np.sqrt(np.mean(deviations**2)) > .02 or np.max(deviations) > .06:
+            if np.sqrt(np.mean(deviations**2)) > .035 or np.max(deviations) > .06:
                 self.samples.clear()
                 return None
             self.matrix = level_rotation(mean)

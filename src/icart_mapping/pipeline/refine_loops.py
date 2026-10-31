@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One additional LiDAR-only candidate pass after pose graph optimization."""
+from loop_candidates import candidate_keyframes
 import json
 import numpy as np
 from scipy.spatial import cKDTree
@@ -10,7 +11,7 @@ import solve_graph as g
 def main():
  poses=np.load(ROOT/'optimized_poses.npy');loops=json.loads((ROOT/'loops.json').read_text());joins=json.loads((ROOT/'joins.json').read_text());previous={(e['i'],e['j']) for e in loops};tree=cKDTree(poses[:,:3,3]);arc=np.r_[0,np.cumsum(np.linalg.norm(np.diff(poses[:,:3,3],axis=0),axis=1))]
  candidates=[]
- for j in range(0,g.N,3):
+ for j in candidate_keyframes(g.S, 3):
   cand=[i for i in tree.query_ball_point(poses[j,:3,3],12) if i<j-25 and g.T[j]-g.T[i]>60 and arc[j]-arc[i]>60 and (i,j) not in previous]
   cand.sort(key=lambda i:np.linalg.norm(poses[i,:3,3]-poses[j,:3,3]));chosen=[]
   for i in cand:

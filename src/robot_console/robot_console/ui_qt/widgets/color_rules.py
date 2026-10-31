@@ -62,6 +62,7 @@ def phase_color(phase: str) -> str:
         '走行中': COLOR_OK,
         '走行準備完了': COLOR_NOTICE,
         '起動確認中': COLOR_NOTICE,
+        '状態確認待ち': COLOR_WARN,
         '終了処理中': COLOR_NOTICE,
         '一時停止': COLOR_WARN,
         '異常': COLOR_ERROR,

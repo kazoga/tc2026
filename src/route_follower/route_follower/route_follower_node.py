@@ -17,6 +17,7 @@ import time
 import sys
 import math
 import threading
+import uuid
 from pathlib import Path
 from typing import Optional, Tuple
 import rclpy
@@ -27,7 +28,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPo
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped, Pose, Quaternion
 from std_msgs.msg import Header, Bool, Int32
-from tc_route_msgs.msg import Route, Waypoint, FollowerState, ObstacleAvoidanceHint  # type: ignore
+from tc_route_msgs.msg import Route, Waypoint, FollowerState, ObstacleAvoidanceHint, AvoidanceStatus  # type: ignore
 from tc_route_msgs.srv import ReportStuck  # type: ignore
 
 # 可変ルート探索（外部モジュール）
@@ -120,6 +121,8 @@ class RouteFollowerNode(Node):
             road_blocked_confirmation = 0.0
 
         self.core = FollowerCore(self.get_logger())
+        self._voice_session = uuid.uuid4().hex
+        self.pub_avoidance = self.create_publisher(AvoidanceStatus, 'avoidance_status', 10)
         self.core.arrival_threshold = arrival_threshold
         self.core.control_rate_hz = control_rate
         self.core.republish_target_hz = 1.0 / resend_interval
@@ -254,9 +257,10 @@ class RouteFollowerNode(Node):
             waypoints=wp_list,
             start_index=int(getattr(msg, "start_index", 0)),
             start_waypoint_label=str(getattr(msg, "start_waypoint_label", "")),
+            require_manual_start=bool(getattr(msg, "require_manual_start", False)),
         )
         self.core.update_route(route)
-        if self.start_immediately:
+        if self.start_immediately and not route.require_manual_start:
             self.get_logger().info("start_immediately が有効のため自動開始を指示します。")
             self.core.update_control_inputs(manual_start=True)
 
@@ -411,6 +415,18 @@ class RouteFollowerNode(Node):
         msg.segment_length_m = float(state.get("segment_length_m", 0.0))
         msg.active_target_distance_m = float(self._compute_active_target_distance(output))
         self.pub_state.publish(msg)
+        sequence = state.get('avoid_plan_sequence', 0)
+        if sequence:
+            avoidance = AvoidanceStatus()
+            avoidance.header = msg.header
+            avoidance.source = 'route_follower'
+            avoidance.plan_id = f'{self._voice_session}:{sequence}'
+            avoidance.phase = state['avoid_phase']
+            avoidance.side = state['avoid_selected_side']
+            avoidance.lateral_distance_m = float(state['avoid_selected_offset_m'])
+            avoidance.route_version = int(state['avoid_plan_version'])
+            avoidance.waypoint_index = int(state['avoid_plan_index'])
+            self.pub_avoidance.publish(avoidance)
 
         now_sec = time.monotonic()
         if now_sec - self._last_state_log_time >= 1.0:

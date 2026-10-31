@@ -182,6 +182,7 @@ class RouteModel:
     current_index: int = 0
     current_label: str = ""
     route_image: Optional[RouteImageData] = None
+    require_manual_start: bool = False
 
     def __post_init__(self) -> None:
         """画像有無フラグを保持している画像と同期する。"""
@@ -209,6 +210,7 @@ class RouteModel:
                 current_index=int(getattr(rm, "current_index", 0)),
                 current_label=str(getattr(rm, "current_label", "")),
                 route_image=copy.deepcopy(getattr(rm, "route_image", None)),
+                require_manual_start=bool(getattr(rm, "require_manual_start", False)),
             )
         # route_likeがRouteLite相当（version:int, waypoints:List）ならそこから生成
         wps = list(getattr(route_like, "waypoints", []))
@@ -418,6 +420,8 @@ class RouteManagerCore:
         self._last_stuck_report: Optional[StuckReport] = None
         self._last_known_pose: Optional[Pose2D] = None
         self._last_replan_offset_hint: float = 0.0
+        self.avoidance_plan: Optional[dict] = None
+        self._avoidance_sequence = 0
         self._last_route_message: str = ""
 
         # FSM 構築（timeoutはNode層から調整可能）
@@ -542,6 +546,8 @@ class RouteManagerCore:
     async def on_report_stuck(self, report: StuckReport) -> ServiceResult:
         """ReportStuck受付時の処理をFSMに委譲し、情報を同期する。"""
         self._log("[Core] on_report_stuck: received")
+        if self.route_model and int(report.route_version) != self.route_model.version.to_int():
+            return SimpleServiceResult(False, "古いルートの滞留通知です。")
         self._sync_from_stuck_report(report)
         return await self.fsm.handle_event(RouteManagerFSM.E_REPORT_STUCK, report)
 
@@ -559,6 +565,8 @@ class RouteManagerCore:
         )
 
         route_version = int(update.route_version)
+        if self.route_model and route_version != self.route_model.version.to_int():
+            return SimpleServiceResult(False, "古いルートの進捗通知です。")
         self.current_index = int(update.active_waypoint_index)
         self.current_label = str(update.active_waypoint_label or "")
 
@@ -574,6 +582,16 @@ class RouteManagerCore:
         self._emit_route_state(index=self.current_index, label=self.current_label, version=emit_version)
 
         normalized_state = (update.state or "").strip().upper()
+        if normalized_state == 'RUNNING' and self.current_status == 'idle':
+            self._set_status('running', decision='start_selected', cause='')
+        plan = self.avoidance_plan
+        if plan and route_version == plan['route_version']:
+            if normalized_state == 'FINISHED' or self.current_index > plan['waypoint_index']:
+                self.avoidance_plan = dict(plan, phase='completed')
+            elif normalized_state in ('RUNNING', 'AVOIDING') and plan['phase'] == 'selected':
+                self.avoidance_plan = dict(plan, phase='active')
+            elif normalized_state in ('IDLE', 'ERROR'):
+                self.avoidance_plan = dict(plan, phase='cancelled')
         if normalized_state == "FINISHED":
             self._log("[Core] follower reported FINISHED -> notify FSM")
             self._set_status("completed", decision="none", cause="", route_version=emit_version)
@@ -585,6 +603,28 @@ class RouteManagerCore:
     # ------------------------------------------------------------------
     # FSM用コールバック（Get/Update/Replan）
     # ------------------------------------------------------------------
+    async def select_start(self, expected_version: int, index: int, check) -> ServiceResult:
+        """選択した点を最初の目標にし、明示開始待ちのルートを発行する。"""
+        def apply():
+            current = self.route_model
+            if current is None or current.version.to_int() != expected_version:
+                return SimpleServiceResult(False, "ルートが更新されました。候補を再取得してください。")
+            if not 0 <= index < len(current.waypoints):
+                return SimpleServiceResult(False, "ウェイポイント番号が範囲外です。")
+            reason = check(current, index)
+            if reason:
+                return SimpleServiceResult(False, reason)
+            selected = copy.deepcopy(current)
+            selected.version = VersionMM.from_int(expected_version + 1)
+            selected.current_index = index
+            selected.current_label = selected.waypoints[index].label
+            selected.require_manual_start = True
+            self._accept_route(selected, log_prefix="select_start", source="operator")
+            self._last_replan_offset_hint = 0.0
+            self._set_status("idle", decision="start_selected", cause="")
+            return SimpleServiceResult(True, f"#{index} {selected.current_label} を設定しました。走行開始待ちです。")
+        return await self.fsm.select_start(apply)
+
     async def _cb_get_route(self, _unused: Optional[Any]) -> ServiceResult:
         """初期GetRouteの実処理。Node層のget_cbを呼び出し、成功なら受理してpublish。"""
         self._log("[Core] _cb_get_route: call planner_get")
@@ -934,6 +974,18 @@ class RouteManagerCore:
         )
         self._set_status("running", decision="shift", cause="")
         self._last_replan_offset_hint = shift_d if right_side else -shift_d
+        # Report the selected displacement in the robot's heading frame. The
+        # route's left/right limits alone do not identify the adopted maneuver.
+        pose = report.current_pose if report is not None else self._last_known_pose
+        if pose is not None:
+            yaw = math.atan2(2.0 * (pose.orientation_w * pose.orientation_z +
+                                    pose.orientation_x * pose.orientation_y),
+                             1.0 - 2.0 * (pose.orientation_y ** 2 + pose.orientation_z ** 2))
+            lateral = -math.sin(yaw) * (sx - bx) + math.cos(yaw) * (sy - by)
+            self._avoidance_sequence += 1
+            self.avoidance_plan = dict(sequence=self._avoidance_sequence, phase='selected',
+                side='left' if lateral > 0 else 'right', distance=abs(lateral),
+                route_version=rm.version.to_int(), waypoint_index=cur_idx)
         return True
 
     def _find_prev_active_index(self, start_idx: int) -> Optional[int]:
@@ -1032,6 +1084,8 @@ class RouteManagerCore:
     ) -> None:
         """Route を受理し、内部モデル・公開情報・バージョンを統一して更新する。"""
         self._log(f"[Core] _accept_route: source={source}, {log_prefix}")
+        if self.avoidance_plan:
+            self.avoidance_plan = dict(self.avoidance_plan, phase='cancelled')
         if source != "local":
             self._skip_history.clear()
             self._skipped_indices.clear()

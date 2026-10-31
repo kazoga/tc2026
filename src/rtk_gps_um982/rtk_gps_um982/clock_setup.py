@@ -55,7 +55,7 @@ systemctl stop systemd-timesyncd 2>/dev/null || true
 systemctl daemon-reload
 systemctl restart chrony
 chronyc tracking
-printf '設定完了。退避先: %s\\nGNSSセンサを起動し、外部NTP選択と収束を確認してからPTP試験を開始してください。\\n' "$backup_dir"
+printf '設定完了。退避先: %s\\ntools/install_clock_service.shでPTPサービスを登録してください。NTP同期は走行の起動条件ではありません。\\n' "$backup_dir"
 ''')
     script.chmod(0o755)
     (output/'README.txt').write_text(
@@ -63,8 +63,8 @@ printf '設定完了。退避先: %s\\nGNSSセンサを起動し、外部NTP選�
         'apply-host.shは管理者で一度適用。chrony/linuxptp/aclをインストールし、\n'
         '既存時刻設定を退避、UM98を追加、makestepを無効化、chronyを再起動する。\n'
         'PPS無しのためUSB/NMEA遅延は残る。offset 0.0は未較正値。\n'
-        'PTPは自動起動しない。外部NTP選択・収束を確認してtools/install_clock_service.shで通常サービスを登録する。\n'
-        'FAST-LIO/融合はPTPが収束して点群・IMUのtime_type=1を確認した後に起動。\n'
+        'tools/install_clock_service.shで通常サービスを登録する。専用LAN接続時にNTP同期と独立してPTPを自動配信する。\n'
+        '共通走行システムはNTP同期の状態による起動待ち・減速・停止を行わない。\n'
         '既存の同名chrony ACL drop-inがある場合は内容を確認してから適用。\n')
 
 

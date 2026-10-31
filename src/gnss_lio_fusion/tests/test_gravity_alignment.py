@@ -80,7 +80,7 @@ def test_alignment_lease_failure_clears_filter_and_stops_commands():
 def test_stationary_imu_noise_uses_window_dispersion_but_rejects_vibration():
     quiet=GravityAlignment();vibrating=GravityAlignment()
     for i,t in enumerate(np.arange(0,2.2,.1)):
-        a=np.array([.04 if i==10 else .005*(-1)**i,0,1.])
+        a=np.array([.04 if i==10 else .03*(-1)**i,0,1.])
         quiet.observe(t,'raw',[0,0,0],[0,0,0,1],a,[0,0,0],[0,0])
         vibrating.observe(t,'raw',[0,0,0],[0,0,0,1],[.08*(-1)**i,0,1],[0,0,0],[0,0])
     assert quiet.matrix is not None

@@ -11,6 +11,8 @@ find_package(tc_geo_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/FollowerState.msg"
+  "msg/NavigationStatus.msg"
+  "msg/AvoidanceStatus.msg"
   "msg/ManagerStatus.msg"
   "msg/MissionInfo.msg"
   "msg/MotionLimits.msg"
@@ -23,6 +25,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/GetRoute.srv"
   "srv/UpdateRoute.srv"
   "srv/ReportStuck.srv"
+  "srv/SelectRouteStart.srv"
   DEPENDENCIES geometry_msgs sensor_msgs std_msgs builtin_interfaces tc_geo_msgs
 )
 

@@ -17,7 +17,7 @@ def test_host_setup_is_explicit_and_scripts_parse(tmp_path):
     assert 'RuntimeDirectoryMode=0750' in (p/'chrony-acl.conf').read_text()
     assert 'u:nkb:rw' in (p/'chrony-acl.conf').read_text()
     assert (p/'chrony-acl.conf').read_text().count('ExecStartPost=!/usr/bin/setfacl') == 2
-    assert 'ptp4l' not in script  # Apply does not broadcast a clock before convergence.
+    assert 'ptp4l' not in script  # Host setup does not start the separate PTP service.
     with pytest.raises(FileExistsError):prepare_host(p,'nkb')
     with pytest.raises(ValueError):prepare_host(tmp_path/'bad','nkb;reboot')
 

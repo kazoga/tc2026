@@ -2,7 +2,7 @@
 
 UIはROSメッセージ型を直接参照せず、本モジュールで定義する `ConsoleSnapshot` を
 読む。個々の状態を実際のROS topicから集約する処理（Adapter/StateStore/
-ViewModelBuilder）は本モジュールの対象外であり、後続フェーズで実装する。
+ConsoleCore）は本モジュール外で実装する。
 フィールド構成は docs/robot_console_gui_architecture_design.md 8章、
 docs/robot_console_gui_screen_function_design.md 6〜7章を正とする。
 """
@@ -26,7 +26,7 @@ def _utc_now() -> datetime:
 class ImageReference:
     """画像本体を含まない、画像パネル向けの参照情報。
 
-    画像本体は `ImageStore`（後続フェーズで実装）が保持し、PyQt5 UIは
+    画像本体は `ImageStore`が保持し、PyQt5 UIは
     `ImageStore.get_qimage(image_id)`、HTML UIは `GET /images/{panel_id}` で取得する。
     """
 
@@ -85,6 +85,11 @@ class RouteWaypointView:
     label: str = ''
     latitude: Optional[float] = None
     longitude: Optional[float] = None
+    x_m: Optional[float] = None
+    y_m: Optional[float] = None
+    line_stop: bool = False
+    signal_stop: bool = False
+    not_skip: bool = False
 
 
 @dataclass
@@ -104,6 +109,8 @@ class RouteView:
     # indexだけでは行えない（進捗が 100% にならず、最終waypointも未走行扱いになる）。
     is_completed: bool = False
     coordinate_kind: str = 'enu'  # enu / llh
+    frame_id: str = ''
+    geometry_version: int = 0
     waypoints: List[RouteWaypointView] = field(default_factory=list)
     updated_at: Optional[datetime] = None
 
@@ -113,6 +120,7 @@ class FollowerView:
     """route_follower 由来の運行状態（Route/Followerカードのfollower部分）。"""
 
     state: str = 'unknown'
+    route_version: int = 0
     active_waypoint_index: int = 0
     active_waypoint_label: str = ''
     stagnation_reason: str = ''
@@ -137,10 +145,10 @@ class TargetView:
     x_m: Optional[float] = None
     y_m: Optional[float] = None
     z_m: Optional[float] = None
-    distance_m: float = 0.0
+    distance_m: Optional[float] = None
     bearing_deg: Optional[float] = None
     arrival_threshold_m: Optional[float] = None
-    within_arrival_threshold: bool = False
+    within_arrival_threshold: Optional[bool] = None
     freshness: FreshnessLevel = FreshnessLevel.UNKNOWN
     updated_at: Optional[datetime] = None
 
@@ -266,6 +274,7 @@ class LocalizationStateView:
     """自己位置の表示用データ（architecture_design.md 6.2節 LocalizationView）。"""
 
     source: str = 'pose_enu'  # pose_enu（現行互換） / pose_llh（将来正本）
+    enu_freshness: FreshnessLevel = FreshnessLevel.UNKNOWN
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     altitude: Optional[float] = None
@@ -303,6 +312,9 @@ class ConsoleSnapshot:
     timestamp: datetime = field(default_factory=_utc_now)
     bag_state: BagState = field(default_factory=BagState)
     survey_state: dict = field(default_factory=dict)
+    icp_status: dict = field(default_factory=dict)
+    voice_state: dict = field(default_factory=dict)
+    route_resume: dict = field(default_factory=dict)
     operation_state: OperationStateView = field(default_factory=OperationStateView)
     gps_state: GpsStateView = field(default_factory=GpsStateView)
     ntrip_state: NtripStateView = field(default_factory=NtripStateView)

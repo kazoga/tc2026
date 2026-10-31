@@ -127,6 +127,31 @@ def test_ntp_error_budget_includes_offset_delay_and_dispersion():
     assert not trial.ntp_ready(sources, tracking.replace('0.002', '0.006'), .005)
 
 
+@pytest.mark.parametrize('failure', ['ntp_offline', 'chronyc_missing', 'chronyc_timeout', 'ethtool_failed'])
+def test_local_ptp_prerequisites_are_independent_of_clock_diagnostics(monkeypatch, failure):
+    monkeypatch.setattr(trial.Path, 'read_text', lambda _: '1')
+    monkeypatch.setattr(trial.shutil, 'which', lambda name:
+                        None if failure == 'chronyc_missing' and name == 'chronyc' else '/usr/bin/'+name)
+    def command(args):
+        if args[0] == 'ethtool':
+            if failure == 'ethtool_failed':
+                raise trial.subprocess.CalledProcessError(1, args)
+            return 'software-transmit software-receive'
+        if failure == 'chronyc_missing':
+            raise FileNotFoundError('chronyc')
+        if failure == 'chronyc_timeout':
+            raise trial.subprocess.TimeoutExpired(args, 5)
+        if args[-1] == 'sources':
+            return '^? 192.0.2.1 2 7 0 - +0ns'  # no selected NTP source
+        return 'Leap status : Not synchronised'
+    monkeypatch.setattr(trial, 'command', command)
+    state = trial.check('eth0', .005, 'ntp')
+    assert state['ptp_ready'] is True
+    assert state['clock_ready'] is False
+    if failure in ('chronyc_missing', 'chronyc_timeout'):
+        assert state['clock_error']
+
+
 def test_ntp_maxpoll_seven_keeps_normal_cycle_fresh_but_rejects_stale_data():
     tracking = TRACKING + 'Root delay : 0.010 seconds\nRoot dispersion : 0.002 seconds\n'
     for age in (0, 127, 128, 129, 255, 256):

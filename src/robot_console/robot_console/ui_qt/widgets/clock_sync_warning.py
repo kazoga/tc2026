@@ -20,7 +20,7 @@ class ClockSyncWarning(QtWidgets.QLabel):
         self._timer.start()
 
     def set_environment(self, environment):
-        real = environment in ('実機', '実機（融合）')
+        real = environment in ('実機', '実機（融合）', '実機（ICP）')
         if real != self._real:
             self._had_sync = False
         self._real = real
@@ -36,7 +36,6 @@ class ClockSyncWarning(QtWidgets.QLabel):
             self.hide()
             return
         title = '時刻同期が失われました' if self._had_sync else '時刻同期が未成立です'
-        action = ('共通走行システムの停止状態を確認し、同期復旧後に再起動してください。'
-                  if self._had_sync else '共通走行システムは同期成立まで起動を待ちます。')
-        self.setText(f'⚠ {title}\n{reason} {action}')
+        self.setText(f'⚠ {title}　｜　{reason}')
+        self.setToolTip('NTP同期の状態による起動待ち・減速・停止は行いません。')
         self.show()

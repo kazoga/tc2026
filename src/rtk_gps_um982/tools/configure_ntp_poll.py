@@ -1,4 +1,4 @@
-"""Bound configured NTP polls to 128 s, keeping the 256 s freshness gate."""
+"""Bound configured NTP polls to 128 s for the 256 s diagnostic freshness window."""
 import argparse
 import glob
 from pathlib import Path

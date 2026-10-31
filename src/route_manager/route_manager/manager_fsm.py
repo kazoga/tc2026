@@ -130,6 +130,16 @@ class RouteManagerFSM:
         return self._state
 
     # ----------------------- メイン処理 -------------------------
+    async def select_start(self, apply) -> SimpleServiceResult:
+        """再計画中は拒否し、開始点変更とFSMの復帰を直列化する。"""
+        if self._lock.locked():
+            return SimpleServiceResult(False, "経路更新中です。完了後に再選択してください。")
+        async with self._lock:
+            result = apply()
+            if result.success:
+                await self._transition(self.S_ACTIVE)
+            return result
+
     async def handle_event(self, event: str, data: Optional[Any] = None) -> SimpleServiceResult:
         """イベントを受け取り、必要なら非同期処理を実行して状態遷移する。"""
         async with self._lock:  # 直列化

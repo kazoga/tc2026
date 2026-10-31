@@ -24,5 +24,6 @@ def localization_settings(data, mode='', manifest='', backend=''):
                      antenna_xyz=geo['master'], gnss_heading_offset_deg=float(hardware['gnss']['heading_offset_deg']))
     else:
         raise ValueError('ICP走行にはセンサ取付位置のhardware_configが必要です')
-    return mode, dict(mount, map_manifest=manifest,
+    # UM982 NavSatFix共分散はHDOPの参考換算値で、受信機の実測標準偏差ではない。
+    return mode, dict(mount, map_manifest=manifest, gnss_seed_quality='fix_hdop',
                       backend_python_path=backend or data.get('icp_backend_python_path', ''))

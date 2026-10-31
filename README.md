@@ -57,7 +57,8 @@ ROS 2 Jazzy ワークスペース。初めて読む場合は[システム構成]
 | [`src/yolo_detector`](src/yolo_detector/README.md)          | USB カメラ画像を YOLO (PyTorch / NCNN) で物体検出し、検出画像・`Detection2DArray` を配信 |
 | [`src/traffic_signal_recognizer`](src/traffic_signal_recognizer/README.md) | YOLO検出結果から信号のGO/STOPを判定し、検出矩形と判定データを配信 |
 | [`src/road_blockage_detector`](src/road_blockage_detector/README.md) | YOLO検出結果と自己位置から道路封鎖を判定し、検出矩形と判定データを配信 |
-| [`src/robot_console`](src/robot_console/README.md)          | 走行状態・障害物回避・経路進捗・ノード起動を一画面で監視する PyQt5 GUI ダッシュボードとHTML遠隔観測UI |
+| [`src/robot_console`](src/robot_console/README.md)          | 運行・設定・記録・解析を扱う8タブのPyQt5操作画面と、読取専用HTML遠隔観測UI |
+| [`src/robot_voice`](src/robot_voice/README.md)              | GUIから任意起動する日本語音声案内。停止・回避方向と距離・再開、任意のウェイポイント番号読み上げ |
 
 ワークスペース横断の仕様書は [`docs/`](docs/)、パッケージ固有の設計書は各パッケージ
 配下の `docs/` を参照。
@@ -72,7 +73,8 @@ ROSパッケージは `src/`、センサのメーカー資料は `docs/reference
 
 - `robot_console` の正式UIは PyQt5 版（`robot_console_qt`）である。遠隔観測用の
   HTML UI（`robot_console_web`）も同じ `ConsoleCore` の状態を表示する。
-- 共通起動では `gnss_lio_fusion` が `/localization/pose_enu` を配信する。
+- 共通起動のGNSS/LIO方式では `gnss_lio_fusion`、ICP方式では `icp_localization` が
+  `/localization/pose_enu` を配信する。同じトピックを両方式から同時に配信しない。
   FAST-LIOの `/lio/odometry_raw` を重力方向に水平化し、`/lio/odometry` を融合・採取で共用する。
   GNSS単独の変換結果は `/gnss/pose_enu` に分離し、融合出力と競合させない。
   GNSS単独や真値poseを使う単体試験構成もあるため、共通起動と同時に起動しない。
@@ -179,18 +181,28 @@ route 設定は各パッケージ README を参照する。
 ros2 launch robot_console robot_console.launch.py
 ```
 
-GUIで実機モードを選び、手動採取または保存経路走行のセッションを準備する。
+GUIで実行環境「実機」、作業モード「ログ記録」または「自律走行」を選び、
+プリセットと起動予定を確認する。地図作成とRTK評価は保存した記録を別途解析する。
 [操作手順](src/robot_console/README.md)と
 [実機設定・時計・Joyの割当](src/icart_bringup/docs/実機ハードウェア統合.md)を確認する。
 ハードウェア設定の正本は `src/icart_bringup/params/hardware.yaml` である。
 生成済みセッションには設定のコピーが入るため、ソース変更後はセッションを再生成する。
 
-共通起動では同期成立後に車輪・FAST-LIO・融合・走行制御が起動する。
+共通起動はNTP同期を待たずに車輪・FAST-LIO・融合・走行制御を起動する。
+NTPの未同期・喪失・品質低下は状態表示だけに使用し、起動待ち・減速・停止の条件にしない。
 `robot_navigator` の `/cmd_vel/autonomous` を融合側の速度制限と
 `drive_mode_manager` の自律／手動切替に通し、最終 `/cmd_vel` を車輪へ渡す。
 手動採取は手動モードを固定し、L1を押して操作する。R1はGNSS途絶模擬、ターボ割当は無効。
-実機ルート記録はFIX拘束済み地図によるICPが既定で、GNSS融合も選択できる。
+GUIのログ記録はGNSS/LIO融合を使用し、既存地図を必要としない。自律走行はICPまたはGNSS/LIO融合を選ぶ。
+個別の `survey.launch.py` ではICPを使う経路採取も選択できる。
 保存方式・初期化条件・RTKとの差と負荷の確認範囲は[経路採取](src/route_survey/README.md)を参照する。
+
+ログ記録は `maps/場所/日時/` にbag・記録設定・任意の採取ルートを保存する。
+保存したログのRTK評価は「ログ記録」、地図とルート・幅候補の生成は「地図作成」から操作する。
+生成結果を確認して起動設定へ渡す操作と、ノード起動・走行開始はそれぞれ利用者が行う。
+近傍再開は開始点設定の成功と走行側の受信を確認してから開始する。
+画面・解析の条件は[画面仕様](src/robot_console/docs/robot_console_gui_screen_function_design.md)、
+現地の手順は[記録・地図作成・走行](docs/公園テスト運用.md)を参照する。
 
 個別の診断起動は [車輪ドライバ](src/ypspur_ros2/README.md)、
 [手動切替](src/drive_mode_manager/README.md)、[GNSS](src/rtk_gps_um982/README.md)を参照する。

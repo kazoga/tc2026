@@ -120,7 +120,7 @@ def test_target_view_from_pose_msg_extracts_position_only():
 
     assert view.x_m == 3.0
     assert view.y_m == 4.0
-    assert view.distance_m == 0.0  # 未算出（ConsoleCore側で計算）
+    assert view.distance_m is None  # 未算出（ConsoleCore側で計算）
 
 
 def test_apply_route_state_msg_keeps_current_label():

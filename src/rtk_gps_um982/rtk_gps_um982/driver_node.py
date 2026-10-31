@@ -30,6 +30,8 @@ class Um982DriverNode(Node):
                 ('serial.port', '/dev/ttyUSB0'),
                 ('serial.baud', 115200),
                 ('output_rate_hz', 10),
+                ('raw_capture.enabled', True),
+                ('raw_capture.directory', '~/.ros/log/gnss_raw'),
                 ('frame_id', 'gps_link'),
                 ('stamp_source', 'gnss_utc'),
                 ('transport_delay_ms', 0),
@@ -88,6 +90,17 @@ class Um982DriverNode(Node):
             self._pub_time = self.create_publisher(String, 'time_sync', 10)
             self._time_timer = self.create_timer(1., self._publish_time_sync)
 
+        from rtk_gps_um982.raw_capture import RawCapture
+        self._raw_capture = None
+        if p('raw_capture.enabled').value:
+            try:
+                self._raw_capture = RawCapture(p('raw_capture.directory').value)
+                self.get_logger().info('GNSS raw capture: '+str(self._raw_capture.path))
+            except OSError as exc:
+                self.get_logger().error('GNSS raw capture could not start: '+str(exc))
+        client_options['raw_capture'] = self._raw_capture
+        self._pub_raw_status = self.create_publisher(String, 'raw_capture_status', 10)
+        self._raw_timer = self.create_timer(1., self._publish_raw_status)
         self._client = client_type(
             port=self._port,
             baud=self._baud,
@@ -143,6 +156,10 @@ class Um982DriverNode(Node):
         'STALE': (WARN, '補正が途絶'),
         'ERROR': (ERROR, '設定エラー'),
     }
+
+    def _publish_raw_status(self):
+        status = self._raw_capture.status() if self._raw_capture else {'error': 'capture disabled or unavailable'}
+        self._pub_raw_status.publish(String(data=json.dumps(status)))
 
     def _publish_ntrip_status(self) -> None:
         # 配信様式: stream (1 Hz)
@@ -203,6 +220,8 @@ class Um982DriverNode(Node):
             self._client.stop()
         except Exception as exc:  # noqa: BLE001
             self.get_logger().warn(f'UM982Client.stop() raised: {exc}')
+        if self._raw_capture is not None:
+            self._raw_capture.close()
         if self._relay is not None:
             self._relay.close()
         return super().destroy_node()

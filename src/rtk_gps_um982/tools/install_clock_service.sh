@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 if [[ $EUID -ne 0 ]]; then echo 'Run with sudo' >&2; exit 1; fi
-if pgrep -f '(^|/)(fastlio_mapping|fusion_node|ypspur-coordinator|robot_navigator)( |$)' >/dev/null; then
+if pgrep -f '(^|/)(fastlio_mapping|fusion_node|ypspur-coordinator|ypspur_node|robot_navigator)( |$)' >/dev/null; then
   echo 'Stop localization and motion processes first' >&2; exit 1
 fi
 repo_dir=$(cd -- "$(dirname -- "$0")/../../.." && pwd)
@@ -37,9 +37,8 @@ install -m 644 "$repo_dir"/src/rtk_gps_um982/rtk_gps_um982/ptp_trial.py /usr/loc
 install -m 644 "$repo_dir"/src/rtk_gps_um982/rtk_gps_um982/clock_service.py /usr/local/libexec/icart-clock/
 cat > /etc/systemd/system/icart-clock.service <<EOF
 [Unit]
-Description=i-Cart NTP-gated PTP and MID360 timestamp monitor
-After=network-online.target chrony.service
-Wants=network-online.target chrony.service
+Description=i-Cart local PTP and optional NTP diagnostics
+After=network.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/python3 /usr/local/libexec/icart-clock/clock_service.py --interface ${clock_interface} --lidar-ip ${clock_lidar_ip} --clock-source ntp

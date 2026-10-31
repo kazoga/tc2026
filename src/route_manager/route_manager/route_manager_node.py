@@ -25,6 +25,7 @@ from array import array
 from pathlib import Path
 import asyncio
 import time
+import uuid
 from concurrent.futures import Future
 from typing import Any, Iterable, List, Optional
 
@@ -38,13 +39,15 @@ from tc_diagnostics import DiagnosticReporter, report_alive
 from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Header
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image
 
 # tc_route_msgs はユーザ環境のメッセージ/サービスに準拠
 from tc_route_msgs.msg import FollowerState, ManagerStatus, MissionInfo, Route, RouteState  # type: ignore
-from tc_route_msgs.msg import Waypoint  # type: ignore
-from tc_route_msgs.srv import GetRoute, ReportStuck, UpdateRoute  # type: ignore
+from tc_route_msgs.msg import Waypoint, AvoidanceStatus, DriveModeStatus  # type: ignore
+from tc_route_msgs.srv import GetRoute, ReportStuck, UpdateRoute, SelectRouteStart  # type: ignore
+from route_manager.resume_guard import ResumeGuard
 
 # 可変ルート探索（外部モジュール）
 _THIS_DIR = Path(__file__).resolve().parent
@@ -198,6 +201,7 @@ def core_route_to_ros(route: RouteModel) -> Route:
     if route.projection is not None:
         msg.projection = copy.deepcopy(route.projection)
     msg.start_index = route.current_index
+    msg.require_manual_start = route.require_manual_start
     msg.start_waypoint_label = route.current_label
     if route.route_image is not None and route.route_image.is_valid():
         img = Image()
@@ -312,6 +316,8 @@ class RouteManagerNode(Node):
         self.pub_route_state = self.create_publisher(RouteState, route_state_topic, self.qos_stream)
         self.pub_mission_info = self.create_publisher(MissionInfo, mission_info_topic, self.qos_tl)
         self.pub_manager_status = self.create_publisher(ManagerStatus, manager_status_topic, self.qos_stream)
+        self._voice_session = uuid.uuid4().hex
+        self.pub_avoidance = self.create_publisher(AvoidanceStatus, 'avoidance_status', self.qos_stream)
 
         # ---------------- Subscriber ----------------
         self.sub_follower_state = self.create_subscription(
@@ -331,6 +337,12 @@ class RouteManagerNode(Node):
         self.srv_report_stuck = self.create_service(
             ReportStuck, report_stuck_service, self._on_report_stuck, callback_group=self.cb_srv
         )
+        self._resume_guard = ResumeGuard(ros_clock=lambda: self.get_clock().now().nanoseconds * 1e-9)
+        self.create_subscription(DriveModeStatus, 'drive_mode_status', self._resume_guard.drive, 10)
+        self.create_subscription(Odometry, 'odom', self._resume_guard.odom, 10)
+        self.create_subscription(PoseWithCovarianceStamped, 'localization/pose_enu', self._resume_guard.pose, 10)
+        self.create_service(SelectRouteStart, 'select_route_start', self._on_select_route_start,
+                            callback_group=self.cb_srv)
 
         # リマップを考慮した名称をログ用に保持
         self.srv_get_name = self._resolve_service_name(planner_get_service)
@@ -450,6 +462,7 @@ class RouteManagerNode(Node):
     def _on_follower_state(self, msg: FollowerState) -> None:
         """RouteFollower からの状態通知を受け取りCoreへ伝搬する."""
 
+        self._resume_guard.follower(msg)
         update = FollowerStateUpdate(
             route_version=int(getattr(msg, "route_version", 0)),
             state=str(getattr(msg, "state", "")),
@@ -465,6 +478,19 @@ class RouteManagerNode(Node):
         future = self.core.run_async(self.core.on_follower_state_update(update))
         self._add_future_logging(future, "core.on_follower_state_update")
 
+    def _on_select_route_start(self, request, response):
+        future = self.core.run_async(self.core.select_start(
+            request.expected_route_version, request.waypoint_index, self._resume_guard.check))
+        try:
+            result = future.result(timeout=2.0)
+            response.success, response.message = result.success, result.message
+        except Exception as error:
+            future.cancel()
+            response.success = False
+            response.message = f'開始点設定を確認できません。ルート状態を確認してください: {error}'
+        response.route_version = self.core.route_model.version.to_int() if self.core.route_model else 0
+        return response
+
     # ------------------------------------------------------------------
     # Core -> Node: Publish 実装（ROSメッセージへ変換して配信）
     # ------------------------------------------------------------------
@@ -474,6 +500,7 @@ class RouteManagerNode(Node):
             f"waypoints={len(route.waypoints)}"
         )
         ros_route = core_route_to_ros(route)
+        ros_route.header.stamp = self.get_clock().now().to_msg()
         self.pub_active_route.publish(ros_route)
 
     def _publish_status_from_core(self, state: str, decision: str, cause: str, route_version: int) -> None:
@@ -585,6 +612,18 @@ class RouteManagerNode(Node):
 
     def _publish_state_snapshots(self) -> None:
         """最新状態を1Hz間隔で再送してログとpublish回数を一致させる。"""
+        plan = getattr(self.core, 'avoidance_plan', None)
+        if plan:
+            message = AvoidanceStatus()
+            message.header.stamp = self.get_clock().now().to_msg()
+            message.source = 'route_manager'
+            message.plan_id = f'{self._voice_session}:{plan["sequence"]}'
+            message.phase = plan['phase']
+            message.side = plan['side']
+            message.lateral_distance_m = float(plan['distance'])
+            message.route_version = int(plan['route_version'])
+            message.waypoint_index = int(plan['waypoint_index'])
+            self.pub_avoidance.publish(message)
         now_sec = time.monotonic()
         if (
             self._latest_status_payload is not None

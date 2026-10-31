@@ -9,6 +9,17 @@ def angle(value: float) -> float:
     return math.atan2(math.sin(value), math.cos(value))
 
 
+def waypoint_reason(distance, yaw, last_yaw, spacing=5., turn=math.radians(25.)):
+    """通常採取と最適化軌跡からの生成で共用する点の採用条件。"""
+    if spacing <= 0 or not 0 < turn < math.pi:
+        raise ValueError('spacing/turn_degが範囲外')
+    if distance >= spacing:
+        return 'distance'
+    if distance >= 1. and abs(angle(yaw-last_yaw)) >= turn:
+        return 'turn'
+    return None
+
+
 @dataclass
 class Pose:
     stamp: float
@@ -83,11 +94,10 @@ class Survey:
                 self.gap = False
             elif not self.rows:
                 self.add(pose, width, 'start')
-            elif self.distance >= self.spacing:
-                self.add(pose, width, 'distance')
-            elif (self.distance >= 1. and
-                  abs(angle(pose.yaw-self.rows[-1]['yaw'])) >= self.turn):
-                self.add(pose, width, 'turn')
+            else:
+                reason = waypoint_reason(self.distance, pose.yaw, self.rows[-1]['yaw'], self.spacing, self.turn)
+                if reason:
+                    self.add(pose, width, reason)
         return True
 
     def joy(self, pressed: set[int], pose: Pose, width: dict,

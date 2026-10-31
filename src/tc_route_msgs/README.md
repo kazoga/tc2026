@@ -10,8 +10,8 @@
 ## 主な機能
 - 経路データ (`Route`・`Waypoint`) と状態通知 (`RouteState`・`ManagerStatus`) のメッセージ定義。
 - ミッション設定 (`MissionInfo`) やフォロワ状態 (`FollowerState`) の共有メッセージ定義。
-- `/get_route`・`/update_route`・`/report_stuck` 向けサービス定義。
-- 障害物回避支援情報 (`ObstacleAvoidanceHint`) の定義。
+- `/get_route`・`/update_route`・`/report_stuck`・`/select_route_start` 向けサービス定義。
+- 障害物回避候補 (`ObstacleAvoidanceHint`)、採用計画 (`AvoidanceStatus`)、制御結果 (`NavigationStatus`) の定義。
 
 ## 起動方法
 本パッケージはノードを持たず、`colcon build` により他パッケージと同時にビルドされます。
@@ -28,7 +28,7 @@ ros2 interface show tc_route_msgs/srv/ReportStuck
 ### メッセージ定義
 | 名称 | 概要 | 主な利用ノード |
 |------|------|---------------|
-| `Route` | 経路全体。`version`・`route_image`・`Waypoint[]` を保持。 | `route_manager`, `route_planner` |
+| `Route` | 経路全体。`version`・`route_image`・`Waypoint[]`、開始点 `start_index`、明示開始待ち `require_manual_start` を保持。 | `route_manager`, `route_planner`, `route_follower`, `robot_navigator` |
 | `Waypoint` | 個別経路点。`label`・`pose`・停止/スキップフラグを含む。 | `route_planner`, `route_follower` |
 | `RouteState` | 進行中ルートの概要（現在 index・status）。 | `route_manager`, 監視 UI |
 | `ManagerStatus` | FSM 状態と再計画判断 (`decision`) を通知。 | `route_manager`, `route_follower` |
@@ -38,6 +38,8 @@ ros2 interface show tc_route_msgs/srv/ReportStuck
 | `DriveModeStatus` | 自律/手動モード、入力鮮度、出力元、復帰待ち状態。 | `drive_mode_manager`, `robot_console` |
 | `ActiveTargetLlh` | 現在の目標のLLH表示情報。 | `geo_pose_converter`, `robot_console` |
 | `MotionLimits` | ドライバが確認した速度・加減速度上限とstamp。 | `ypspur_ros2`, `robot_navigator` |
+| `NavigationStatus` | navigatorの制御判断、停止理由、発行した線速度・角速度。 | `robot_navigator`, `robot_voice` |
+| `AvoidanceStatus` | 採用した回避計画のID・状態・左右・横移動成分。 | `route_follower`, `route_manager`, `robot_voice` |
 
 ### サービス定義
 | 名称 | 概要 | リクエスト主要項目 | 主な利用ノード |
@@ -45,6 +47,7 @@ ros2 interface show tc_route_msgs/srv/ReportStuck
 | `GetRoute` | 初期ルートを取得。応答で `Route` を返す。 | `start_label`・`goal_label`・`checkpoint_labels`。 | `route_manager` → `route_planner` |
 | `UpdateRoute` | 滞留時の部分ルート差し替え。 | `prev_index`・`current_index`・`route_version`・`reason`。 | `route_manager` ↔ `route_planner` |
 | `ReportStuck` | 滞留報告と再計画結果返却。 | `route_version`・`current_index`・`reason_code`・`reason_detail`・`avoid_trial_count`。 | `route_follower` → `route_manager` |
+| `SelectRouteStart` | 停止中に既存ルートの開始点を設定。応答は成否・理由・処理後の世代。 | `expected_route_version`・0始まりの `waypoint_index`。 | `robot_console` → `route_manager` |
 
 ## パラメータ
 - 本パッケージが公開するパラメータはありません。
@@ -59,6 +62,24 @@ ros2 interface show tc_route_msgs/srv/ReportStuck
   既定の`/motion_limits`はRELIABLE / VOLATILE / depth=1の継続配信で、latchedな設定通知ではありません。
   `robot_navigator`はドライバの能力が要求値以上で、stampと受信がともに新しい場合だけ採用します。
   詳細は[ナビゲータの制動と入力監視](../robot_navigator/README.md)を参照してください。
+
+## 開始点・制御状態・回避計画の契約
+
+`Route.require_manual_start=true` は、followerへ開始待ちを指示する。`start_immediately=true` でも
+新しい `/manual_start=true` を必要とし、navigatorは保持目標を破棄する。開始点設定は全ウェイポイント・
+停止属性・投影設定を保持し、経路の世代を更新する。停止や走行開始を依頼するサービスではない。
+要求時の停止・受信鮮度・距離の検証条件は [route_manager](../route_manager/README.md) を参照する。
+
+`NavigationStatus.state` は `tracking`、`obstacle_stop`、`target_reached`、`input_stale`、
+`waiting_input`、`road_blocked`。`input_stale` の `reason` は途絶入力名をカンマで区切る。
+速度はnavigatorが出した指令であり、最終mux出力や実測車輪速度ではない。
+
+`AvoidanceStatus.source` と `plan_id` の組で計画を識別する。各配信プロセスは起動ごとのIDと
+連番を用いる。`phase` は `selected`／`active`／`completed`／`cancelled`、`side` は
+`left`／`right`、`lateral_distance_m` は採用時のロボット正面を基準とする正の横移動成分である。
+通行可能幅、障害物距離、走行済み距離を表すものではない。managerのSHIFTは `selected` で配信し、
+対応世代のfollowerが追従を始めると `active` にする。followerの局所回避は `active` から配信する。
+状態・案内用の揮発性ストリームであり、走行許可の制御入力として使わない。
 
 ## 動作確認手順
 1. `colcon build` 後、`ros2 interface show tc_route_msgs/msg/ManagerStatus` などで定義内容を確認する。

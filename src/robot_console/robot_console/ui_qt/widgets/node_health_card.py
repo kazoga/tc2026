@@ -49,7 +49,7 @@ class NodeHealthCard(QtWidgets.QGroupBox):
     profile_selected = QtCore.pyqtSignal(str)
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
-        super().__init__('Node Health', parent)
+        super().__init__('ノード状態', parent)
 
         self._summary_label = QtWidgets.QLabel('RUNNING 0 / STOPPED 0 / WARN 0 / ERROR 0')
         summary_font = self._summary_label.font()
@@ -60,6 +60,7 @@ class NodeHealthCard(QtWidgets.QGroupBox):
         self._chip_area = QtWidgets.QWidget()
         self._chip_layout = QtWidgets.QGridLayout(self._chip_area)
         self._chip_layout.setContentsMargins(0, 0, 0, 0)
+        self._chip_layout.setAlignment(QtCore.Qt.AlignTop)
 
         scroll_area = QtWidgets.QScrollArea()
         scroll_area.setWidgetResizable(True)

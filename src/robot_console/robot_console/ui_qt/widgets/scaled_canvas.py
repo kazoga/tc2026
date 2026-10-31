@@ -15,8 +15,7 @@ class ScaledCanvas(QtWidgets.QWidget):
 
     robot_console_gui_screen_function_design.md 2.1節の方針に従い、ウィンドウ
     サイズが変わっても `min(width / 16, height / 9)` 相当のスケールでアスペクト比
-    を保ったまま拡縮し、余白は上下または左右のletterboxとする。タブ内に縦・横
-    スクロールは置かない。
+    を保ったまま拡縮し、余白は上下または左右のletterboxとする。ダッシュボード内は操作ボタンの最小サイズを維持するため、必要時に縦スクロールする。
     """
 
     def __init__(

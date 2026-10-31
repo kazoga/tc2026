@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """GNSS-blind SE(3) pose graph: FAST-LIO edges + LiDAR GICP loop closures."""
+from loop_candidates import candidate_keyframes
 import json, sys, time
 from functools import lru_cache
 import numpy as np
@@ -48,7 +49,7 @@ def main():
  (ROOT/'joins.json').write_text(json.dumps(joins,indent=2))
  # Candidate radius uses only the stitched LIO trajectory. No RTK information.
  candidates=[];tree=cKDTree(poses[:,:3,3]);arc=np.r_[0,np.cumsum(np.linalg.norm(np.diff(poses[:,:3,3],axis=0),axis=1))]
- for j in range(0,N,4):
+ for j in candidate_keyframes(S, 4):
   cand=[i for i in tree.query_ball_point(poses[j,:3,3],18) if i<j-25 and T[j]-T[i]>60 and arc[j]-arc[i]>60]
   cand.sort(key=lambda i:np.linalg.norm(poses[i,:3,3]-poses[j,:3,3]));chosen=[]
   for i in cand:

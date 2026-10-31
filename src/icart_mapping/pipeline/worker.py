@@ -1,9 +1,8 @@
-"""Run every mapping stage in the isolated job; never start ROS nodes."""
+"""Run every mapping stage in a local subprocess; never start ROS nodes."""
 import hashlib
 import json
 import os
 from pathlib import Path
-import socket
 import shutil
 import subprocess
 import sys
@@ -20,7 +19,6 @@ def main():
         atomic_json(root/'status.json', dict(state=state, phase=phase, percent=percent,
                                            elapsed_s=time.time()-started, **more))
     try:
-        assert {n for _, n in socket.if_nameindex()} == {'lo'}, 'Network isolation missing'
         status('running', '入力と依存ライブラリの確認', 1)
         metadata = Path(config['bag']['directory'])/'metadata.yaml'
         if hashlib.sha256(metadata.read_bytes()).hexdigest() != config['bag']['metadata_sha256']:

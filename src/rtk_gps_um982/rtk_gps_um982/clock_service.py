@@ -1,5 +1,5 @@
-"""NTP-selected PC -> software PTP, with a live raw-packet startup gate.
-Run as the dedicated systemd service; no ROS or actuator interfaces.
+"""PC -> software PTP, independent of NTP availability or clock quality.
+Clock and packet diagnostics never gate ROS startup or motion.
 """
 import argparse
 from collections import deque
@@ -90,25 +90,32 @@ def serve(interface, lidar_ip, directory, clock_source='ntp'):
                 mono=time.monotonic()
                 if mono >= next_check:
                     state=check(interface,.005 if clock_source == 'ntp' else .01,clock_source)
-                    clock_ok=state['ready']
-                    if not clock_ok:
+                    clock_ok=state['clock_ready']
+                    if proc is not None and proc.poll() is not None:
+                        stop_ptp()
+                    if not state['ptp_ready']:
                         stop_ptp()
                     elif proc is None:
                         log=(directory/'ptp4l.log').open('a')
                         proc=subprocess.Popen(['ptp4l','-S','-i',interface,'-f',str(cfg),'-m'],stdout=log,stderr=log)
                         health=PacketHealth()
-                    elif proc.poll() is not None:
-                        stop_ptp()
+                    # Diagnostic commands can time out. Timestamp the completed
+                    # update, not the instant before those commands started.
+                    mono=time.monotonic()
                     packet_ok,metrics=health.snapshot(mono)
+                    ptp_alive=proc is not None and proc.poll() is None
                     atomic_status(status,dict(checked_unix=time.time(),checked_monotonic=mono,
                         boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
-                        ready=bool(clock_ok and proc is not None and proc.poll() is None and packet_ok),
-                        status_version=2,clock_source=clock_source,
-                        clock_ready=state['clock_ready'],link_ready=state['link'],
+                        ready=bool(clock_ok and ptp_alive and packet_ok),
+                        status_version=3,clock_source=clock_source,
+                        motion_gate_enabled=False,
+                        clock_ready=state['clock_ready'],
+                        clock_error=state.get('clock_error'),
+                        link_ready=state['link'],
                         tools_ready=all(state['tools'].values()),check_error=state.get('error'),
                         gnss_clock_ready=state['clock_ready'] if clock_source == 'gnss' else False,
-                        ptp_running=proc is not None and proc.poll() is None,
-                        packet_metrics=metrics,precision_verified=False,
+                        ptp_running=ptp_alive,
+                        packet_ready=packet_ok,packet_metrics=metrics,precision_verified=False,
                         note='Receive latency is not an independently measured absolute clock offset.'))
                     next_check=time.monotonic()+1.
                 try:frame,ancillary,_,_=sock.recvmsg(65535,128)

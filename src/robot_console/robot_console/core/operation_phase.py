@@ -1,7 +1,7 @@
 """運行フェーズ領域（ダッシュボード上段）の表示内容を算出する純粋関数群。
 
-`robot_console_gui_screen_function_design.md` 6.3節が定義する運行フェーズ
-（`未起動` / `起動確認中` / `走行準備完了` / `走行中` / `一時停止` / `異常` /
+`robot_console_gui_screen_function_design.md` が定義する運行フェーズ
+（`未起動` / `起動確認中` / `状態確認待ち` / `走行準備完了` / `走行中` / `一時停止` / `異常` /
 `終了処理中`）は単独のROS topicでは表現されず、起動管理状態・route/follower
 状態・drive mode・manual_startの組み合わせから判定する必要がある。本モジュール
 はその判定と、業務モード・進捗・current/next waypointの決定を1か所に集約する。
@@ -12,9 +12,10 @@
 2. `終了処理中`: profile停止処理中、route completed、follower FINISHED
 3. `未起動`    : 起動中/起動済みprofileが無く、運行系topicも未受信
 4. `起動確認中`: profileがSTARTING、または起動済みだが運行系topicが未受信
-5. `一時停止`  : 走行開始後（manual_start=True）に停止要因あり
-6. `走行中`    : manual_start=True かつ follower/route が走行状態
-7. `走行準備完了`: 上記以外（運行系topic受信済みで走行開始待ち）
+5. `状態確認待ち`: 運行系topicを受信したが、両方とも鮮度を失った
+6. `一時停止`  : 走行開始後（manual_start=True）に停止要因あり
+7. `走行中`    : manual_start=True かつ新鮮なfollower/routeが走行状態、または新鮮なfollowerが実行中
+8. `走行準備完了`: 上記以外（新鮮な運行系topicがあり走行開始待ち）
 
 `robot_console` 自身がノードを起動しない使い方（HTML遠隔観測UIの単独起動など）
 では全profileがSTOPPEDのままになるため、起動管理状態だけでフェーズを決めず、
@@ -40,6 +41,7 @@ from .snapshot_model import (
 
 PHASE_NOT_STARTED = '未起動'
 PHASE_STARTING = '起動確認中'
+PHASE_STATUS_STALE = '状態確認待ち'
 PHASE_READY = '走行準備完了'
 PHASE_DRIVING = '走行中'
 PHASE_PAUSED = '一時停止'
@@ -50,6 +52,7 @@ PHASE_SHUTTING_DOWN = '終了処理中'
 # 走行モード表示（6.3節の `手動` / `自律`）の対応。
 _DRIVE_MODE_SELECTION_LABELS = {
     '手動走行': '手動',
+    'ログ記録': 'ログ記録',
     '自律走行': '自律',
 }
 
@@ -77,8 +80,7 @@ def _has_status(launch_states: Dict[str, LaunchProfileState], status: NodeLaunch
 def _is_received(level: FreshnessLevel) -> bool:
     """一度でも受信した実績があるか（`UNKNOWN` 以外か）を返す。
 
-    `STALE` / `LOST` は「受信済みだが途絶えた」状態であり、フェーズ判定上は
-    未起動とは区別する（途絶自体はEventカード・鮮度表示側の責務）。
+    `STALE` / `LOST` は受信済みだが途絶えた状態であり、未起動とは区別する。
     """
 
     return level != FreshnessLevel.UNKNOWN
@@ -152,13 +154,16 @@ def resolve_phase(
     if _has_status(launch_states, NodeLaunchStatus.STARTING):
         return PHASE_STARTING
 
+    if route_freshness != FreshnessLevel.OK and follower_freshness != FreshnessLevel.OK:
+        return PHASE_STATUS_STALE
+
     # UIの後起動で揮発性manual_startを取り逃しても、新しい実行状態を優先する。
     fresh_running = (follower_freshness == FreshnessLevel.OK
                      and follower_state in _FOLLOWER_DRIVING_STATES)
     if manual_start or fresh_running:
         if pause_reason:
             return PHASE_PAUSED
-        if follower_state in _FOLLOWER_DRIVING_STATES or route.state == 'running':
+        if fresh_running or (route_freshness == FreshnessLevel.OK and route.state == 'running'):
             return PHASE_DRIVING
 
     return PHASE_READY

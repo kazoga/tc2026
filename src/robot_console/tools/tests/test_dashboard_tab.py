@@ -121,7 +121,7 @@ def test_dashboard_tab_route_follower_card_reflects_snapshot(qt_app):
     assert tab._route_version_label.text() == '3'
     assert tab._follower_waypoint_label.text() == 'A-10 (#10)'
     assert tab._route_progress_label.text() == '10/80 (12.5%)'
-    assert '未到達' in tab._target_distance_label.text()
+    assert '判定情報なし' in tab._target_distance_label.text()
 
 
 def test_dashboard_tab_gps_card_reflects_snapshot(qt_app):
@@ -302,3 +302,16 @@ def test_gnss_dropout_alert_is_on_dashboard_and_marks_stale(qt_app):
     snapshot.gnss_dropout_state = GnssDropoutStateView(False, FreshnessLevel.OK)
     tab.update_snapshot(snapshot)
     assert tab.gnss_dropout_alert.isHidden()
+
+
+def test_overview_distinguishes_missing_velocity_from_zero(qt_app):
+    tab = DashboardTab()
+    snapshot = ConsoleSnapshot()
+    tab.update_snapshot(snapshot)
+    assert '0.00' not in tab._speed_metric.text()
+    snapshot.drive_mode_state.cmd_vel_freshness = FreshnessLevel.OK
+    tab.update_snapshot(snapshot)
+    assert tab._speed_metric.text() == '0.00 m/s'
+    snapshot.drive_mode_state.cmd_vel_freshness = FreshnessLevel.LOST
+    tab.update_snapshot(snapshot)
+    assert '0.00' not in tab._speed_metric.text()

@@ -42,6 +42,10 @@ def test_only_completed_intact_map_can_be_selected(qt_app, tmp_path):
     tab.map_selected.connect(lambda *args: selected.append(args))
     tab.load_result(tmp_path)
     assert tab.apply_button.isEnabled()
+    generated = []
+    tab.route_generation_requested.connect(generated.append)
+    tab.generate_route()
+    assert generated == [str(manifest)]
     assert '独立した精度評価ではありません' in tab.summary.text()
     tab.apply_result()
     assert selected == [(str(manifest), '/backend')]
@@ -49,6 +53,9 @@ def test_only_completed_intact_map_can_be_selected(qt_app, tmp_path):
     tab.apply_result()
     assert len(selected) == 1
     assert not tab.apply_button.isEnabled()
+    tab.generate_route()
+    assert generated == [str(manifest)]
+    assert not tab.route_button.isEnabled()
 
 
 @pytest.mark.parametrize('state', ['queued', 'running', 'failed', 'cancelled'])
@@ -57,6 +64,7 @@ def test_partial_results_cannot_be_applied(qt_app, tmp_path, state):
     (tmp_path/'status.json').write_text(json.dumps(dict(state=state, phase=state, percent=20)))
     tab = MapCreationTab()
     tab.load_result(tmp_path)
+    assert not tab.route_button.isEnabled()
     assert tab.result is None
     assert not tab.apply_button.isEnabled()
 
@@ -74,12 +82,27 @@ def test_map_setting_preserves_route_and_plan_and_rejects_wrong_projection(qt_ap
     assert state.override_inputs['icp_map_manifest'] == str(manifest)
     assert state.override_inputs['route_directory'] == str(tmp_path)
     assert tab.plan.ordered_profile_ids == before
-    assert changes == [(pid, key, value) for pid in (profile, 'icart_real_survey')
+    assert changes == [(pid, key, value) for pid in (profile,)
                        for key,value in [('icp_map_manifest', str(manifest)), ('icp_backend_python_path', '/backend')]]
-    assert tab.state_for('icart_real_survey').override_inputs['icp_map_manifest'] == str(manifest)
+    assert tab.state_for('icart_real_survey').override_inputs.get('icp_map_manifest') != str(manifest)
     wrong = json.loads(manifest.read_text())
     wrong['projection']['origin_latitude'] += 1
     manifest.write_text(json.dumps(wrong))
     with pytest.raises(ValueError, match='projection mismatch'):
         tab.configure_icp_map(str(manifest), '/new-backend')
     assert state.override_inputs['icp_backend_python_path'] == '/backend'
+
+
+def test_changing_input_requires_new_result_and_missing_preview_cannot_be_adopted(qt_app, tmp_path):
+    completed_map(tmp_path)
+    tab = MapCreationTab()
+    tab.load_result(tmp_path)
+    assert tab.apply_button.isEnabled()
+    tab.fields['bag'].setText('/different/bag')
+    assert tab.result is None
+    assert not tab.apply_button.isEnabled()
+    assert not tab.route_button.isEnabled()
+    (tmp_path/'overview.png').unlink()
+    tab.load_result(tmp_path)
+    assert tab.result is None
+    assert '俯瞰画像' in tab.phase.text()

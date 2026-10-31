@@ -1,19 +1,22 @@
-# PC・GNSS・MID360の時刻同期と確認手順
+# PC・GNSS・MID360の時刻配信と確認手順
 
 ## 構成
 
-PCはchronyで外部NTPに同期し、icart-clock.serviceがPCの時刻をsoftware PTPでMID360へ配信する。
+NTP同期は走行の必須条件ではない。未同期・同期喪失・品質低下を理由とする起動待ち、減速、停止は行わない。
+PCはchronyで外部NTPへの同期を試み、icart-clock.serviceはNTPの状態と独立してPC時計をsoftware PTPでMID360へ配信する。
+外部NTPを利用できない間も、専用LANとptp4lが利用できれば配信を継続する。
 GNSSは受信機が送るGGAの測定時分秒とRMCの日付からUTCを構成し、ROSメッセージへ付ける。
 USB到着時刻を測定時刻に置き換えない。GNSSのRMCはchrony SOCKへ渡すが、noselectのためPCの同期元には使わない。
 
 ```mermaid
 flowchart LR
-    N[外部NTP] --> C[chrony / PC時計]
+    N[外部NTP・利用可能時] --> C[chrony / PC時計]
     C --> P[icart-clock / ptp4l]
     P --> L[MID360 点群・IMU]
     G[UM982 GGA・RMC] --> U[測定UTCのROSメッセージ]
     L --> F[FAST-LIO・融合]
     U --> F
+    P -.診断情報.-> D[GUI状態表示]
 ```
 
 | 接続・設定 | 値 |
@@ -25,7 +28,7 @@ flowchart LR
 | PTP互換形式 | ptp_minor_version 0 |
 | GNSS | stamp_source=gnss_utc、transport_delay_ms=0、time_sync.enabled=true |
 | chrony SOCK | /run/chrony/um982.sock、UM98、noselect |
-| 外部NTP問い合わせ間隔 | maxpoll 7（最大128秒）。監視の鮮度上限は256秒 |
+| 外部NTP問い合わせ間隔 | maxpoll 7（最大128秒）。診断の鮮度上限は256秒 |
 | 状態ファイル | /run/icart-clock/status.json |
 
 PTPマスターはPCで、ptp4lはPC時計を補正しない。phc2sysは使わない。
@@ -33,22 +36,28 @@ PTPマスターはPCで、ptp4lはPC時計を補正しない。phc2sysは使わ�
 
 ## 自動処理とGUI操作
 
-1. PC起動でchronyとicart-clockサービスが自動起動する。
-2. ネット未接続なら同期待ち。NetworkManagerの接続通知でchronyが時刻源のオンライン状態を更新する。
-3. NTPの品質条件と有線リンクが成立すると、PCからPTPを自動配信する。ここまでGUI操作は不要。
-4. GUIの「実機」または「実機（融合）」でモード・場所・経路などを選び「一斉起動」する。
-5. GNSS・LiDARドライバを起動し、点群・IMUの同期成立を待つ。
-6. 同期成立後、車輪ドライバ・FAST-LIO・融合・走行制御を起動する。走行は別の開始操作で行う。
+1. PC起動でchronyとicart-clockサービスが起動する。PTPサービスはchronyや外部ネットワークの起動完了を待たない。
+2. 専用LANのリンクがあり、ptp4lが利用できれば、NTP未同期でもPTPを配信する。
+3. GUIの「起動・設定」で環境「実機」と作業・場所・経路などを選び「一斉起動」する。
+4. 共通bringupはGNSS・LiDAR・車輪ドライバ・FAST-LIO・融合・走行制御を、時刻同期の成立を待たずに起動する。
+5. 走行は利用者が別の開始操作で行う。NTP状態は走行開始・速度制限・停止の条件に使用しない。
+
+GUIの「ログ記録」はreal_survey→survey→bringup、「自律走行」はrecorded_route→bringupを通る。
+ICP自律走行ではicp_routeがrecorded_routeへICP設定を渡す。
+時刻診断サービスの終了や状態ファイルの欠落も、共通スタックの終了条件には使用しない。
+
+外部NTPの未選択・応答喪失・誤差拡大、chronycの不在・タイムアウト、パケット時刻診断の異常ではPTP配信を止めない。
+専用LANのリンク断ではPTPを停止し、リンク復帰時に自動再開する。ptp4l自身が終了した場合も自動再起動する。
+NTPが復旧したときに利用者が走行スタックを再起動する必要はない。
+実際のセンサデータ欠落、位置推定の異常、障害物、手動操作の有効化ボタンなどは、それぞれの制御条件に従う。
 
 LiDARが取得を開始した後でもPTPへ同期できる。同期前の取得済みデータの時刻は遡って修正されない。
-そのため、共通起動では同期成立までFAST-LIO・融合・走行系を起動しない。
 
-GUIの手動プリセットはreal_survey→survey→bringup、自律プリセットはrecorded_route→bringupを通る。
-対象はhardware_configを持つ共通実機起動。シミュレーションや個別ノードの診断起動にはゲートを適用しない。
+## 診断値
 
-## 同期ゲート
+以下は状態表示と時刻品質調査のための条件であり、走行・PTP配信を制限する条件ではない。
 
-| 対象 | 条件 |
+| 対象 | 診断条件 |
 |---|---|
 | NTP時刻源 | 外部サーバが選択済み（^*）、直近応答成功、Leap status=Normal |
 | NTP鮮度 | 2ポーリング周期以内。下限16秒、上限256秒 |
@@ -57,27 +66,23 @@ GUIの手動プリセットはreal_survey→survey→bringup、自律プリセ�
 | 点群・IMU | 両方time_type=1、直近5秒内に4秒以上の継続データ |
 | 受信継続 | 最新受信から0.2秒以内、受信間隔の最大0.2秒以下 |
 | パケット時刻 | カーネル受信時刻との差が−1〜10 ms |
-| 逆行 | 過去最大時刻から0.1 ms以下は許容してminor_backwardsへ記録。それ以上は10秒抑止 |
-| GUI起動側の状態確認 | clock_source=ntp、同じboot ID、状態更新から3秒以内 |
+| 逆行 | 過去最大時刻から0.1 ms以下はminor_backwardsへ記録。それ以上は10秒間診断を未成立とする |
+| GUIの状態確認 | clock_source=ntp、同じboot ID、状態更新から3秒以内 |
 
-微小逆行を繰り返しても、過去最大時刻からの差で大きな逆行を検出する。
 センサデータのタイムスタンプそのものは書き換えない。
-起動待ちは最大180秒。未成立なら起動を中止し、同期後に利用者が一斉起動し直す。
-運用中のゲート失効は共通スタックのshutdownを要求する。
-NTP条件喪失でPTP配信を停止し、条件が戻ると配信を自動再開する。走行系は利用者が再起動する。
-ネットワーク断の検出はNTPのポーリング・応答状態に依存し、切断直後とは限らない。
+状態形式はstatus_version=3、motion_gate_enabled=falseとする。
+clock_readyはPC時計の診断、link_readyは専用LAN、ptp_runningは配信プロセスの稼働、packet_readyはパケット時刻の診断を示す。
+readyは時計・PTP稼働・パケット時刻の診断結果をまとめた値で、起動許可や走行許可を表さない。
+tools_readyとcheck_errorで確認処理の異常を、clock_errorでchronycの実行エラーを確認できる。
 
-## GUI警告
+## GUI表示
 
-PyQt5 GUIの実機モードでは、同期未成立時に全タブ上部へ警告を表示する。1秒周期で状態を確認する。
-NTP未成立、PTP配信待ち、点群・IMUの同期待ち、状態ファイルの欠落・更新停止を表示する。
-一度同期が成立した後の異常は「時刻同期が失われました」と表示し、正常復帰で警告を消す。
-シミュレーションでは表示しない。警告表示は状態の読み取りだけを行い、時計や走行指令を変更しない。
-GUIコード更新の反映にはGUIの再起動が必要。
-監視ファイルの`clock_ready`はPC時計の品質条件、`link_ready`はLiDAR用有線LANのリンクを示す。
-有線LAN未接続時は専用の警告を表示し、NTP条件も未成立なら両方を表示する。
-`tools_ready`と`check_error`で確認処理の異常を区別する。
-判定を分離した状態形式は`status_version=2`。それ以外の形式で未成立の場合は、サービスの更新を案内する。
+PyQt5 GUIの実機モードでは、診断条件の未成立を全タブ上部へ表示する。1秒周期で状態を確認する。
+NTP未成立、PTP配信待ち、点群・IMUの時刻未確認、専用LAN未接続、状態情報の欠落・更新停止を区別する。
+一度成立した後の異常は「時刻同期が失われました」と表示し、正常復帰で表示を消す。
+NTP状態による起動待ち・減速・停止を行わない旨は警告欄の説明に表示する。
+シミュレーションでは表示しない。表示処理は時計や走行指令を変更しない。
+状態形式が一致しない場合はサービスの更新を案内する。GUIコード更新の反映にはGUIの再起動が必要。
 
 ## 初回導入
 
@@ -94,9 +99,9 @@ sudo bash src/rtk_gps_um982/tools/install_clock_service.sh enp0s31f6 192.168.1.2
 prepare_clock_hostの出力先は新規ディレクトリを指定する。
 apply-hostはchrony設定と権限を準備し、makestepを無効化して時計をslewで補正する。
 install_clock_serviceは設定を退避し、RMCをnoselectに設定し、サービスを登録・起動する。
-既存のserver/pool/peer行にはmaxpollを最大7に設定する。minpollが7を超える場合も7に揃える。
-include/confdir/sourcedirで参照する既存ファイルも対象とし、設定の構文検証に失敗した場合は変更を戻す。
-後から追加するNTP源やDHCPで再生成するNTP源にもmaxpoll 7以下が必要。
+既存のserver/pool/peer行には診断用の問い合わせ間隔としてmaxpollを最大7に設定する。
+minpollが7を超える場合も7に揃え、include/confdir/sourcedirの参照先も処理する。
+この設定は走行の許可条件ではない。設定の構文検証に失敗した場合は変更を戻す。
 第2引数を省略した場合もLiDAR IPは192.168.1.201となる。
 以後の通常起動にsudoやPTPの手動起動は不要。
 
@@ -112,11 +117,15 @@ PTP管理ソケットは/run/icart-clockに置く。UFW有効時は専用NIC・L
 sudo bash src/rtk_gps_um982/tools/update_clock_service.sh
 ```
 
-この操作は既存の時刻源を維持して問い合わせ間隔を設定し、監視コードを配置する。
-原本は表示される`/var/backups/robot-clock-update-*`へ保存する。
-chronyとicart-clockを再起動するため、一時的に同期待ちとなる。
-NTP条件と有線リンクの復帰後にPTP配信は自動再開する。走行系は利用者が再起動する。
-GUIコードをビルド・配置した後はGUIも再起動する。
+この操作はPTP・診断コードとサービスの起動順序を更新し、icart-clockだけを再起動する。
+chronyの設定・時刻源は維持する。原本は表示される/var/backups/robot-clock-update-*へ保存する。
+サービスの稼働と新しい診断形式を確認し、更新に失敗した場合は退避したコード・設定の復元を試みる。
+成功判定にNTP同期やセンサ接続は要求しない。コード配置中はPTP配信が一時停止する。
+専用LANが接続されていればNTP状態に関係なく配信が再開する。
+apply_clock_continuity.shも同じ更新処理を実行する。
+
+ROS側の変更はcolcon buildでicart_bringup、rtk_gps_um982、robot_consoleへ配置し、GUI・共通スタックの次回起動から適用する。
+更新後はstatus_version=3とmotion_gate_enabled=falseを確認する。
 
 ## ロボットを動かさない確認
 
@@ -128,7 +137,8 @@ chronyc tracking
 cat /run/icart-clock/status.json
 ```
 
-サービスのactiveだけで同期成立とは判断しない。NTPの^*と状態ファイルのready=trueを確認する。
+サービスのactiveは同期品質を保証しない。NTP未同期時のclock_ready=false、ready=falseは診断結果であり、走行を禁止しない。
+ptp_runningは専用LAN接続時にtrueとなることを確認する。
 gnss_clock_ready=falseはNTP運用で正常。precision_verified=falseは絶対精度を独立検証していないことを示す。
 
 センサのみ必要な場合は、生成済み実機sessionを指定する。
@@ -142,13 +152,13 @@ ros2 launch icart_bringup clock_sensors.launch.py session_directory:=/path/to/se
 
 ## 精度と確認範囲
 
-NTPの推定誤差上限は上流時計の正しさを仮定する。受信差にはセンサの生成・伝送遅延を含む。
-readyは運用条件の成立を示すもので、絶対時刻精度の保証ではない。
+NTP未同期時はPC時計のUTCからのずれを保証できない。PTP配信の継続も絶対UTC精度の保証ではない。
 GNSSと融合の間は測定時刻順に処理し、0.35秒のバッファとLIO内挿で到着の遅れを扱う。
+時刻の不一致による測位データの利用可否は、NTP状態による走行制御とは別に判定する。
 
-実機でNTP基準のPTP配信、点群・IMUの同期種別、GNSS測定UTC保持、サービス配置を確認済み。
-GUI警告の未成立・喪失・復帰・模擬時非表示は自動試験で確認済み。
-GUIからの全実機起動・走行、ネットワーク断を伴う長時間運用、独立基準による絶対精度は未検証。
+手動・自律の起動構成、NTP未同期でのPTP開始、同期喪失・確認処理エラー時の継続、専用LAN復帰時の再開、
+GUIの未成立・喪失・復帰・模擬時非表示は自動試験で確認する。
+NTP断を伴う実機走行・長時間運用、独立基準による絶対精度は未検証。
 
 ## 参照
 

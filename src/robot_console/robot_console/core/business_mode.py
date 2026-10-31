@@ -11,8 +11,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-ENVIRONMENTS = ['実機', 'シミュレーション', '机上確認', '実機（融合）', '実機（ICP）', 'デジタルツイン']
-DRIVE_MODES = ['手動走行', '自律走行']
+ENVIRONMENTS = ['実機', 'シミュレーション', '机上確認', 'デジタルツイン']
+DRIVE_MODES = ['ログ記録', '自律走行']
 
 
 @dataclass(frozen=True)
@@ -27,7 +27,7 @@ class LaunchPresetEntry:
 # docs/robot_console_gui_architecture_design.md 10章「起動グループ」および
 # docs/robot_console_gui_screen_function_design.md 3.1節「業務分類」に基づく。
 LAUNCH_PRESETS: Dict[Tuple[str, str], List[LaunchPresetEntry]] = {
-    ('実機（ICP）', '手動走行'): [LaunchPresetEntry('icart_real_survey', overrides={'localization_mode': 'icp'})],
+    ('実機（ICP）', '手動走行'): [LaunchPresetEntry('icart_real_survey', overrides={'localization_mode': 'gnss'})],
     ('実機（ICP）', '自律走行'): [LaunchPresetEntry('icart_icp_route')],
     ('実機（融合）', '手動走行'): [
         LaunchPresetEntry('icart_real_survey', overrides={'localization_mode': 'gnss'}),
@@ -40,7 +40,7 @@ LAUNCH_PRESETS: Dict[Tuple[str, str], List[LaunchPresetEntry]] = {
         LaunchPresetEntry('icart_fused_stack', overrides={'environment': 'simulation'}),
     ],
     ('実機', '手動走行'): [
-        LaunchPresetEntry('icart_real_survey', overrides={'localization_mode': 'icp'}),
+        LaunchPresetEntry('icart_real_survey', overrides={'localization_mode': 'gnss'}),
     ],
     ('実機', '自律走行'): [
         LaunchPresetEntry('icart_recorded_route'),
@@ -76,9 +76,18 @@ LAUNCH_PRESETS: Dict[Tuple[str, str], List[LaunchPresetEntry]] = {
 }
 
 
-def get_preset(environment: str, drive_mode: str) -> List[LaunchPresetEntry]:
+for _environment in ENVIRONMENTS:
+    LAUNCH_PRESETS[(_environment, 'ログ記録')] = LAUNCH_PRESETS.get((_environment, '手動走行'), [])
+
+def get_preset(environment: str, drive_mode: str, localization: str = 'gnss') -> List[LaunchPresetEntry]:
     """業務モードに対応するプリセットを返す。未定義の組み合わせは空リスト。"""
 
+    if drive_mode in ('ログ記録', '手動走行'):
+        if environment in ('実機', '実機（ICP）', '実機（融合）'):
+            return [LaunchPresetEntry('icart_real_survey', overrides={'localization_mode': 'gnss'})]
+        drive_mode = '手動走行'
+    elif drive_mode == '自律走行' and environment == '実機':
+        return [LaunchPresetEntry('icart_icp_route' if localization == 'icp' else 'icart_recorded_route')]
     return list(LAUNCH_PRESETS.get((environment, drive_mode), []))
 
 

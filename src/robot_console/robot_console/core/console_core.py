@@ -112,6 +112,9 @@ class ConsoleCore:
         self._survey_status = {}
         self._survey_received = float('-inf')
         self.survey_publisher = None
+        self._voice_status = {}
+        self._voice_received = float('-inf')
+        self.voice_publisher = None
         self.survey_conflict_check = None
         self.gnss_conflict_check = None
 
@@ -153,6 +156,8 @@ class ConsoleCore:
         self._fusion_state = FusionStateView()
         self._gnss_dropout_state = GnssDropoutStateView()
         self._localization_state = LocalizationStateView()
+        self._icp_status = {}
+        self._icp_status_received = -math.inf
         self._route_state = RouteView()
         self._target_state = TargetView()
         self._follower_state = FollowerView()
@@ -168,6 +173,26 @@ class ConsoleCore:
         self._road_blocked_publisher: Optional[Callable[[bool], None]] = None
         self._obstacle_hint_publisher: Optional[Callable[[bool, float, float, float], None]] = None
         self._frame_image_publisher: Optional[Callable[[str], None]] = None
+        self.select_route_start_client = None
+        self._route_resume = {}
+
+    def select_route_start(self, version: int, index: int) -> None:
+        with self._lock:
+            if self._route_resume.get('pending'):
+                return
+            self._route_resume = {'pending': True, 'index': index, 'message': '開始点を設定中…'}
+        if self.select_route_start_client is None:
+            self.complete_route_start(False, 'ROS接続がありません。', 0)
+            return
+        try:
+            self.select_route_start_client(version, index)
+        except Exception as error:
+            self.complete_route_start(False, str(error), 0)
+
+    def complete_route_start(self, success: bool, message: str, version: int) -> None:
+        with self._lock:
+            self._route_resume = dict(self._route_resume, pending=False, success=success,
+                                      message=message, version=version)
 
     def bind_publishers(
         self,
@@ -192,9 +217,33 @@ class ConsoleCore:
             self._frame_image_publisher = frame_image
 
     # ---------- 手動操作コマンド（ManualOpsCardから） ----------
+    def update_icp_status(self, msg):
+        try:
+            data = json.loads(msg.data)
+            if not isinstance(data, dict):
+                raise ValueError('ICP status must be an object')
+        except (ValueError, TypeError, AttributeError):
+            data = {}
+        with self._lock:
+            self._icp_status = data
+            self._icp_status_received = time.monotonic()
+
+    def icp_snapshot(self):
+        with self._lock:
+            data = dict(self._icp_status)
+            data['connected'] = bool(data) and 0 <= time.monotonic()-self._icp_status_received <= 1.
+            return data
+
     def send_manual_start(self, value: bool) -> None:
         """`manual_start` topicへ送信し、送信状態を記録する。"""
 
+        from .icp_readiness import icp_ready, requires_icp
+        status = self.icp_snapshot()
+        if value and requires_icp(self._launch_states, status):
+            if not icp_ready(status):
+                with self._lock:
+                    self._manual_controls = replace(self._manual_controls, send_result='ICP自己位置が未確認です。成立後に開始を押してください')
+                return
         if self._manual_start_publisher is not None:
             self._manual_start_publisher(value)
         with self._lock:
@@ -367,7 +416,8 @@ class ConsoleCore:
                   if value.status in (NodeLaunchStatus.RUNNING, NodeLaunchStatus.STARTING)]
         if profile_id in integrated_ids and profile_id in active:
             return
-        conflicts = [pid for pid in active if pid != profile_id and
+        conflicts = [pid for pid in active if pid != profile_id
+                     and pid != 'robot_voice' and profile_id != 'robot_voice' and
                      (profile_id in integrated_ids or pid in integrated_ids)]
         if profile_id in integrated_ids and self.survey_conflict_check:
             conflicts += list(self.survey_conflict_check())
@@ -419,6 +469,30 @@ class ConsoleCore:
             return
         if self.survey_publisher:
             self.survey_publisher(command)
+
+    def update_voice_status(self, message) -> None:
+        try:
+            value = json.loads(message.data)
+            if not isinstance(value, dict):
+                return
+        except (ValueError, TypeError):
+            return
+        with self._lock:
+            self._voice_status = value
+            self._voice_received = time.monotonic()
+
+    def voice_snapshot(self) -> dict:
+        with self._lock:
+            return dict(self._voice_status, connected=time.monotonic()-self._voice_received < 3.)
+
+    def send_voice_command(self, command: str) -> None:
+        if command not in ('test', 'waypoints_on', 'waypoints_off'):
+            return
+        if command.startswith('waypoints_'):
+            self.update_launch_override('robot_voice', 'announce_waypoints',
+                                        'true' if command == 'waypoints_on' else 'false')
+        if self.voice_snapshot()['connected'] and self.voice_publisher:
+            self.voice_publisher(command)
 
     def request_stop(self, profile_id: str) -> None:
         """指定profileの停止を要求する。"""
@@ -613,7 +687,7 @@ class ConsoleCore:
         """`tc_route_msgs/FollowerState`（`follower_state`）を反映する。"""
 
         with self._lock:
-            self._follower_state = follower_view_from_msg(msg)
+            self._follower_state = replace(follower_view_from_msg(msg), updated_at=_utc_now())
         self.freshness.mark_received('follower_state')
 
     def update_drive_mode_status(self, msg: Any) -> None:
@@ -864,6 +938,7 @@ class ConsoleCore:
             obstacle_state = self._obstacle_state
             drive_mode_state = self._drive_mode_state
             manual_controls = self._manual_controls
+            route_resume = dict(self._route_resume)
             sensor_panel_refs = dict(self._sensor_panel_refs)
 
         sensor_panels = [
@@ -890,6 +965,7 @@ class ConsoleCore:
         localization_state = replace(
             localization_state,
             freshness=self.freshness.evaluate(localization_key, now=now),
+            enu_freshness=self.freshness.evaluate('localization.pose_enu', now=now),
         )
         gps_freshness = self.freshness.evaluate('gps', now=now)
         gps_state = replace(
@@ -905,6 +981,8 @@ class ConsoleCore:
         target_state = replace(
             target_state,
             freshness=self.freshness.evaluate('target', now=now),
+            distance_m=(target_state.distance_m
+                        if localization_state.enu_freshness == FreshnessLevel.OK else None),
         )
         drive_mode_state = replace(
             drive_mode_state,
@@ -946,7 +1024,10 @@ class ConsoleCore:
         return ConsoleSnapshot(
             timestamp=now,
             bag_state=self.bag_recorder.snapshot(),
+            icp_status=self.icp_snapshot(),
             survey_state=self.survey_snapshot(),
+            voice_state=self.voice_snapshot(),
+            route_resume=route_resume,
             operation_state=operation_state,
             gps_state=gps_state,
             ntrip_state=replace(ntrip_state, freshness=self.freshness.evaluate('ntrip', now=now)),

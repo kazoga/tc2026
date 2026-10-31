@@ -31,6 +31,7 @@ ros2 launch route_manager route_manager.launch.py \
 ### Publisher
 | 名称 | 型 | 説明 | QoS |
 |------|----|------|-----|
+| `/avoidance_status` | `tc_route_msgs/AvoidanceStatus` | SHIFT採用時のロボット正面を基準とする左右と横移動成分。選択後selected、対応versionの追従開始でactive、対象WP通過でcompleted、経路置換でcancelled。5 Hzの監視用配信。 | RELIABLE / VOLATILE / depth=10 |
 | `/active_route` | `tc_route_msgs/Route` | 現在有効なルート。`Route.version` は `(major % 100) * 100 + (minor % 100)` で管理。 | RELIABLE / TRANSIENT_LOCAL / depth=1 |
 | `/route_state` | `tc_route_msgs/RouteState` | 現在 index・ラベル・ステータスを通知。 | RELIABLE / VOLATILE / depth=10 |
 | `/mission_info` | `tc_route_msgs/MissionInfo` | 現在の start / goal / checkpoint を配信。 | RELIABLE / TRANSIENT_LOCAL / depth=1 |
@@ -46,11 +47,19 @@ ros2 launch route_manager route_manager.launch.py \
 | 名称 | 型 | 説明 |
 |------|----|------|
 | `/report_stuck` | `tc_route_msgs/srv/ReportStuck` | `route_follower` からの滞留通報を受け付け、再計画方針と `offset_hint` を返す。 |
+| `/select_route_start` | `tc_route_msgs/srv/SelectRouteStart` | 停止・手動モードを確認して既存ルートの開始点を変更し、明示開始待ちにする。 |
 
 ### Subscription
 
-`/follower_state`（tc_route_msgs/FollowerState）を購読し、世代を照合して現在index・label・完了状態を反映します。
-滞留の詳細は `/report_stuck` 要求から取得します。
+| 名称 | 型 | 用途 | QoS |
+| --- | --- | --- | --- |
+| `/follower_state` | `tc_route_msgs/FollowerState` | 世代を照合して進捗・完了・SHIFTの採用状態を反映。開始点設定時の経路反映も確認する。 | RELIABLE / VOLATILE / depth=10 |
+| `/drive_mode_status` | `tc_route_msgs/DriveModeStatus` | 開始点設定時の手動モード・最終出力・自律復帰待ちを確認する。 | RELIABLE / VOLATILE / depth=10 |
+| `odom` | `nav_msgs/Odometry` | 開始点設定時の実速度を確認する。共通bringupでは `/ypspur_ros/odom` へremapする。 | RELIABLE / VOLATILE / depth=10 |
+| `/localization/pose_enu` | `geometry_msgs/PoseWithCovarianceStamped` | 開始点設定時の座標系と現在地からの距離を確認する。 | RELIABLE / VOLATILE / depth=10 |
+
+滞留の詳細は `/report_stuck` 要求から取得します。単独起動で開始点選択を使う場合も、
+`odom` を実際の車輪オドメトリへremapしてください。
 
 ## パラメータ
 | 名称 | 型 | 既定値 | 概要 |
@@ -70,21 +79,27 @@ ros2 launch route_manager route_manager.launch.py \
 ### FSM 状態遷移
 `manager_fsm.py` に実装された FSM は以下の状態遷移を持ちます。
 
-| FSM 状態 | 説明 | `/route_state.status` へのマッピング |
-|----------|------|---------------------------------------|
-| `IDLE` | 起動直後・ルート未取得 | `STATUS_IDLE` |
-| `REQUESTING` | `/get_route` 応答待ち | `STATUS_RUNNING` |
-| `ACTIVE` | ルート配信中 | `STATUS_RUNNING` |
-| `WAITING_REROUTE` | 滞留中で再計画待ち | `STATUS_HOLDING` |
-| `UPDATING` | `/update_route` 応答待ち | `STATUS_UPDATING_ROUTE` |
-| `COMPLETED` | ルート完走（follower から完了通報） | `STATUS_COMPLETED` |
-| `ERROR` | サービス失敗・例外 | `STATUS_ERROR` |
+| FSM 状態 | 説明 |
+| --- | --- |
+| `IDLE` | 起動直後・ルート未取得 |
+| `REQUESTING` | `/get_route` 応答待ち |
+| `ACTIVE` | ルート配信中。開始点選択後の明示開始待ちを含む。 |
+| `WAITING_REROUTE` | 滞留中で再計画待ち |
+| `UPDATING` | `/update_route` 応答待ち |
+| `COMPLETED` | ルート完走（followerから完了通報） |
+| `ERROR` | サービス失敗・例外 |
 
-`/manager_status` には `state`（上表）と `decision`（replan / shift / skip / failed）を出力します。
+`/manager_status.state` はCoreが保持する運用状態であり、上表のFSM状態名とは異なります。
+`idle`、`running`、`holding`、`completed` はそれぞれ `/route_state.status` の
+`STATUS_IDLE`、`STATUS_RUNNING`、`STATUS_HOLDING`、`STATUS_COMPLETED` へ変換します。
+`decision` は `update` / `replan_first` / `shift` / `skip` / `failed` / `start_selected` / `none`
+などの判断を示します。開始点選択後はFSMが `ACTIVE`、運用状態が `idle` であり、
+同じ世代のfollowerから `RUNNING` を受けると運用状態を `running` にします。
+FSMの内部状態変化すべてを外部状態として発行する設計ではありません。
 
-> 走行開始タイミングの制御を `route_follower` の `start_immediately` パラメータに統一し、
-> `route_manager` は起動直後に必ず初期ルートを要求します。`start_immediately=false` の場合は
-> `/manual_start` メッセージを受信した時点で `route_follower` が走行を開始します。
+`route_manager` は起動直後に初期ルートを要求します。通常ルートの開始タイミングは
+`route_follower` の `start_immediately` が決めます。開始点を選択したルートは
+`require_manual_start=true` とし、このパラメータにかかわらず新しい `/manual_start=true` を待ちます。
 
 ### `/report_stuck` に対する再計画フロー
 1. Core が滞留報告を受理し、ルートバージョン・現在 index・滞留理由を検証する。
@@ -115,3 +130,23 @@ ros2 launch route_manager route_manager.launch.py \
 - `/manager_status` の `decision` が `skip` の場合、Core がローカルに経路をスライスして再配信している。
 - `/update_route` が連続で失敗する場合は、`route_planner` 側の閉塞ノード指定や YAML 設定を確認する。
 - `planner_connect_timeout_sec` を短く設定すると、`/get_route` サービスが未起動のまま一定時間経過した場合に `ERROR` へ遷移する。
+
+## 操作者による開始点の選択
+
+`select_route_start` (`tc_route_msgs/srv/SelectRouteStart`) は表示したルートの
+`expected_route_version` と0始まりの `waypoint_index` を受け取る。
+停止・手動モード・受信鮮度・座標系・30 m以内の距離を検証し、全ウェイポイントと
+属性を保持したまま `start_index` を変更する。再計画と直列化し、処理中は拒否する。
+新しい世代のルートに `require_manual_start=true` を付け、managerはidle、
+FSMはACTIVEで待機する。完走後も選択できる。古い世代の進捗・滞留報告は受理しない。
+
+`drive_mode_status`、`odom`、`localization/pose_enu`、`follower_state` を購読する。
+受信から1秒以内、計測時刻から1秒以内（未来許容0.2秒）、出力と実速度が
+0.03 m/s・0.03 rad/s以下で0.5秒以上継続、手動モードかつ自律復帰待ちでないことを要求する。
+このサービスは開始点設定のみで、車体停止・走行開始・接続経路の探索を行わない。
+
+操作者は手動モードで停止し、最新ルート上の開始点を選ぶ。成功後は返却された世代が
+followerへ反映されてIDLEになることを確認し、周囲・選択点までの経路を確認してから開始する。
+拒否理由に従って入力・停止状態を復旧し、ルートが更新された場合は候補を再取得する。
+通信のタイムアウト時は設定が反映済みの可能性があるため、配信ルートと世代を確認してから再操作する。
+距離・速度の閾値はサービスの受理条件であり、経路の通行可能性や実機停止精度の保証ではない。

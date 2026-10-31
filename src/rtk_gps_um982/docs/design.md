@@ -5,6 +5,7 @@
 UM982のシリアル入力から位置・デュアルアンテナ方位・RTK状態をROS 2 Jazzyへ配信する。
 `third_party/UM982-RTK-GPS-Library` をgit submoduleとして同梱し、
 `ntrip_client.py` の `CorrectedUM982Client` がNTRIP受信処理を補う。
+同じシリアル読み取りで `raw_capture.py` へ解析前のバイト列を渡し、非同期で保存する。
 時刻配信有効時は `ClockRelayClient` が単一のシリアル読み取りからRMCを分配する。
 車体座標への補正とGNSS/LIO融合は `gnss_lio_fusion` が担当する。
 本ノードはTFや融合位置を配信しない。
@@ -22,6 +23,7 @@ launch既定のノードは `/rtk_gps/rtk_gps_um982_node`。
 | `/rtk_gps/rtk_status` | `rtk_gps_um982_msgs/RtkStatus` | 同上 |
 | `/rtk_gps/ntrip_status` | `std_msgs/String` | 1 HzのJSON。位置欠測と独立 |
 | `/rtk_gps/time_sync` | `std_msgs/String` | 時刻配信有効時、1 HzのJSON |
+| `/rtk_gps/raw_capture_status` | `std_msgs/String` | 1 HzのJSON。保存先・書込量・欠落数・保存エラー |
 
 位置・方位・RTK状態には同じstampと `frame_id` を付ける。
 `min_fix_for_publish` 未満や無効位置ではこの3種を配信しない。
@@ -76,6 +78,12 @@ TLSとHTTP chunked転送は非対応。
 `/rtk_gps/time_sync` はRMC鮮度・SOCK送信数・拒否数・エラーを返す。
 `/diagnostics` の配信は実装されていない。
 
+`raw_capture.enabled=true` が既定で、保存先は `raw_capture.directory` に指定する。
+保存容量は1起動256 MiB、待ち行列は4096チャンクを上限とし、保存失敗・容量超過でも測位処理は継続する。
+同じポートを別途開かず、受信したバイト列・ホスト受信時刻をJSONLへ保存する。
+保存を再開するにはドライバを再起動する。詳細と保持上の制約は
+[生受信データの保存](../README.md#gnss生受信データの保存)を参照する。
+
 ## 6. 確認方法
 
 `test/` で変換・品質フィルタ、分割したNTRIP入力、無効応答、診断値、時刻処理を確認する。
@@ -89,7 +97,7 @@ colcon test-result --verbose
 
 ## 7. 時刻同期
 
-PCはchronyで外部NTPに同期し、icart-clock.serviceがsoftware PTPでMID360へPC時刻を配信する。
+PCはchronyで外部NTPへの同期を試み、icart-clock.serviceがNTP状態と独立してsoftware PTPでMID360へPC時刻を配信する。
 GNSSドライバは受信機の測定UTCをROSメッセージへ保持する。RMC SOCKはnoselectでPC同期元から除外する。
 共通実機起動はtime_sync.enabled=true、stamp_source=gnss_utc、transport_delay_ms=0を強制する。
 
@@ -107,11 +115,14 @@ chrony SOCK送信はnonblockingで再試行する。/rtk_gps/time_syncに鮮度�
 
 方位と位置の計測epochは厳密には結合されていない。独立基準での絶対時刻精度は未検証。
 
-### PTPサービスと起動監視
+### PTPサービスと診断
 
-NTP選択・応答鮮度・残補正・推定誤差を確認してPTPを配信する。
+専用LANのリンクとptp4lが利用可能ならPTPを配信する。NTP選択・応答鮮度・残補正・推定誤差は診断値とする。
+NTP未成立・喪失、chronycの未導入・応答失敗でPTPを止めない。専用LAN断はPTPを停止し、リンク復帰で自動再開する。
 AF_PACKETで点群・IMUを受動監視し、PTP種別・受信継続・受信時刻差・逆行を判定する。
 0.1 ms以下の微小逆行は記録のみ。原時刻は書き換えない。
-共通bringupは同期成立後に車輪・FAST-LIO・融合・走行制御を起動し、運用中の条件喪失でshutdownする。
+共通bringupは同期成立を待たずに車輪・FAST-LIO・融合・走行制御を起動する。
+NTP状態・監視情報の欠落を減速・停止・shutdownの条件には使わない。
 PyQt5 GUIは未成立・喪失・監視更新停止を全タブ上部に警告する。
-設定・自動処理・起動操作・復旧・確認範囲は[時刻同期と確認手順](PTP試験手順.md)を参照する。
+状態形式はstatus_version=3、motion_gate_enabled=falseで、readyは診断条件の成立を表す。
+設定・自動処理・起動操作・復旧・確認範囲は[時刻配信と確認手順](PTP試験手順.md)を参照する。

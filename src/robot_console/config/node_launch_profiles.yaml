@@ -60,12 +60,12 @@ profiles:
       - topic: /route_state
         type: tc_route_msgs/msg/RouteState
         rate_hz: 1.0
-    user_arguments: [route_directory, antenna_baseline_m, master_forward_m, output_root]
+    user_arguments: [route_directory, reference_map_manifest, antenna_baseline_m, master_forward_m, output_root]
     default_arguments:
       route_directory: ''
       antenna_baseline_m: '0.15'
       master_forward_m: '-0.30'
-      output_root: ~/route_runs
+      output_root: auto
 
   - profile_id: icart_icp_route
     category: real_robot_base
@@ -90,15 +90,15 @@ profiles:
     default_arguments:
       localization_mode: icp
       route_directory: /media/nkb/TEST/autonomous_route_20261005/route
-      icp_map_manifest: /media/nkb/TEST/icp_runtime_20261007/map_manifest.json
+      icp_map_manifest: /home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json
       icp_backend_python_path: /home/nkb/colcon_ws_experiments/glim_runtime/python
       antenna_baseline_m: '0'
       master_forward_m: ''
-      output_root: /media/nkb/TEST/icp_route_runs
+      output_root: auto
 
   - profile_id: icart_real_survey
     category: real_robot_base
-    display_name: 実機・手動走行／ルート記録（既定ICP）
+    display_name: 実機・ログ記録（手動操縦・既存地図不要）
     package: icart_bringup
     launch_file: real_survey.launch.py
     param_argument: null
@@ -118,14 +118,12 @@ profiles:
       - topic: /scan
         type: sensor_msgs/msg/LaserScan
         rate_hz: 10.0
-    user_arguments: [site, station, ntrip_config, localization_mode, icp_map_manifest, icp_backend_python_path, output_root]
+    user_arguments: [site, station, ntrip_config, master_height_ground_m, output_root]
     default_arguments:
       site: 場所を選択
       station: 地域の既定局
-      localization_mode: icp
-      icp_map_manifest: /media/nkb/TEST/icp_runtime_20261007/map_manifest.json
-      icp_backend_python_path: /home/nkb/colcon_ws_experiments/glim_runtime/python
-      output_root: /media/nkb/TEST/route_surveys
+      localization_mode: gnss
+      output_root: auto
 
   - profile_id: icart_fused_stack
     category: route_stack
@@ -459,3 +457,22 @@ profiles:
     launch_order: 200
     startup_group: optional
     health_topics: []
+
+  - profile_id: robot_voice
+    category: audio
+    display_name: 日本語音声案内
+    package: robot_voice
+    launch_file: voice.launch.py
+    param_argument: null
+    launch_order: 95
+    startup_group: optional
+    diagnostic_nodes: [robot_voice]
+    health_topics:
+      - topic: /robot_voice/status
+        type: std_msgs/msg/String
+        rate_hz: 1.0
+    user_arguments: [announce_waypoints, audio_device, use_sim_time]
+    default_arguments:
+      announce_waypoints: 'false'
+      audio_device: default
+      use_sim_time: 'false'

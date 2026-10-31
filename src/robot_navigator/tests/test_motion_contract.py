@@ -55,3 +55,33 @@ def test_navigator_early_goal_braking_and_turning_momentum():
     node=controller();node.obstacle_distance=1.
     cmd,_=RobotNavigator.compute_time_optimal_cmd_vel(node,current,velocity,target)
     assert cmd.linear.x==0.  # heading scaling cannot hide 1 m/s actual speed
+
+
+def test_voice_stop_reason_distinguishes_obstacle_target_and_turning():
+    current = Pose(); current.orientation.w = 1.
+    target = Pose(); target.position.x = 5.; target.orientation.w = 1.
+    node = controller(); node.obstacle_distance = .3
+    cmd, status = RobotNavigator.compute_time_optimal_cmd_vel(node, current, Twist(), target)
+    assert cmd == Twist()
+    assert status['obstacle_stop'] and not status['target_reached']
+    node = controller(); node.obstacle_distance = .3
+    target.position.y = 5.
+    cmd, status = RobotNavigator.compute_time_optimal_cmd_vel(node, current, Twist(), target)
+    assert cmd.angular.z != 0.
+    assert not status['obstacle_stop']  # rotating is not a full stop
+    node = controller(); node.obstacle_distance = .3
+    target.position.x = target.position.y = 0.
+    _, status = RobotNavigator.compute_time_optimal_cmd_vel(node, current, Twist(), target)
+    assert status['target_reached'] and not status['obstacle_stop']
+
+
+def test_navigation_report_contains_the_command_and_does_not_change_it():
+    from builtin_interfaces.msg import Time
+    received = []
+    node = NS(control_status_pub=NS(publish=received.append),
+              get_clock=lambda: NS(now=lambda: NS(to_msg=lambda: Time(sec=123))))
+    command = Twist(); command.linear.x = .25
+    RobotNavigator.publish_control_status(node, command, 'tracking')
+    assert received[0].state == 'tracking'
+    assert received[0].commanded_linear_x == .25
+    assert command.linear.x == .25

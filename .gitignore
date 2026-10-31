@@ -3,6 +3,9 @@
 /install/
 /log/
 
+# Local map assets (managed on this workstation, not in Git)
+/maps/
+
 # Python
 __pycache__/
 *.py[cod]
@@ -29,3 +32,6 @@ node_modules/
 
 # Local sensor captures, ROS bags, and diagnostic outputs
 /artifacts/
+# Local previews, recordings, and generated review evidence
+/output/*
+!/output/.gitattributes

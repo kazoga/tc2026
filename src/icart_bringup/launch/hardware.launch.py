@@ -32,14 +32,17 @@ def setup(context):
                           'serial_baud': config['urg']['baud'], 'laser_frame_id': 'laser',
                           'ip_address': '', 'angle_min': config['urg']['angle_min'],
                           'angle_max': config['urg']['angle_max']}], output='screen')]
-    if context.launch_configurations.get('skip_clock_sensors', 'false') != 'true':
-        actions += [
+    actions += [
         Node(package='rtk_gps_um982', executable='rtk_gps_um982_node', name='rtk_gps_um982_node',
-             namespace='rtk_gps', parameters=[str(directory/'um982.yaml')], output='screen'),
+             namespace='rtk_gps', parameters=[str(directory/'um982.yaml'), {
+                 'time_sync.enabled': True, 'time_sync.chrony_socket': '/run/chrony/um982.sock',
+                 'stamp_source': 'gnss_utc', 'transport_delay_ms': 0, 'use_sim_time': False}],
+             output='screen'),
         Node(package='livox_ros_driver2', executable='livox_ros_driver2_node', namespace='mid360',
              parameters=[{'xfer_format': 1, 'multi_topic': 0, 'data_src': 0, 'publish_freq': 10.,
                           'output_data_type': 0, 'frame_id': 'mid360_frame',
-                          'user_config_path': str(directory/'livox.json')}], output='screen')]
+                          'user_config_path': str(directory/'livox.json'),
+                          'use_sim_time': False}], output='screen')]
     if config['camera']['enabled']:
         camera = config['camera']
         # usb_cam misresolves relative targets in /dev/v4l/by-id symlinks.
@@ -71,5 +74,4 @@ def setup(context):
 
 def generate_launch_description():
     return LaunchDescription([DeclareLaunchArgument('hardware_config'),
-        DeclareLaunchArgument('skip_clock_sensors', default_value='false'),
         OpaqueFunction(function=setup)])

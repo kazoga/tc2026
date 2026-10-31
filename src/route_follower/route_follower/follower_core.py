@@ -68,6 +68,7 @@ class Route:
     waypoints: List[Waypoint]
     start_index: int = 0
     start_waypoint_label: str = ""
+    require_manual_start: bool = False
 
 
 @dataclass
@@ -152,6 +153,12 @@ class FollowerCore:
         # 回避管理
         self.avoid_active: bool = False
         self.avoid_subgoals: Deque[Tuple[str, Pose]] = deque()
+        self.avoid_plan_sequence = 0
+        self.avoid_selected_side = ''
+        self.avoid_selected_offset_m = 0.0
+        self.avoid_plan_version = 0
+        self.avoid_plan_index = -1
+        self.avoid_completed = False
         self.avoid_attempt_count = 0
         self.last_applied_offset_m: float = 0.0
 
@@ -352,6 +359,9 @@ class FollowerCore:
         self.route = route
         self.route_active = True
         self.route_version = route.version
+        if route.require_manual_start:
+            self.status = FollowerStatus.IDLE
+            self._consume_control_inputs()
         # リルート判定に使用した road_blocked のラッチ値を、新ルート適用のタイミングで破棄する。
         self._clear_road_blocked_mailbox()
         if route.waypoints:
@@ -360,6 +370,7 @@ class FollowerCore:
             self.index = 0
         self.pose_hist.clear()
         self.avoid_active = False
+        self.avoid_completed = False
         self.avoid_subgoals.clear()
         self.avoid_attempt_count = 0
         self.last_applied_offset_m = 0.0
@@ -401,9 +412,8 @@ class FollowerCore:
         # IDLEでルートが設定されたらRUNNINGに遷移
         if self.status == FollowerStatus.IDLE:
             if self.route_active:
-                if self.start_immediately or bool(manual_start):
-                    if not self.start_immediately:
-                        self._consume_control_inputs()
+                if (self.start_immediately and not self.route.require_manual_start) or bool(manual_start):
+                    self._consume_control_inputs()
                     self.log(f"[FollowerCore] IDLE -> RUNNING index={self.index}")
                     next_wp = self.route.waypoints[self.index]
                     self.status = FollowerStatus.RUNNING
@@ -436,6 +446,7 @@ class FollowerCore:
                 else:
                     # すべて消化 → 本来WPへ復帰
                     self.avoid_active = False
+                    self.avoid_completed = True
                     self.status = FollowerStatus.RUNNING
                     if self.route is not None and self.route.waypoints:
                         rejoin_index = self._decide_rejoin_index_after_avoidance(
@@ -725,6 +736,12 @@ class FollowerCore:
         self.avoid_subgoals.append((f"avoid_shift_{side}", p1))
         self.avoid_subgoals.append((f"avoid_forward_{side}", p2))
         self.avoid_active = True
+        self.avoid_plan_sequence += 1
+        self.avoid_selected_side = 'left' if side == 'L' else 'right'
+        self.avoid_selected_offset_m = offset
+        self.avoid_plan_version = self.route_version
+        self.avoid_plan_index = self.index
+        self.avoid_completed = False
         self.avoid_attempt_count = min(self.avoid_attempt_count + 1, self.max_avoidance_attempts_per_wp)
         self.last_applied_offset_m = -offset if side == "L" else offset
         self.last_target = p1
@@ -756,6 +773,13 @@ class FollowerCore:
             "active_waypoint_label": cur_label,
             "segment_length_m": float(segment_length),
             "avoid_count": int(self.avoid_attempt_count),
+            "avoid_plan_sequence": self.avoid_plan_sequence,
+            "avoid_phase": ('active' if self.avoid_active else
+                            'completed' if self.avoid_completed else 'cancelled'),
+            "avoid_selected_side": self.avoid_selected_side,
+            "avoid_selected_offset_m": self.avoid_selected_offset_m,
+            "avoid_plan_version": self.avoid_plan_version,
+            "avoid_plan_index": self.avoid_plan_index,
             "reason": str(self.last_stagnation_reason),
             "front_blocked": bool(self._hint_front_blocked_majority),
             "left_offset_m": float(self._hint_left_offset_median),
@@ -868,4 +892,3 @@ class FollowerCore:
                 break
 
         return rejoin_index
-

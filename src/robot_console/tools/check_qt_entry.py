@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""既存模擬ROS graphに正式Qt入口を接続し、4タブと実受信表示を期限付き検査する."""
+"""既存模擬ROS graphに正式Qt入口を接続し、8タブと実受信表示を期限付き検査する."""
 import argparse
 import json
 import os
@@ -32,7 +32,7 @@ def main() -> None:
                       fused_yaw_deg=snapshot.fusion_state.yaw_deg,
                       mode=snapshot.fusion_state.mode)
         if not map_tab:
-            window.tab_widget.setCurrentIndex(1)
+            window.tab_widget.setCurrentWidget(window.localization_sensor_tab)
 
     def bounded_exec(app) -> int:
         QtCore.QTimer.singleShot(10000, lambda: capture(app, False))
@@ -44,7 +44,7 @@ def main() -> None:
     sys.argv = ['robot_console_qt', '--business-environment', 'デジタルツイン',
                 '--ros-args', '-p', 'use_sim_time:=true', '-r', 'odom:=/ypspur_ros/odom']
     status = ui_qt_main.main(sys.argv)
-    result['pass_test'] = bool(status == 0 and result.get('tabs') == 4
+    result['pass_test'] = bool(status == 0 and result.get('tabs') == 8
                                and result.get('environment') == 'デジタルツイン'
                                and result.get('latitude') is not None
                                and result.get('fused_yaw_deg') is not None)

@@ -1,4 +1,4 @@
-"""Job preparation and an isolated, cancellable subprocess supervisor."""
+"""Job preparation and a cancellable subprocess supervisor."""
 import argparse
 from datetime import datetime
 import hashlib
@@ -27,6 +27,26 @@ REQUIRED = {
     '/rtk_gps/rtk_status': 'rtk_gps_um982_msgs/msg/RtkStatus',
     '/mid360/livox/imu': 'sensor_msgs/msg/Imu',
     '/mid360/livox/lidar': 'livox_ros_driver2/msg/CustomMsg'}
+
+
+def check_runtime(settings=None):
+    """地図用ライブラリを、地図やROSを起動せず検査する。"""
+    values = dict(DEFAULTS, **(settings or {}))
+    python = str(Path(values['python']).expanduser().absolute())
+    backend = str(Path(values['backend']).expanduser().resolve())
+    issues = []
+    commands = [
+        ([python, '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import gtsam, small_gicp, numpy, scipy', backend],
+         '地図作成用Python・GTSAM・small_gicp'),
+    ]
+    for command, label in commands:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=15)
+            if result.returncode:
+                issues.append(label+': '+result.stderr.strip()[-600:])
+        except (OSError, subprocess.TimeoutExpired) as error:
+            issues.append(label+': '+str(error))
+    return issues
 
 
 def atomic_json(path, value):
@@ -63,8 +83,29 @@ def inspect_bag(directory):
                 duration_s=info['duration']['nanoseconds']/1e9)
 
 
+def resolve_recorded_inputs(settings):
+    """記録時設定を補完し、空欄を作業ディレクトリとして扱わない。"""
+    values = dict(settings)
+    bag_value = str(values.get('bag', '')).strip()
+    if not bag_value:
+        raise ValueError('入力bagフォルダを選択してください')
+    bag = Path(bag_value).expanduser().resolve()
+    context = Path(str(bag)+'.context.json')
+    session = (Path(json.loads(context.read_text())['session']).expanduser().resolve()
+               if context.is_file() else bag.parent.parent/'session')
+    for key, label in [('projection', '記録時の座標設定'), ('hardware', '記録時の取付設定')]:
+        value = str(values.get(key, '')).strip()
+        path = Path(value).expanduser().resolve() if value else session/(key+'.yaml')
+        if path.is_dir():
+            path = path/(key+'.yaml')
+        if not path.is_file():
+            raise ValueError(f'{label}が見つかりません：{path}。保存ログを選ぶか、詳細設定で{key}.yamlを指定してください')
+        values[key] = str(path)
+    return values
+
+
 def create_job(settings):
-    values = dict(DEFAULTS, **settings)
+    values = resolve_recorded_inputs(dict(DEFAULTS, **settings))
     bag = inspect_bag(values['bag'])
     from geo_pose_converter.geo_core import load_projection_config_from_yaml
     from icart_mapping.mount import geometry
@@ -82,11 +123,10 @@ def create_job(settings):
         raise ValueError('地図作成用Python環境が見つかりません')
     if not list(backend.glob('small_gicp*.so')):
         raise ValueError('small_gicpのPythonフォルダを確認してください')
-    if not shutil.which('bwrap'):
-        raise ValueError('隔離実行に必要なbwrapがありません')
+    issues = check_runtime(values)
+    if issues:
+        raise ValueError('地図作成環境を確認してください：\n'+'\n'.join(issues))
     output = Path(values['output_root']).expanduser().resolve()
-    if not output.is_relative_to('/media'):
-        raise ValueError('地図・ログの保存先は/media内を選んでください')
     if output.is_relative_to(bag['directory']):
         raise ValueError('出力先に入力bag内を指定できません')
     output.mkdir(parents=True, exist_ok=True)
@@ -104,20 +144,23 @@ def create_job(settings):
     return directory/'job.json'
 
 
-def isolated_command(config_path):
+def worker_command(config_path):
     from ament_index_python.packages import get_package_share_directory
-    path = Path(config_path).resolve()
-    config = json.loads(path.read_text())
-    directory = str(path.parent)
+    config = json.loads(Path(config_path).read_text())
     worker = str(Path(get_package_share_directory('icart_mapping'))/'pipeline/worker.py')
-    return ['bwrap', '--ro-bind', '/', '/', '--bind', directory, directory,
-            '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp', '--tmpfs', '/run',
-            '--unshare-net', '--unshare-pid', '--die-with-parent',
-            '--setenv', 'HOME', '/tmp', '--setenv', 'PYTHONDONTWRITEBYTECODE', '1',
-            '--setenv', 'MPLCONFIGDIR', '/tmp/matplotlib', '--setenv', 'XDG_CACHE_HOME', '/tmp/cache',
-            '--setenv', 'OPENBLAS_NUM_THREADS', '1', '--setenv', 'OMP_NUM_THREADS', '2',
-            '--setenv', 'ICART_MAPPING_CONFIG', str(path),
-            config['python'], '-u', worker]
+    return [config['python'], '-u', worker]
+
+
+def worker_environment(config_path):
+    path = Path(config_path).resolve()
+    environment = os.environ.copy()
+    environment.update(
+        PYTHONDONTWRITEBYTECODE='1',
+        MPLCONFIGDIR=str(path.parent/'cache/matplotlib'),
+        XDG_CACHE_HOME=str(path.parent/'cache'),
+        OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='2',
+        ICART_MAPPING_CONFIG=str(path))
+    return environment
 
 
 def run(config_path):
@@ -135,7 +178,8 @@ def run(config_path):
     previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         with (path.parent/'build.log').open('w') as log:
-            process = subprocess.Popen(isolated_command(path), stdout=subprocess.PIPE,
+            process = subprocess.Popen(worker_command(path), env=worker_environment(path),
+                cwd=str(path.parent), stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True)
             if cancelled:
                 stop()

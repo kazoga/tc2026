@@ -109,6 +109,11 @@ def waypoints_from_route_msg(msg: Any) -> List[RouteWaypointView]:
                 label=str(getattr(waypoint, 'label', '')),
                 latitude=latitude,
                 longitude=longitude,
+                x_m=float(waypoint.pose.position.x) if getattr(waypoint, 'has_pose_enu', False) else None,
+                y_m=float(waypoint.pose.position.y) if getattr(waypoint, 'has_pose_enu', False) else None,
+                line_stop=bool(getattr(waypoint, 'line_stop', False)),
+                signal_stop=bool(getattr(waypoint, 'signal_stop', False)),
+                not_skip=bool(getattr(waypoint, 'not_skip', False)),
             )
         )
     return waypoints
@@ -120,6 +125,8 @@ def apply_route_msg(route: RouteView, msg: Any) -> RouteView:
     return replace(
         route,
         route_version=int(msg.version),
+        geometry_version=int(msg.version),
+        frame_id=str(getattr(getattr(msg, 'header', None), 'frame_id', '')),
         waypoints=waypoints_from_route_msg(msg),
     )
 
@@ -129,6 +136,7 @@ def follower_view_from_msg(msg: Any) -> FollowerView:
 
     return FollowerView(
         state=str(msg.state),
+        route_version=int(getattr(msg, 'route_version', 0)),
         active_waypoint_index=int(msg.active_waypoint_index),
         active_waypoint_label=str(msg.active_waypoint_label),
         stagnation_reason=str(getattr(msg, 'last_stagnation_reason', '')),
@@ -181,6 +189,6 @@ def apply_active_target_llh_msg(target: TargetView, msg: Any) -> TargetView:
         latitude=float(point.latitude),
         longitude=float(point.longitude),
         altitude=float(point.altitude) if bool(getattr(point, 'has_altitude', False)) else None,
-        distance_m=float(getattr(msg, 'distance_m', target.distance_m)),
+        distance_m=float(msg.distance_m) if hasattr(msg, 'distance_m') else target.distance_m,
         bearing_deg=float(getattr(msg, 'bearing_deg', 0.0)),
     )
