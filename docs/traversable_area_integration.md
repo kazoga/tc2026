@@ -37,16 +37,21 @@ GitHubでの採用状態と、この作業系統における機能の有無を�
 
 | PR・採用状態 | 手法、入力、出力 | 組込みで使う部分 |
 | --- | --- | --- |
-| [#11 waypointへ左右の回避幅を与える](https://github.com/t-nakabayashi/tc2026/pull/11)、merged | 同一記録由来のbag、地図姿勢、経路、路面マスクから、URGの鉛直境界と経路断面を計算する。前方画像を見て人が左右の境界種別を区間ごとに指定し、幅候補CSV・確認図・経路CSVを作る | 鉛直境界、経路法線上の断面、画像抽出、確認資料、根拠付き幅計算。つくば用33区間・手動上書き値は新環境の入力にしない |
+| [#11 waypointへ左右の回避幅を与える](https://github.com/t-nakabayashi/tc2026/pull/11)、merged | 同一記録由来のbag、地図姿勢、経路、路面マスクから、URGの鉛直境界と経路断面を計算する。前方画像に基づく区間定義・左右の境界分類を入力し、幅候補CSV・確認図・経路CSVを作る | 鉛直境界、経路法線上の断面、画像抽出、確認資料、根拠付き幅計算。つくば用33区間・区間別の固定指定値は新環境の入力にしない |
 | [#12 水平スライスによる周辺観測](https://github.com/t-nakabayashi/tc2026/pull/12)、merged | MID360、URG、TFから高さ別の点数・最近傍距離・横余裕と画像を出す | 障害物層の補助。地面支持や穴の不存在を証明する処理ではない。AI助言機能は本提案の対象外 |
 | [#13 本走行ルート・可変ブロック](https://github.com/t-nakabayashi/tc2026/pull/13)、merged | 人が与えたノード・接続と既存経路から固定区間・分岐を構成する | 確認済み通路を経路へ使う構成の参考。汎用の領域抽出器ではない |
 
 PR #11の再利用元は、PR head `a964dfbfa5719f79c8622877f7b94678cdacba30` に固定する。
 
+登録された33区間の定義と左右幅は、人による直接修正を経ていないAI推定値として扱う。
+PR本文には人による映像判断との照合が記載されているが、保存CSVの `left_override_m` /
+`right_override_m` は数値を固定指定する機構であり、その値を人が修正・実地確認した証拠ではない。
+登録済みであることや模擬走行の成功を、領域・幅の確認済み状態へ読み替えない。
+
 - [入力・実行手順](https://github.com/t-nakabayashi/tc2026/blob/a964dfbfa5719f79c8622877f7b94678cdacba30/src/route_survey/docs/waypointの回避幅を求める手順.md#L29-L44)は `surface_mask.npz` を要求する。
 - [extract_urg_boundary.py](https://github.com/t-nakabayashi/tc2026/blob/a964dfbfa5719f79c8622877f7b94678cdacba30/src/route_survey/tools/extract_urg_boundary.py)は最適化済み姿勢へ走査を配置し、自己反射や停止中の重複を抑制する。
 - [measure_cross_sections.py](https://github.com/t-nakabayashi/tc2026/blob/a964dfbfa5719f79c8622877f7b94678cdacba30/src/route_survey/tools/measure_cross_sections.py)は路面・未知・危険候補・URG境界までの左右距離を求める。
-- [estimate_region_widths.py](https://github.com/t-nakabayashi/tc2026/blob/a964dfbfa5719f79c8622877f7b94678cdacba30/src/route_survey/tools/estimate_region_widths.py#L138-L164)は人が分類した `none` に既定2.5 m、`open_wide` の検出不足に3 mを与える。これは人の環境判断を前提とするため、自動抽出の欠測処理には使わない。
+- [estimate_region_widths.py](https://github.com/t-nakabayashi/tc2026/blob/a964dfbfa5719f79c8622877f7b94678cdacba30/src/route_survey/tools/estimate_region_widths.py#L138-L164)は境界分類 `none` に既定2.5 m、`open_wide` の検出不足に3 mを与える。区間分類と固定値への仮定を含むため、自動抽出の欠測処理には使わない。
 - [build_width_review.py](https://github.com/t-nakabayashi/tc2026/blob/a964dfbfa5719f79c8622877f7b94678cdacba30/src/route_survey/tools/build_width_review.py)は写真・地図を見た人の入力を保存する。
 - PR #12の[実装README](https://github.com/t-nakabayashi/tc2026/blob/fa05050101a4d17780242df17d5e0dd30bca8194/src/lidar_layer_slicer/README.md)は、点数0を未観測として扱い、実機での取付妥当性を未確認としている。
 
