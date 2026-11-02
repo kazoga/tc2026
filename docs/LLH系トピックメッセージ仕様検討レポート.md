@@ -17,7 +17,7 @@ mapに回転を与える場合は `map_yaw_offset_rad` を位置と方位の双�
 | `/localization/pose_llh` | tc_geo_msgs/GeoPoseWithQuality | route_geo_projector、融合位置の地図表示 |
 | `/geo/map_projection` | tc_geo_msgs/MapProjection | geo_pose_converter、投影条件 |
 | `/active_route` | tc_route_msgs/Route | route_manager、経路の正本 |
-| `/active_target` | geometry_msgs/PoseStamped | route_follower、制御目標 |
+| `/active_target` | geometry_msgs/PoseStamped | route_follower、表示・座標変換用目標。制御目標は `/follower_state` に同梱する |
 | `/route/active_target_llh` | tc_route_msgs/ActiveTargetLlh | route_geo_projector、目標の表示 |
 
 融合へのGNSS入力はNavSatFix/RtkStatusであり、`/gnss/pose_enu`を入力にしない。

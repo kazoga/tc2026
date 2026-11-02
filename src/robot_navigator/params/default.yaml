@@ -12,6 +12,7 @@ robot_navigator:
     control_rate_hz: 20.0
     pose_timeout_sec: 1.0
     odom_timeout_sec: 1.0
+    follower_timeout_sec: 1.0  # 状態・目標heartbeatの期限。途絶後は明示再開が必要
     robot_width: 0.6
     marker_frame: "map"
     obstacle_distance_mode: "hint"

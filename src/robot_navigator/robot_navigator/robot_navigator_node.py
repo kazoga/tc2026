@@ -42,6 +42,7 @@ from visualization_msgs.msg import Marker
 from robot_navigator.input_watchdog_core import InputWatchdog
 from robot_navigator.braking import limit_for_stop, validate_limits, driver_compatible
 from robot_navigator.resume_target_gate import ResumeTargetGate
+from robot_navigator.target_guard_core import TargetGuard
 
 
 @dataclass
@@ -86,6 +87,7 @@ class RobotNavigator(Node):
         self.declare_parameter('control_rate_hz', 20.0)
         self.declare_parameter('pose_timeout_sec', 1.0)
         self.declare_parameter('odom_timeout_sec', 1.0)
+        self.declare_parameter('follower_timeout_sec', 1.0, immutable)
         self.declare_parameter('obstacle_timeout_sec', 0.0)
         self.declare_parameter('road_block_hold_sec', 5.0)
 
@@ -148,7 +150,7 @@ class RobotNavigator(Node):
         scan_topic = 'scan'
         odom_topic = 'odom'
         pose_enu_topic = 'localization/pose_enu'
-        goal_topic = 'active_target'
+        goal_topic = 'follower_state'
         road_block_topic = 'road_blocked'
         active_route_topic = 'active_route'
         # リマップでの変更を確実に反映させるため、既定は相対名とする
@@ -186,6 +188,7 @@ class RobotNavigator(Node):
         self.current_velocity: Optional[Twist] = None
         self.current_goal: Optional[Pose] = None
         self._resume_target_gate = ResumeTargetGate()
+        self._target_guard = TargetGuard(float(self.get_parameter('follower_timeout_sec').value))
         self.obstacle_distance: Optional[float] = None
         self.prev_cmd_vel: Twist = Twist()  # 前回のcmd_vel（odometry代替用）
         self._goal_sequence: int = 0
@@ -195,6 +198,7 @@ class RobotNavigator(Node):
         self._road_block_release_candidate_sequence: Optional[int] = None
         self._road_block_release_by_false: bool = False
         self.current_route_version: Optional[int] = None
+        self._route_frame: str = ''
         self._road_block_route_version: Optional[int] = None
         self._road_block_release_candidate_route_version: Optional[int] = None
         self._last_goal_stamp: Optional[Tuple[int, int]] = None
@@ -223,10 +227,10 @@ class RobotNavigator(Node):
         )
         self.marker_pub = self.create_publisher(Marker, marker_topic, marker_qos)
 
-        # 購読（pose_enu, odom, goal は RELIABLE、scan は SensorDataQoS）
+        # 購読（pose_enu, odom, follower_state は RELIABLE、scan は SensorDataQoS）
         self.create_subscription(Odometry, odom_topic, self.on_odom, 10)
         self.create_subscription(PoseWithCovarianceStamped, pose_enu_topic, self.on_pose_enu, 10)
-        self.create_subscription(PoseStamped, goal_topic, self.on_goal, 10)
+        # 状態・世代・目標を同一heartbeatで検査する。表示用active_targetは購読しない。
         self.create_subscription(Bool, road_block_topic, self.on_road_blocked, 10)
         route_qos = QoSProfile(
             reliability=ReliabilityPolicy.RELIABLE,
@@ -317,8 +321,8 @@ class RobotNavigator(Node):
         self.current_pose = msg.pose.pose
         self.input_watchdog.receive('pose', self._input_time_seconds())
 
-    def on_goal(self, msg: PoseStamped) -> None:
-        """目標トピック（PoseStamped）から目標姿勢（Pose）を保持する。"""
+    def _accept_follower_target(self, msg: PoseStamped) -> None:
+        """有効性検査済みのfollower目標を保持し、指令変更時に制御器を初期化する。"""
         stamp = msg.header.stamp
         stamp_tuple = (
             int(getattr(stamp, "sec", 0)),
@@ -350,14 +354,15 @@ class RobotNavigator(Node):
     def on_active_route(self, msg: Route) -> None:
         """active_route メッセージを受信し、バージョン更新を監視する。"""
         version_value = int(getattr(msg, 'version', 0) or 0)
+        issued = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        self._route_frame = msg.header.frame_id
+        changed = self._target_guard.route(version_value, issued)
         if bool(getattr(msg, 'require_manual_start', False)):
-            self._resume_target_gate.hold(
-                version_value, msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
-            self.current_goal = None
-            self.integral_w = 0.0
-            self.prev_yaw_error = 0.0
-            self.prev_cmd_vel = Twist()
-            self.cmd_pub.publish(Twist())
+            self._resume_target_gate.hold(version_value, issued)
+        elif changed:
+            self._resume_target_gate = ResumeTargetGate()
+        if changed or msg.require_manual_start:
+            RobotNavigator._invalidate_goal(self, 'route_pending')
         self.current_route_version = version_value if version_value > 0 else None
         if not self._road_block_active or self.current_route_version is None:
             return
@@ -370,7 +375,43 @@ class RobotNavigator(Node):
             self._road_block_release_candidate_route_version = self.current_route_version
 
     def on_resume_follower(self, msg: FollowerState) -> None:
+        """同一周期の状態と目標を受理し、異常・待機では保持目標を破棄する。"""
+        ros_now = self.get_clock().now().nanoseconds * 1e-9
+        input_now = self._input_time_seconds()
+        target = msg.target
+        p, q = target.pose.position, target.pose.orientation
+        pose_valid = (
+            bool(self._route_frame) and target.header.frame_id == self._route_frame
+            and all(math.isfinite(v) for v in (p.x, p.y, p.z, q.x, q.y, q.z, q.w))
+            and abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1.) <= 1e-3
+        )
+        accepted = self._target_guard.receive(
+            version=msg.route_version, state=msg.state,
+            issued=msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9,
+            now=input_now, ros_now=ros_now,
+            target_valid=msg.target_valid and pose_valid,
+            target_stamp=target.header.stamp.sec + target.header.stamp.nanosec * 1e-9,
+            manual_start_stamp=msg.manual_start_stamp.sec + msg.manual_start_stamp.nanosec * 1e-9,
+            inputs_ready=not self.input_watchdog.stale_inputs(input_now),
+        )
+        if not accepted:
+            RobotNavigator._invalidate_goal(self, self._target_guard.reason)
+            return
         self._resume_target_gate.update_follower(msg.route_version, msg.state)
+        RobotNavigator._accept_follower_target(self, target)
+
+    def _invalidate_goal(self, reason: str) -> None:
+        """残留目標・制御積分・到達判定を破棄し、ゼロ速度を報告する。"""
+        self.current_goal = None
+        self._last_goal_stamp = None
+        self._road_block_release_candidate_sequence = None
+        self._road_block_release_candidate_stamp = None
+        self.integral_w = self.prev_yaw_error = 0.0
+        self._within_goal_pos_tolerance = self._within_goal_ang_tolerance = False
+        self.prev_cmd_vel = Twist()
+        self.cmd_pub.publish(Twist())
+        state = 'input_stale' if reason in ('follower_timeout', 'input_stale') else 'waiting_input'
+        RobotNavigator.publish_control_status(self, Twist(), state, reason)
 
     def on_road_blocked(self, msg: Bool) -> None:
         """道路封鎖イベントを受信し、停止制御フラグを更新する。"""
@@ -481,20 +522,31 @@ class RobotNavigator(Node):
     # -------------------- 制御ループ --------------------
     def on_timer(self) -> None:
         """周期制御ロジック。必要な入力が揃ったら cmd_vel と Marker を発行し、CSV ログを追記する。"""
-        stale = self.input_watchdog.stale_inputs(self._input_time_seconds())
+        now = self._input_time_seconds()
+        ros_now = self.get_clock().now().nanoseconds * 1e-9
+        self._target_guard.expire(now, ros_now)
+        stale = self.input_watchdog.stale_inputs(now)
         if stale:
             if stale != self._stale_inputs:
                 self.get_logger().warn(f'入力未受信・途絶のため停止します: {", ".join(stale)}')
             self._stale_inputs = stale
-            self.integral_w = 0.0
-            self.prev_yaw_error = 0.0
-            self.prev_cmd_vel = Twist()
-            self.cmd_pub.publish(Twist())
+            if self._target_guard.ever_authorized:
+                self._target_guard.fault('input_stale', ros_now)
+            RobotNavigator._invalidate_goal(self, 'input_stale')
             RobotNavigator.publish_control_status(self, Twist(), 'input_stale', ','.join(stale))
             return
         if self._stale_inputs:
             self.get_logger().info('自己位置・odom の受信が復帰しました')
             self._stale_inputs = ()
+        if not self._target_guard.valid:
+            RobotNavigator._invalidate_goal(self, self._target_guard.reason)
+            self.get_logger().warn(
+                '追従目標を失効して停止中: ' + self._target_guard.reason
+                + ('。状態復帰を確認し、自律走行開始／再開を押してください。'
+                   if self._target_guard.recovery_required else ''),
+                throttle_duration_sec=2.0,
+            )
+            return
         if self._should_stop_due_to_road_block():
             self._publish_stop_for_road_block()
             return
@@ -552,7 +604,7 @@ class RobotNavigator(Node):
         if self._road_block_stop_until is not None and now >= self._road_block_stop_until:
             pending: list[str] = []
             if not self._has_goal_release_candidate():
-                pending.append('active_target更新待ち')
+                pending.append('follower目標更新待ち')
             if not self._has_route_release_candidate():
                 pending.append('active_route更新待ち')
             wait_reason = '・'.join(pending) if pending else '解除判定処理中'
@@ -585,7 +637,7 @@ class RobotNavigator(Node):
         if self._road_block_stop_until is not None and now < self._road_block_stop_until:
             return True
 
-        # active_route の更新有無にかかわらず、active_target の内容更新を必須条件とする。
+        # active_route の更新有無にかかわらず、有効なfollower目標の更新を必須条件とする。
         if not self._has_goal_release_candidate():
             return True
 
@@ -594,7 +646,7 @@ class RobotNavigator(Node):
         return False
 
     def _has_goal_release_candidate(self) -> bool:
-        """active_target の更新により解除条件が満たされたか判定する。"""
+        """有効なfollower目標の更新により解除条件が満たされたか判定する。"""
         if self._road_block_release_candidate_stamp is None:
             return False
         if self._road_block_release_by_false:
@@ -629,10 +681,10 @@ class RobotNavigator(Node):
         self._road_block_release_candidate_stamp = None
 
     def _log_goal_status(self) -> None:
-        """active_target の座標と距離を 1 秒周期で INFO ログ出力する。"""
+        """有効なfollower目標の座標と距離を 1 秒周期で INFO ログ出力する。"""
         if not self.current_goal:
             self.get_logger().info(
-                f"active_target待機中: 目標未受信（{self.goal_topic_name}）",
+                f"follower目標待機中: 有効目標未受信（{self.goal_topic_name}）",
             )
             return
 
@@ -651,12 +703,12 @@ class RobotNavigator(Node):
             angle_error_deg = math.degrees(yaw_error)
 
             self.get_logger().info(
-                f"active_target: x={goal_pos.x:.3f}, y={goal_pos.y:.3f} / 距離={distance:.3f}m"
+                f"follower target: x={goal_pos.x:.3f}, y={goal_pos.y:.3f} / 距離={distance:.3f}m"
                 f" / 角度誤差={angle_error_deg:.2f}°",
             )
         else:
             self.get_logger().info(
-                f"active_target: x={goal_pos.x:.3f}, y={goal_pos.y:.3f}"
+                f"follower target: x={goal_pos.x:.3f}, y={goal_pos.y:.3f}"
                 " / 現在位置未取得のため距離・角度不明",
             )
 
@@ -726,7 +778,7 @@ class RobotNavigator(Node):
 
         if not self._within_goal_pos_tolerance and distance_error <= self.pos_tol:
             # 位置許容内に初めて入ったタイミングでフラグを設定する。
-            # フラグの解除は新しい active_target を受信した際にのみ行う。
+            # フラグの解除は新しい有効なfollower目標を受信した際にのみ行う。
             self._within_goal_pos_tolerance = True
 
         # 目標姿勢ではなく、目標位置へのベアリングで方向誤差を求める。
@@ -746,7 +798,7 @@ class RobotNavigator(Node):
             and abs(yaw_error) <= self.ang_tol
         ):
             # 位置許容内で姿勢誤差も許容範囲に入ったタイミングでフラグを設定する。
-            # フラグの解除は新しい active_target を受信した際にのみ行う。
+            # フラグの解除は新しい有効なfollower目標を受信した際にのみ行う。
             self._within_goal_ang_tolerance = True
 
         # --- 角速度（PID + アンチワインドアップ）---

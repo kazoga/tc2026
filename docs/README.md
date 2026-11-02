@@ -24,6 +24,7 @@
 | ROSの型・QoS・受信鮮度 | [通信規約](トピック通信規約.md)、[健全性監視](ノード健全性監視設計.md)、[経路メッセージ](../src/tc_route_msgs/README.md) |
 | GUI・Core・ROSの責務 | [GUIアーキテクチャ](../src/robot_console/docs/robot_console_gui_architecture_design.md) |
 | 経路選択・追従・速度生成 | [manager](../src/route_manager/README.md)、[follower](../src/route_follower/README.md)、[navigator](../src/robot_navigator/README.md) |
+| 走行候補領域の抽出・確認の組込み（提案） | [地図作成への組込み設計案](traversable_area_integration.md) |
 | 不足点と実装の優先順位 | [改善提案](system_improvements.md) |
 
 ## 参照資料と確認範囲

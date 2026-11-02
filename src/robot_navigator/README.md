@@ -1,7 +1,7 @@
 # robot_navigator パッケージ README
 
 ## 概要
-`robot_navigator` は `/active_target`（`PoseStamped`）を追従する時間最適制御を実装し、
+`robot_navigator` は `/follower_state` に同梱された有効な目標を追従する時間最適制御を実装し、
 `cmd_vel_topic` で指定した `Twist` トピックへ自律速度指令を出力する移動体ナビゲーションノードです。
 単体起動では `/cmd_vel`、統合起動では `drive_mode_manager` の mux に渡す `/cmd_vel/autonomous` を
 既定出力として扱います。障害物距離を
@@ -10,7 +10,7 @@
 配信する `robot_simulator` ノード（同パッケージ内）も併載しています。
 
 ## 主な機能
-- `/ypspur_ros/odom`・`/localization/pose_enu`・`/active_target` を監視し、線速度・角速度の時間最適解を近似計算。
+- `/ypspur_ros/odom`・`/localization/pose_enu`・`/follower_state` を監視し、線速度・角速度の時間最適解を近似計算。
 - `obstacle_distance_mode` に応じて `/scan` もしくは `/obstacle_avoidance_hint` から前方距離を取得し、
   `min_obstacle_distance` を残すため、現在速度・直前指令・制動減速度・遅延から前進速度を制限する。
 - 角速度は PID（`kp=0.65`, `ki=0.001`, `kd=0.02`）で生成し、角度誤差に応じて線速度をスケール。
@@ -58,9 +58,8 @@ ros2 run robot_navigator robot_navigator
 | `/ypspur_ros/odom` | `nav_msgs/Odometry` | launch既定の現在速度入力。ノード内の相対名`odom`をremapする。 | RELIABLE / VOLATILE / depth=10 |
 | `/motion_limits` | `tc_route_msgs/MotionLimits` | `require_motion_limits=true`のとき、ドライバの実効上限と鮮度を確認する。 | RELIABLE / VOLATILE / depth=1 |
 | `/localization/pose_enu` | `geometry_msgs/PoseWithCovarianceStamped` | 現在姿勢（位置・ヨー角）を取得。launch の `pose_enu_topic` で `/localization/pose_enu` などへ変更可能。 | RELIABLE / VOLATILE / depth=10 |
-| `/active_target` | `geometry_msgs/PoseStamped` | 追従対象の目標姿勢。 | RELIABLE / VOLATILE / depth=10 |
 | `/active_route` | `tc_route_msgs/Route` | 道路封鎖の経路更新と、開始点設定時の明示開始待ちを確認する。 | RELIABLE / TRANSIENT_LOCAL / depth=1 |
-| `/follower_state` | `tc_route_msgs/FollowerState` | 開始点設定後に同じ経路世代のRUNNINGを確認する。 | RELIABLE / VOLATILE / depth=10 |
+| `/follower_state` | `tc_route_msgs/FollowerState` | 状態・経路世代・目標・明示開始の受理時刻を同じheartbeatで確認する。 | RELIABLE / VOLATILE / depth=10 |
 | `/road_blocked` | `std_msgs/Bool` | 道路封鎖による停止と解除確認に使う。 | RELIABLE / VOLATILE / depth=10 |
 | `/obstacle_avoidance_hint` | `tc_route_msgs/ObstacleAvoidanceHint` | `obstacle_distance_mode=hint` のとき使用。 | BEST_EFFORT / VOLATILE / depth=1 |
 | `/scan` | `sensor_msgs/LaserScan` | `obstacle_distance_mode=scan` のとき使用（SensorDataQoS）。 | BEST_EFFORT / VOLATILE / depth=1 |
@@ -88,6 +87,7 @@ ros2 run robot_navigator robot_navigator
 | `pos_tol` | double | `0.5` | 位置許容誤差 [m]。近接時に角度誤差処理へ切替。
 | `ang_tol` | double | `0.25` | 角度許容誤差 [rad]。
 | `control_rate_hz` | double | `20.0` | 制御ループ周期 [Hz]。
+| `follower_timeout_sec` | double | `1.0` | heartbeatの受信・発行期限 [s]。正の有限値、起動後変更不可。
 | `robot_width` | double | `0.6` | 障害物距離評価に用いるロボット幅 [m]。
 | `safety_distance` | double | `0.8` | 互換用。現在の制動判定では使用しない。
 | `min_obstacle_distance` | double | `0.5` | 停止を指示する距離 [m]。
@@ -97,8 +97,8 @@ ros2 run robot_navigator robot_navigator
 | `log_csv_path` | string | `/tmp/control_log.csv` | 同梱YAMLのCSVログ出力先。ノード直接起動時の既定は`~/control_log.csv`。
 
 ## 状態管理・処理フロー
-1. odom・`/localization/pose_enu`・`/active_target` の受信状況を監視し、欠損時は `cmd_vel_topic` にゼロを出力して
-   WARN を 5 秒周期で報告する。
+1. odom・自己位置・follower状態の鮮度と、経路世代・状態・目標の整合を検査する。
+   無効な目標は破棄し、ゼロ速度と停止理由を出力する。
 2. 入力が揃うと `compute_time_optimal_cmd_vel()` を呼び出し、角度誤差の PID 制御で角速度を算出。
 3. 線速度は角度誤差および障害物距離に基づくスケールを適用し、`max_acc_v` に従って加速度を制限。
 4. 目標までの距離と、障害物距離から`min_obstacle_distance`を引いた距離について、
@@ -110,7 +110,8 @@ ros2 run robot_navigator robot_navigator
 
 ## 動作確認手順
 1. `robot_simulator`（当パッケージ内）を起動し、最終 `/cmd_vel` を受け取って `pose_topic`（既定 `/localization/pose_enu`）・`/ypspur_ros/odom` を配信させる。
-2. `route_follower` もしくは手動で `/active_target` を Publish し、目標指令を入力する。
+2. `route_manager` の `/active_route` と、`route_follower` の `/follower_state` を供給する。
+   `/active_target` 単独では走行目標を与えられない。
 3. `obstacle_monitor` を起動して `/obstacle_avoidance_hint` を供給するか、`obstacle_distance_mode:=scan`
    として `/scan` を直接購読させる。
 4. 同梱`robot_simulator`は`MotionLimits`を継続配信するため、`require_motion_limits:=true`で
@@ -156,8 +157,8 @@ ros2 run robot_navigator robot_navigator
 
 `pose_timeout_sec`、`odom_timeout_sec` はそれぞれ既定 1.0 秒である。
 `/localization/pose_enu` または odom が未受信、または受信間隔が閾値以上の場合、
-制御タイマーでゼロ速度を発行し、PID 積分・前回指令をクリアする。
-両入力の受信が復帰すると既存目標への追従を再開する。
+制御タイマーでゼロ速度を発行し、保持目標・PID・到達フラグ・前回指令をクリアする。
+走行目標を一度受理した後の途絶では、入力復帰に加えて下記の明示再開を必要とする。
 判定時刻は実機で `time.monotonic()`、`use_sim_time=true` ではROS時計とする。
 低速物理計算や一時停止のwall時間を模擬入力の欠測に数えない。
 ROSメッセージ自体のstampの鮮度はこの監視では検証しない。融合ノード側で別に監視する。
@@ -181,10 +182,50 @@ icart_bringupの共通実機profileは1秒を設定する。手動速度系に�
 `active_route.require_manual_start=true` を受信すると以前の目標を破棄し、速度ゼロを出力する。
 同じルート世代の `follower_state=RUNNING` と、そのルート発行時刻以降の目標を受け取るまで
 目標を受理しない。開始待ちの間に以前の目標へ戻ることを防ぐ。待機中の状態通知は
-`waiting_input` とする。これは開始点設定に対する待機処理であり、通常追従中の
-follower停止・ERROR・FINISHEDを受けて目標を失効させる機能ではない。
+`waiting_input` とする。通常走行時の有効性は `TargetGuard` でも検査する。
+別世代の通常ルートを受理した場合は、前の開始点に対する待機を解除し、新世代の目標を待つ。
 
 ルート発行時刻と等しい目標は受理する。待機解除後は通常の目標受理へ戻り、
 新しい開始点設定を受けると開始通知を再び待つ。境界・通知順序・世代の入替えは
 `tests/test_resume_target_gate.py`、ROSメッセージからの反映は
 `tests/test_navigator_selected_start.py` で確認する。
+
+## 目標の有効期限と異常復旧
+
+`target_guard_core.TargetGuard` は `FollowerState` の状態・経路世代・目標を一体として検査する。
+`RUNNING` / `AVOIDING`、`target_valid=true`、現在の `active_route.version` との一致を要求する。
+目標の座標系は `active_route.header.frame_id` と一致し、位置・姿勢は有限で単位quaternionを持つ必要がある。
+可視化用の `marker_frame` はこの判定に使わない。
+
+`FollowerState.header.stamp` はheartbeatの発行時刻、`target.header.stamp` は指令発行時刻である。
+同じ指令の再送では目標stampを保持するので、長い区間でも目標stampの古さだけでは失効しない。
+heartbeatは受信間隔と発行からの経過がともに `follower_timeout_sec` 未満、未来許容は0.2秒とする。
+受信callbackと制御timerの両方で検査する。経路更新中も最後のheartbeat期限を引き継ぐ。
+同世代の指令stampの巻戻り、古い/不正なheartbeat、不正目標は拒否する。
+`/active_target` は表示・座標変換用の互換出力であり、navigatorは購読しない。
+起動時に入力先を変える場合は `follower_state_topic` と `active_route_topic` を指定する。
+`active_target_topic` は既存起動コマンドとの互換引数で、走行目標の入力先を変更しない。
+
+| 条件 | 動作・復帰 |
+| --- | --- |
+| ERROR・未知状態・不正目標 | 受信callbackで目標を破棄し、線速度・角速度ゼロを発行。明示再開が必要。 |
+| heartbeat途絶 | 期限到達後の最初の制御timerで同じ停止処理。既定20 Hzでは検出後1周期以内に指令を出す。 |
+| IDLE・WAITING_STOP・STAGNATION_DETECTED・WAITING_REROUTE・FINISHED | 保持目標を破棄してゼロ速度。通常の信号解除・再経路設定では、新しい有効な状態と目標で進行する。 |
+| 初回起動 | 経路・heartbeat・必須入力一式が揃うまで待つ。初回の入力到着順だけでは異常復旧を要求せず、follower側の開始条件に従う。 |
+
+異常からの復旧は次の順序とする。
+
+1. 利用者が通信・入力異常を解消し、最新のfollower状態が復帰したことを確認する。
+   自己位置・odom・必須のMotionLimits・有効化した障害物入力も新鮮になるまで、開始受理を認めない。
+2. ERRORはfollowerで終端状態である。近傍開始点を設定し直すなどして新しい開始待ち経路を適用する。
+3. 利用者が「自律走行開始／再開」を押す（`manual_start=true`）。followerは受理時刻を
+   `manual_start_stamp` に入れ、同じ地点でも新しい指令stampを発行する。
+4. navigatorは「異常検出と復帰heartbeatより後の開始受理時刻」と「開始以降の新しい目標」を
+   同じ最新状態で確認して再開する。途絶前・途絶中の開始操作や、通信復帰だけでは再開しない。
+
+停止理由は `/navigation_status.reason` とWARNログに出す。`follower_timeout` は `input_stale`、
+非走行状態や明示再開待ちは `waiting_input` とする。停止指令の発行と実測車輪の停止は別であり、
+実機の停止時間・停止距離・停止位置は受入確認が必要である。
+
+境界・復旧は `test_target_guard_core.py`、状態/目標とROS出力の接続は隔離ネットワークの
+`test_target_lifecycle.py` で確認する。全送受信ノードは同じ `tc_route_msgs` の生成型を使う。

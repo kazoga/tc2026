@@ -3,7 +3,8 @@
 std_msgs/Header header
 # tracking, obstacle_stop, target_reached, input_stale, waiting_input, road_blocked
 string state
-# For input_stale: comma-separated stale input names.
+# input_stale: comma-separated stale input names, or follower_timeout.
+# waiting_input: missing input, follower state, or manual_resume_required.
 string reason
 float32 commanded_linear_x
 float32 commanded_angular_z

@@ -9,6 +9,7 @@ from tc_route_msgs.msg import MotionLimits
 from geometry_msgs.msg import Pose, Twist
 from robot_navigator.robot_navigator_node import RobotNavigator
 from robot_navigator.input_watchdog_core import InputWatchdog
+from robot_navigator.target_guard_core import TargetGuard
 
 
 def test_contract_invalid_stale_and_missing_force_zero():
@@ -17,10 +18,11 @@ def test_contract_invalid_stale_and_missing_force_zero():
     node=NS(max_v=1., max_w=1., max_a_v=.7, max_a_w=.6,max_decel_v=1.5,
         input_watchdog=guard, get_clock=lambda: NS(now=lambda:NS(nanoseconds=10_000_000_000)),
         _input_time_seconds=lambda: 10., get_logger=lambda: NS(error=lambda *a,**k:None,warn=lambda *a:None),
-        _stale_inputs=(), integral_w=0.,prev_yaw_error=0., prev_cmd_vel=Twist(),
+        _stale_inputs=(), _target_guard=TargetGuard(), current_goal=Pose(), integral_w=0.,prev_yaw_error=0., prev_cmd_vel=Twist(),
         cmd_pub=NS(publish=output.append))
     RobotNavigator.on_timer(node)
     assert output[-1] == Twist()  # no contract
+    assert node.current_goal is None
     msg=MotionLimits(max_linear_velocity=1.,max_angular_velocity=1.,linear_acceleration=.7,
         linear_deceleration=1.5,angular_acceleration=.6)
     msg.header.stamp.sec=10

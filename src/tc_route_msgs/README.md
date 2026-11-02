@@ -33,7 +33,7 @@ ros2 interface show tc_route_msgs/srv/ReportStuck
 | `RouteState` | 進行中ルートの概要（現在 index・status）。 | `route_manager`, 監視 UI |
 | `ManagerStatus` | FSM 状態と再計画判断 (`decision`) を通知。 | `route_manager`, `route_follower` |
 | `MissionInfo` | start/goal/チェックポイントの情報。 | `route_manager`, ダッシュボード |
-| `FollowerState` | フォロワの状態・滞留統計を報告。 | `route_follower`, ログ収集 |
+| `FollowerState` | 同一周期の状態・経路世代・有効目標・開始受理時刻と滞留統計。 | `route_follower`, `robot_navigator`, 監視 UI |
 | `ObstacleAvoidanceHint` | 前方閉塞・左右オフセットのヒント。 | `obstacle_monitor`, `robot_navigator`, `route_follower` |
 | `DriveModeStatus` | 自律/手動モード、入力鮮度、出力元、復帰待ち状態。 | `drive_mode_manager`, `robot_console` |
 | `ActiveTargetLlh` | 現在の目標のLLH表示情報。 | `geo_pose_converter`, `robot_console` |
@@ -71,8 +71,22 @@ ros2 interface show tc_route_msgs/srv/ReportStuck
 要求時の停止・受信鮮度・距離の検証条件は [route_manager](../route_manager/README.md) を参照する。
 
 `NavigationStatus.state` は `tracking`、`obstacle_stop`、`target_reached`、`input_stale`、
-`waiting_input`、`road_blocked`。`input_stale` の `reason` は途絶入力名をカンマで区切る。
+`waiting_input`、`road_blocked`。`input_stale` の `reason` は途絶入力名をカンマで区切るか、
+followerの受信・発行期限切れを示す `follower_timeout` とする。
+`waiting_input` には非走行状態、世代不一致、明示再開待ち `manual_resume_required` などを通知する。
 速度はnavigatorが出した指令であり、最終mux出力や実測車輪速度ではない。
+
+`FollowerState` はnavigatorの走行目標を認可する制御入力である。`header.stamp` は各周期の
+発行時刻、`target.header.stamp` は目標指令の発行時刻であり、同じ目標の継続中は後者を保つ。
+`target_valid` は `RUNNING` / `AVOIDING` で目標がある場合だけtrueとする。
+目標のframeは対応する `Route.header.frame_id` と一致させる。
+`manual_start_stamp` はfollowerが最後に `manual_start=true` を受け取ったROS時刻で、
+未受信なら0とする。同じ地点への再開でも、新しい開始受理時刻以降の目標stampを発行する。
+非走行状態・経路不一致・不正目標ではnavigatorは保持目標を破棄する。
+ERRORや入力途絶からの復旧は、最新状態の受信後に行った開始操作と新しい目標の両方を要求する。
+`/active_target` は表示・座標変換用の互換出力であり、この検査を迂回する制御入力にはしない。
+期限・復旧操作の詳細は [robot_navigator](../robot_navigator/README.md#目標の有効期限と異常復旧) に記載する。
+送受信ノードは同じ定義から生成した型を使用し、関連パッケージを再ビルドして再起動する。
 
 `AvoidanceStatus.source` と `plan_id` の組で計画を識別する。各配信プロセスは起動ごとのIDと
 連番を用いる。`phase` は `selected`／`active`／`completed`／`cancelled`、`side` は

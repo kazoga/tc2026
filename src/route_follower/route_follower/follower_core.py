@@ -563,26 +563,7 @@ class FollowerCore:
                         self._enter_waiting_reroute()
                         return FollowerOutput(self.last_target, self._make_state_dict())
 
-                    # Hint統計（Node側集約）に基づく判断。
-                    # waypointの開放度を先に確認し、横方向余裕なしの場合は即座にRUNNINGへ復帰する。
-                    right_open = max(
-                        float(getattr(cur_wp, "right_open", 0.0)),
-                        float(getattr(cur_wp, "right_isopen", 0.0)),
-                    )
-                    left_open = max(
-                        float(getattr(cur_wp, "left_open", 0.0)),
-                        float(getattr(cur_wp, "left_isopen", 0.0)),
-                    )
-
-                    if right_open <= 0.0 and left_open <= 0.0:
-                        # waypointに横方向余裕がない場合は回避やreport_stuckを行わず継続する。
-                        self.status = FollowerStatus.RUNNING
-                        self.last_stagnation_reason = ""
-                        self.log(
-                            "[FollowerCore] No lateral opening at waypoint -> continue RUNNING"
-                        )
-                        return FollowerOutput(self.last_target, self._make_state_dict())
-
+                    # 前方閉塞時は、許容幅内に成立する回避だけを候補にする。
                     if not enough:
                         self.last_stagnation_reason = "no_hint"
                         self._enter_waiting_reroute()
@@ -677,25 +658,42 @@ class FollowerCore:
             self.stagnation_hold_start = None
         return False
 
+    def validate_avoidance_parameters(self) -> Tuple[float, float, float, float]:
+        """回避の幾何設定を検査する。幅0は無効側として扱えるが、非有限値は許可しない。"""
+        names = ('avoid_min_offset_m', 'avoid_max_offset_m',
+                 'avoid_forward_clearance_m', 'avoid_back_offset_m')
+        try:
+            minimum, maximum, forward, back = (float(getattr(self, name)) for name in names)
+        except (TypeError, ValueError) as error:
+            raise ValueError('回避パラメータは有限の数値で指定してください') from error
+        for name, value in zip(names, (minimum, maximum, forward, back)):
+            if not math.isfinite(value) or value < 0.0:
+                raise ValueError(f'{name} は0以上の有限値が必要です')
+        if minimum > maximum:
+            raise ValueError('avoid_min_offset_m はavoid_max_offset_m以下である必要があります')
+        if forward == 0.0:
+            raise ValueError('avoid_forward_clearance_m は正の有限値が必要です')
+        return minimum, maximum, forward, back
+
     def _start_avoidance_sequence(self, wp: Waypoint, cur_pose: Pose,
                                   med_l: float, med_r: float) -> bool:
-        """Hint統計とWP上限を考慮して L字回避サブゴール（2点）を生成・開始。"""
-        # Waypoint 上限（0 or 負は0扱い）
-        left_limit = max(float(getattr(wp, "left_open", 0.0)), 0.0)
-        right_limit = max(float(getattr(wp, "right_open", 0.0)), 0.0)
+        """Hint・WP・全体上限の最小値を守り、最低幅を満たす側だけでL字回避を作る。"""
+        try:
+            minimum, maximum, forward_clearance, back_offset = self.validate_avoidance_parameters()
+        except ValueError as error:
+            self.log(f'[FollowerCore] Invalid avoidance settings: {error}')
+            return False
+        if not all(math.isfinite(value) for value in (cur_pose.x, cur_pose.y, cur_pose.yaw)):
+            return False
 
-        # 実効上限（グローバル上限とWP上限のmin）
-        left_max = min(left_limit, self.avoid_max_offset_m)
-        right_max = min(right_limit, self.avoid_max_offset_m)
-
-        def pick_offset(hint_open: float, side_max: float) -> float:
-            if hint_open <= 0.0 or side_max <= 0.0:
+        def pick_offset(hint_open: float, waypoint_limit: float) -> float:
+            if not all(math.isfinite(value) and value > 0.0 for value in (hint_open, waypoint_limit)):
                 return 0.0
-            allowed = min(hint_open, side_max)
-            return max(self.avoid_min_offset_m, min(allowed, side_max))
+            allowed = min(hint_open, waypoint_limit, maximum)
+            return allowed if allowed >= minimum else 0.0
 
-        off_L = pick_offset(med_l, left_max)
-        off_R = pick_offset(med_r, right_max)
+        off_L = pick_offset(med_l, wp.left_open)
+        off_R = pick_offset(med_r, wp.right_open)
 
         options: List[Tuple[str, float]] = []
         if off_L > 0.0:
@@ -710,8 +708,7 @@ class FollowerCore:
         side, offset = options[0]
 
         yaw = cur_pose.yaw
-        back_offset = max(self.avoid_back_offset_m, 0.0)
-        forward = back_offset + self.avoid_forward_clearance_m
+        forward = back_offset + forward_clearance
 
         # 起点を現在姿勢から進行方向後方へシフトして余裕を確保する。
         pivot_x = cur_pose.x - math.cos(yaw) * back_offset
@@ -730,6 +727,8 @@ class FollowerCore:
         dy2 = math.sin(yaw) * forward
         p2 = Pose(p1.x + dx2, p1.y + dy2,
                   self._yaw_between(p1.x, p1.y, p1.x + dx2, p1.y + dy2))
+        if not all(math.isfinite(value) for pose in (p1, p2) for value in (pose.x, pose.y, pose.yaw)):
+            return False
 
         # 登録して開始
         self.avoid_subgoals.clear()

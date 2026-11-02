@@ -108,9 +108,6 @@ class RouteFollowerNode(Node):
         self.start_immediately: bool = bool(self.get_parameter("start_immediately").value)
         self.target_frame: str = str(self.get_parameter("target_frame").value)
         avoid_back_offset = float(self.get_parameter("avoid_back_offset_m").value)
-        if avoid_back_offset < 0.0:
-            self.get_logger().warn("avoid_back_offset_m が負のため0.0mを使用します。")
-            avoid_back_offset = 0.0
         road_blocked_confirmation = float(
             self.get_parameter("road_blocked_confirmation_sec").value
         )
@@ -122,13 +119,14 @@ class RouteFollowerNode(Node):
 
         self.core = FollowerCore(self.get_logger())
         self._voice_session = uuid.uuid4().hex
-        self.pub_avoidance = self.create_publisher(AvoidanceStatus, 'avoidance_status', 10)
         self.core.arrival_threshold = arrival_threshold
         self.core.control_rate_hz = control_rate
         self.core.republish_target_hz = 1.0 / resend_interval
         self.core.start_immediately = self.start_immediately
         self.core.avoid_back_offset_m = avoid_back_offset
+        self.core.validate_avoidance_parameters()
         self.core.road_blocked_confirmation_sec = road_blocked_confirmation
+        self.pub_avoidance = self.create_publisher(AvoidanceStatus, 'avoidance_status', 10)
         # 自己申告診断。生存はreporterのタイマーが回ることで表される。
         self._diagnostics = DiagnosticReporter(self)
         report_alive(self._diagnostics)
@@ -197,6 +195,7 @@ class RouteFollowerNode(Node):
         self._last_pub_time = 0.0
         self._last_pub_stamp: Optional[Time] = None
         self._last_pub_target_identity: Optional[Tuple[int, int, str]] = None
+        self._manual_start_stamp = Time()
         self._republish_interval = resend_interval
         timer_period = 1.0 / control_rate
         self.timer = self.create_timer(timer_period, self._on_timer)
@@ -296,6 +295,10 @@ class RouteFollowerNode(Node):
     def _on_manual_start(self, msg: Bool) -> None:
         """manual_start(Bool) の最新値を Core に渡す。"""
         self.core.update_control_inputs(manual_start=bool(msg.data))
+        if msg.data:
+            # 明示開始後の目標は、同じ地点でも新しい指令として識別する。
+            self._manual_start_stamp = self.get_clock().now().to_msg()
+            self._last_pub_target_identity = None
 
     def _on_sig_recog(self, msg: Int32) -> None:
         """sig_recog(Int32) の最新値を Core に渡す"""
@@ -402,6 +405,7 @@ class RouteFollowerNode(Node):
         msg = FollowerState()
         msg.header = Header()
         msg.header.stamp = self.get_clock().now().to_msg()
+        msg.manual_start_stamp = self._manual_start_stamp
         msg.route_version = int(state["route_version"])
         msg.state = str(state["status"])
         msg.active_waypoint_index = int(state["active_waypoint_index"])
@@ -414,6 +418,16 @@ class RouteFollowerNode(Node):
         msg.last_stagnation_reason = str(state["reason"])
         msg.segment_length_m = float(state.get("segment_length_m", 0.0))
         msg.active_target_distance_m = float(self._compute_active_target_distance(output))
+        msg.target_valid = (
+            msg.state in ("RUNNING", "AVOIDING")
+            and output.target_pose is not None
+        )
+        if msg.target_valid:
+            # _handle_target_publishが同じtickの目標と指令時刻を確定済み。
+            # heartbeatの発行時刻とは分け、再送でも指令の同一性を保つ。
+            msg.target.header.stamp = self._last_pub_stamp
+            msg.target.header.frame_id = self.target_frame
+            msg.target.pose = self._pose_to_msg(output.target_pose)
         self.pub_state.publish(msg)
         sequence = state.get('avoid_plan_sequence', 0)
         if sequence:

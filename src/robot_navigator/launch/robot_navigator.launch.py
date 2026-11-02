@@ -1,3 +1,8 @@
+"""状態・経路世代・目標をfollower_stateから受けるnavigatorの起動設定。
+
+active_target_topicは表示側と既存コマンドの互換引数で、navigatorの制御入力には使わない。
+"""
+
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration, PathJoinSubstitution
@@ -33,7 +38,17 @@ def generate_launch_description() -> LaunchDescription:
     active_target_topic_arg = DeclareLaunchArgument(
         'active_target_topic',
         default_value='/active_target',
-        description='PoseStamped 目標入力トピック',
+        description='表示・既存コマンド互換用。navigatorの制御入力には使わない',
+    )
+    follower_state_topic_arg = DeclareLaunchArgument(
+        'follower_state_topic',
+        default_value='/follower_state',
+        description='状態・経路世代・走行目標の入力トピック',
+    )
+    active_route_topic_arg = DeclareLaunchArgument(
+        'active_route_topic',
+        default_value='/active_route',
+        description='走行目標の経路世代を確認するルート入力トピック',
     )
     cmd_vel_topic_arg = DeclareLaunchArgument(
         'cmd_vel_topic', default_value='/cmd_vel', description='Twist 出力トピック'
@@ -55,6 +70,8 @@ def generate_launch_description() -> LaunchDescription:
     odom_topic = LaunchConfiguration('odom_topic')
     pose_enu_topic = LaunchConfiguration('pose_enu_topic')
     active_target_topic = LaunchConfiguration('active_target_topic')
+    follower_state_topic = LaunchConfiguration('follower_state_topic')
+    active_route_topic = LaunchConfiguration('active_route_topic')
     cmd_vel_topic = LaunchConfiguration('cmd_vel_topic')
     marker_topic = LaunchConfiguration('marker_topic')
     obstacle_hint_topic = LaunchConfiguration('obstacle_hint_topic')
@@ -72,6 +89,8 @@ def generate_launch_description() -> LaunchDescription:
             ('odom', odom_topic),
             ('localization/pose_enu', pose_enu_topic),
             ('active_target', active_target_topic),
+            ('follower_state', follower_state_topic),
+            ('active_route', active_route_topic),
             ('cmd_vel', cmd_vel_topic),
             ('direction_marker', marker_topic),
             ('obstacle_avoidance_hint', obstacle_hint_topic),
@@ -88,6 +107,8 @@ def generate_launch_description() -> LaunchDescription:
             odom_topic_arg,
             pose_enu_topic_arg,
             active_target_topic_arg,
+            follower_state_topic_arg,
+            active_route_topic_arg,
             cmd_vel_topic_arg,
             marker_topic_arg,
             obstacle_hint_topic_arg,
