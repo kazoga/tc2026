@@ -6,7 +6,8 @@ class TargetGuard:
     """同世代のheartbeatだけを受け付け、異常後は新しい開始操作を要求する。"""
 
     MOVING = frozenset(('RUNNING', 'AVOIDING'))
-    READY = MOVING | {'IDLE', 'WAITING_STOP', 'STAGNATION_DETECTED', 'WAITING_REROUTE'}
+    READY = MOVING | {'IDLE', 'WAITING_STOP', 'STAGNATION_DETECTED', 'WAITING_REROUTE',
+                      'WAITING_OBSTACLE'}
 
     def __init__(self, timeout: float = 1.0) -> None:
         if not math.isfinite(timeout) or timeout <= 0:

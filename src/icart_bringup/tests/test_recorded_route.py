@@ -57,6 +57,9 @@ def test_launch_preserves_selected_route_and_waits_for_start(recorded, tmp_path,
     assert args['start_ui']=='false' and args['initial_drive_mode']=='autonomous'
     if automatic:
         assert Path(args['session']).parents[2] == tmp_path/'maps/inagi/runs'
+    # 自律走行は既定でrosbagを記録する。保存先は媒体を指定できるよう素通しする。
+    assert args['record_bag']=='true'
+    assert args['bag_directory']==''
     session=load_session(Path(args['session']),'real')
     from geo_pose_converter.geo_core import load_projection_config_from_yaml
     builder=RouteBuilder(session['route_config'],session['csv_base_dir'],
@@ -130,3 +133,27 @@ def test_run_mount_overrides_do_not_change_recorded_hardware(recorded, tmp_path)
     assert hardware['gnss']['slave_behind_master_m'] == .2
     assert hardware['gnss']['master_forward_m'] == -.4
     assert source.read_bytes() == original
+
+
+def test_launch_passes_through_the_bag_destination(recorded, tmp_path, monkeypatch):
+    """保存先と記録有無の指定が共通起動へそのまま渡る。
+
+    内蔵ディスクに長時間の走行を書くと容量が尽きるため、運用では外部媒体を指定する。
+    """
+    from launch import LaunchContext
+    spec=importlib.util.spec_from_file_location('recorded_launch2',ROOT/'src/icart_bringup/launch/recorded_route.launch.py')
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    packages={'icart_bringup':'icart_bringup','route_planner':'route_planner','fast_lio':'FAST_LIO','livox_ros_driver2':'livox_ros_driver2'}
+    monkeypatch.setattr(module,'get_package_share_directory',lambda p:str(ROOT/'src'/packages[p]))
+    monkeypatch.setenv('ROS_DOMAIN_ID','0')
+    context=LaunchContext()
+    context.launch_configurations.update(route_directory=str(recorded),
+                                         output_root=str(tmp_path/'runs'),
+                                         antenna_baseline_m='0', master_forward_m='',
+                                         record_bag='false',
+                                         bag_directory=str(tmp_path/'media'))
+
+    args=dict(module.setup(context)[0].launch_arguments)
+
+    assert args['record_bag']=='false'
+    assert args['bag_directory']==str(tmp_path/'media')

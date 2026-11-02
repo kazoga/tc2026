@@ -6,7 +6,7 @@
 // ページタイトル脇には常にsnapshot取得の最終更新時刻と経過秒数を端的に表示し、
 // 古い値を現在値と誤認させないようにする（詳細メッセージや色分けによる強調はしない）。
 // 地図はLeaflet + OpenStreetMapタイルを使うため、閲覧時にインターネット接続が
-// 必要（robot_console_ui_renewal_input.md 8.4節 候補A）。waypoint列は
+// 必要（robot_console_gui_screen_function_design.md 7.3節）。waypoint列は
 // snapshot.route.waypoints（緯度経度を持つもののみ）から描画し、
 // snapshot.route.current_index を境に走行済み/未走行を色分けする。
 

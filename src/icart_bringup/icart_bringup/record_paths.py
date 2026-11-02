@@ -25,6 +25,13 @@ def resolve_record_root(site, output_root='auto', *, running=False):
     return root/'runs' if running else root
 
 
+def session_bag_directory(session):
+    """起動sessionと同じ記録内へbagをまとめる。単独sessionにも対応する。"""
+    directory = Path(session).expanduser().resolve().parent
+    root = directory.parent if directory.name == 'session' else directory
+    return root/'bags'
+
+
 def create_record_directory(root):
     root = Path(root).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)

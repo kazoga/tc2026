@@ -6,8 +6,10 @@ import pytest
 from PyQt5 import QtWidgets
 
 from robot_console.core.bag_recorder import BagState
+from robot_console.core.launch_profile import LaunchProfileState
 from robot_console.core.snapshot_model import ConsoleSnapshot
 from robot_console.ui_qt.recording_tab import RecordingTab
+from robot_console.utils import NodeLaunchStatus
 
 
 @pytest.fixture
@@ -77,3 +79,42 @@ def test_recording_mode_restores_manual_directory_and_preserves_survey_commands(
     assert not tab.bag_card.directory.isReadOnly()
     tab.survey_card.command_requested.emit('stop')
     assert commands == ['stop']
+
+
+@pytest.mark.parametrize('status', [NodeLaunchStatus.STARTING, NodeLaunchStatus.RUNNING,
+                                   NodeLaunchStatus.STOPPING])
+def test_autonomous_recording_rejects_manual_start_using_fresh_state(app, status):
+    starts = []
+    snapshot = ConsoleSnapshot(launch_profiles={
+        'icart_icp_route': LaunchProfileState('icart_icp_route', status=status)})
+    core = SimpleNamespace(send_survey_command=lambda command: None,
+                           build_snapshot=lambda: snapshot,
+                           bag_recorder=SimpleNamespace(start=starts.append))
+    tab = RecordingTab(core=core)
+    tab.start_bag('/different-root')
+    assert starts == []
+    tab.update_snapshot(snapshot)
+    assert not tab.bag_card.start_button.isEnabled()
+    assert '起動ログ' in tab.bag_card.status.text()
+    snapshot.bag_state = BagState(state='RECORDING')
+    tab.update_snapshot(snapshot)
+    assert tab.bag_card.stop_button.isEnabled()
+    snapshot.launch_profiles['icart_icp_route'].status = NodeLaunchStatus.STOPPED
+    snapshot.bag_state = BagState(state='SAVED')
+    tab.update_snapshot(snapshot)
+    assert tab.bag_card.start_button.isEnabled()
+
+
+def test_explicitly_disabled_autonomous_recording_does_not_block_manual(app):
+    starts = []
+    snapshot = ConsoleSnapshot(launch_profiles={
+        'icart_recorded_route': LaunchProfileState('icart_recorded_route',
+            status=NodeLaunchStatus.RUNNING, override_inputs={'record_bag': 'false'})})
+    core = SimpleNamespace(send_survey_command=lambda command: None,
+                           build_snapshot=lambda: snapshot,
+                           bag_recorder=SimpleNamespace(start=starts.append,
+                                                        snapshot=lambda: BagState()))
+    tab = RecordingTab(core=core)
+    tab.update_snapshot(snapshot)
+    tab.start_bag('/manual')
+    assert starts == ['/manual']

@@ -33,6 +33,7 @@ ros2 launch route_follower route_follower.launch.py \
 | `/active_route` | `tc_route_msgs/Route` | 追従対象ルート。`Route.version` と `start_index` を `FollowerCore` に転送。 | RELIABLE / TRANSIENT_LOCAL |
 | `/localization/pose_enu` | `geometry_msgs/PoseWithCovarianceStamped` | 現在姿勢。2D yaw を算出して `FollowerCore` へ投入。 | RELIABLE / VOLATILE |
 | `/obstacle_avoidance_hint` | `tc_route_msgs/ObstacleAvoidanceHint` | 障害物回避ヒント。最新値を統計化し滞留判定に利用。 | BEST_EFFORT / VOLATILE |
+| `/obstacle/layers` | `tc_perception_msgs/ObstacleLayers` | 水平スライス層の観測値。回避幅の上限に使う。未受信でも動作する。 | BEST_EFFORT / VOLATILE |
 | `/road_blocked` | `std_msgs/Bool` | 道路封鎖入力。Coreで最新状態を保持する。 | RELIABLE / VOLATILE |
 | `/manual_start` | `std_msgs/Bool` | TRUE 受信で開始・停止点からの再開を要求。FALSE は開始入力の解除であり、走行停止ではない。 | RELIABLE / VOLATILE |
 | `/sig_recog` | `std_msgs/Int32` | 信号認識結果（1=GO, 2=NOGO 等）。 | RELIABLE / VOLATILE |
@@ -60,15 +61,34 @@ ros2 launch route_follower route_follower.launch.py \
 |------|----|------|
 | `/report_stuck` | `tc_route_msgs/srv/ReportStuck` | 滞留判定時に呼び出し。現在 index やオフセット履歴を送信し、再計画方針を受け取る。 |
 
+### action クライアント
+| 名称 | 型 | 説明 |
+|------|----|------|
+| `/request_avoidance_advice` | `tc_route_msgs/action/RequestAvoidanceAdvice` | `use_ai_advice` が true のとき、停止中に回避の助言を要求する。server 未起動・無応答・不採用のいずれでも従来の回避で続行する。 |
+
 ## パラメータ
 | 名称 | 型 | 既定値 | 概要 |
 |------|----|--------|------|
 | `arrival_threshold` | double | `0.6` | Waypoint 到達判定距離[m]。 |
 | `control_rate_hz` | double | `20.0` | `FollowerCore.tick()` を呼ぶ周期[Hz]。0 以下の場合は 20Hz に補正。 |
-| `resend_interval_sec` | double | `1.0` | `/active_target` 再送周期[s]。内部で `republish_target_hz = 1.0 / resend_interval_sec` を設定。 |
-| `start_immediately` | bool | `false` | 通常ルート受信後に自動で RUNNING へ遷移するか。`require_manual_start=true` のルートには適用しない。 |
+| `resend_interval_sec` | double | `1.0` | `/active_target` 再送周期[s]。0 以下の場合は 1.0 秒に補正。 |
+| `start_immediately` | bool | `true`（YAML は `false`） | 通常ルート受信後に自動で RUNNING へ遷移するか。`require_manual_start=true` は新しい開始を待つ。 |
 | `target_frame` | string | `"map"` | Publish する Pose の frame_id。 |
-| `avoid_back_offset_m` | double | ノード単独 `0.5`、同梱YAML `0.75` | 回避の起点を現在姿勢から後方へずらす距離[m]。0以上の有限値。YAMLで指定する。 |
+| `avoid_back_offset_m` | double | `0.5`（YAML は `0.75`） | 回避起点を進行方向後方へ下げる距離[m]。有限・非負を要求し、不正なら起動を拒否。 |
+| `use_ai_advice` | bool | `false` | AI 助言を使うか。false の間は従来どおりの回避だけで走る。 |
+| `advice_trigger_hold_sec` | double | `3.0` | 停止と前方閉塞が続いてから助言を要求するまでの時間[s]。 |
+| `advice_wait_limit_sec` | double | `3.0` | 滞留検知後に助言の到着を待つ上限[s]。超えると従来の回避へ移る。 |
+| `advice_cooldown_sec` | double | `20.0` | 前回の要求から再要求までの時間[s]。 |
+| `advice_cooldown_m` | double | `3.0` | 前回の要求地点からの移動距離[m]。時間かこの距離のどちらかで再要求できる。 |
+| `advice_budget_per_min` | int | `4` | 直近 60 秒の要求回数の上限。 |
+| `advice_budget_total` | int | `30` | 走行全体の要求回数の上限。 |
+| `max_obstacle_wait_sec` | double | `30.0` | 移動障害の通過待ちの上限[s]。 |
+| `layer_clearance_timeout_sec` | double | `2.0` | 実測空き幅を回避幅の上限に使う鮮度[s]。 |
+| `road_blocked_confirmation_sec` | double | `5.0` | `/road_blocked` の封鎖継続を確認する時間[s]。負の場合は 0.0 に補正。 |
+
+既定値のうち `start_immediately` と `avoid_back_offset_m` は、ノードが宣言する値と
+`params/default.yaml` の値が異なる。launch は既定で YAML を読み込むため `ros2 launch`
+では YAML の値が有効になり、パラメータを与えない `ros2 run` では宣言側の値が有効になる。
 
 Coreの回避幅は `avoid_min_offset_m=0.35`、`avoid_max_offset_m=5.0`、
 前進距離は `avoid_forward_clearance_m=2.0` が既定で、この3値はROSパラメータとして公開しない。
@@ -84,17 +104,18 @@ Coreの回避幅は `avoid_min_offset_m=0.35`、`avoid_max_offset_m=5.0`、
 | `IDLE` | ルート未適用、または明示開始待ち。`start_immediately=false` および `require_manual_start=true` は新しいmanual_startを待つ。 |
 | `RUNNING` | 通常追従中。 |
 | `WAITING_STOP` | 停止属性のある点に到達して待機。manual_startで再開し、信号停止はsig_recog=1でも再開。 |
-| `STAGNATION_DETECTED` | 滞留を検知し、局所回避や待機準備を実施。 |
+| `STAGNATION_DETECTED` | 滞留検知後の判断中。AI助言待ちでは複数周期続き、走行目標は無効とする。 |
+| `WAITING_OBSTACLE` | AI助言による移動障害の通過待ち。前方が空けば通常追従へ、期限後は回避または再計画へ進む。 |
 | `AVOIDING` | 回避サブゴール（横オフセットなど）を実行中。 |
-| `WAITING_REROUTE` | `/report_stuck` 応答待ち。サービス結果に応じて再開または失敗判定。 |
+| `WAITING_REROUTE` | 再計画待ち。新しい `/active_route` の適用で再開する。 |
 | `FINISHED` | 最終 Waypoint へ到達。 |
-| `ERROR` | frame_id 不一致など致命的エラー。 |
+| `ERROR` | 経路未適用、再計画待ちの期限超過、再計画失敗の通知。自己復帰しない。 |
 
 ### `/report_stuck` 呼び出しフロー
-1. `FollowerCore` が滞留を検知すると `WAITING_REROUTE` に遷移し、ノード側で `/report_stuck` を非同期呼び出しする。
-2. リクエストには `route_version`・`current_index`・`current_wp_label`・現在 Pose・ヒント統計などを含める。
-3. 応答が `DECISION_REPLAN` や `DECISION_SKIP` の場合は `offset_hint` や skip 指示を `FollowerCore` に反映する。
-4. `DECISION_FAILED` の場合は `notify_reroute_failed()` を呼び出し `ERROR` へ遷移してオペレータ介入を要求する。
+1. `FollowerCore` が滞留を検知すると `WAITING_REROUTE` に遷移し、ノード側で `/report_stuck` を非同期呼び出しする。応答待ちの重複呼び出しは 1 件に抑える。
+2. リクエストには `route_version`・`current_index`・`current_wp_label`・現在 Pose・滞留理由・ヒント統計を含める。
+3. 応答のうち挙動へ反映するのは `DECISION_FAILED` のみで、`notify_reroute_failed()` を呼び出し `ERROR` へ遷移してオペレータ介入を要求する。
+4. それ以外の `decision_code` と `offset_hint` はログに出すだけで追従判断に使わない。再開は `route_manager` が新しい `/active_route` を配信することで成立する。
 
 ## 動作確認手順
 1. `route_manager` を起動し、`/active_route` と `/report_stuck` が利用可能な状態にする。
@@ -103,9 +124,10 @@ Coreの回避幅は `avoid_min_offset_m=0.35`、`avoid_max_offset_m=5.0`、
 4. `/report_stuck` を `ros2 service call` 等で模擬し、`decision_code` に応じたログと状態変化を確認する。
 
 ## デバッグのヒント
-- `/active_route` の `header.frame_id` が `target_frame` と異なる場合は `ERROR` へ遷移する。空文字は自動補完される。
-- `/obstacle_avoidance_hint` が届かない場合は滞留判定統計が十分に貯まらず、`front_blocked_majority` が False のままになる。
-- `/report_stuck` が利用できない状態で滞留するとリトライ待ちとなり、ログに "not ready" が出力される。サービス起動順を確認する。
+- `/active_route` の `header.frame_id` は検査しない。`/active_target` の `frame_id` は購読内容に依らず `target_frame` で配信する。
+- `/obstacle_avoidance_hint` が 5 秒窓で 5 サンプル未満の場合は統計が成立せず、`front_blocked` は False のままになる。滞留時は理由 `no_hint` で再計画要求となる。
+- `/report_stuck` が利用できない状態で滞留するとリトライ待ちとなり、ログに "not ready" が出力される。サービス起動順を確認する。30 秒で `ERROR` へ移る。
+- 同じ目標の周期再送では `header.stamp` を据え置く。新しい指示との区別に使える。
 
 
 ## 停止・回避の制約
@@ -121,8 +143,8 @@ manual_start=falseは走行停止ではありません。車輪停止と制動�
 `tests/test_target_state_publish.py` は状態・世代・目標の対応、非走行状態での目標失効、
 heartbeatと指令時刻の分離、開始入力の受信確認と同じ目標の再発行を模擬入力で確認します。
 
-左右それぞれの回避横幅は `min(Waypoint許容幅, 全体上限, ヒント幅)` とする。
-Waypoint幅・ヒント幅が0以下またはNaN／無限大の場合、その側は候補にしない。
+左右それぞれの回避横幅は `min(Waypoint許容幅, 全体上限, ヒント幅, 新鮮な層観測の幅)` とする。
+AI助言もこの上限内でのみ採用する。Waypoint幅・ヒント幅・使用する層観測幅が0以下またはNaN／無限大の場合、その側は候補にしない。
 実効横幅が最低幅0.35 m未満なら候補を拒否し、最低幅へ切り上げない。0.35 mちょうどは採用可能。
 片側だけ成立する場合はその側、両側成立する場合は横幅が小さい側、同値では左を選ぶ。
 前方閉塞を伴う滞留で両側が成立しなければ、回避目標を生成せず `no_space` の再計画待ちへ進む。
@@ -139,3 +161,8 @@ manual_startだけではこの待機を解除せず、経路更新を待つ。�
 `start_index` を最初の目標に設定する。以前のmanual_start・sig_recog入力と回避状態は破棄する。
 `start_immediately=true` でも、新しいmanual_startを受けるまで目標を配信しない。
 開始後は選択点そのものへ向かい、停止線・信号等の属性を通常どおり処理する。
+
+## 関連文書
+
+状態遷移、AI助言の要求識別・取消しと境界条件は
+[route_follower 詳細設計書](docs/route_follower_詳細設計書.md) を参照する。

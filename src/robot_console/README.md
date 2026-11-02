@@ -132,9 +132,87 @@ GO/STOP・封鎖の判定はカメラ画像の直下にチップで表示する�
 GNSS診断は実機・模擬とも `/rtk_gps/rtk_status` と `/rtk_gps/ntrip_status`。
 単独Qt起動・GUI一斉起動・共通起動は同じ公開名を使用する。
 別の配信元へ接続する場合は `rtk_status_topic` / `ntrip_status_topic` 引数で指定する。
-詳細は[基地局表示](docs/gnss_station_ui.md)を参照する。
-HTML版は読取専用で、認証機能を持たない。loopbackで待ち受け、別端末への公開は
-[HTML遠隔観測UIの公開範囲](docs/html_ui_access.md)の手順に従う。
+詳細は[基地局表示](docs/robot_console_gui_screen_function_design.md)を参照する。
+HTML版は読取専用で、認証機能を持たない。loopbackで待ち受ける。
+別端末への公開は下の「HTML遠隔観測UIの公開範囲」に従う。
+
+## HTML遠隔観測UIの公開範囲
+
+サーバはloopback（`127.0.0.1`）固定で待ち受ける。`--host` の既定値を変更せずに起動すれば、
+同じPC上からのみ閲覧できる。
+
+```bash
+ros2 run robot_console robot_console_web
+```
+
+上記は実機・シミュレーション共通のGNSSトピック `/rtk_gps/rtk_status` と
+`/rtk_gps/ntrip_status` を購読する。別の配信先を使う場合は `--ros-args -r` で
+両診断トピックを指定する。`--port` などのHTTPサーバ引数は `--ros-args` より前に指定できる。
+
+UIはGET専用で、手動介入・起動操作・パラメータ編集のAPIを持たない。一方で認証は無く、
+位置・経路・カメラ画像をそのまま配信する。**到達できる相手にはすべて見える**前提で
+公開範囲を決める。通信は平文HTTPであり、UI自体は経路の暗号化を行わない。
+
+### 別端末から閲覧する場合
+
+別端末から見るときも、サーバのbind先はloopbackのまま変えない。`--host 0.0.0.0` は
+有線・無線を含む全インタフェースへ開くことになるため使わない。
+
+閲覧端末とROS PCが同一のTailscale tailnetへ接続済みであることを前提に、Tailscale側の
+proxy機能でtailnet内へ限定公開する。ROS PC側で次を一度だけ実行する。
+
+```bash
+sudo tailscale serve --bg --https=443 8765
+```
+
+`8765` は `robot_console_web` の既定ポート。`--port` を変えた場合はその値を指定する。
+tailnet内の端末からは、そのPCのMagicDNS名へHTTPSでアクセスする。
+
+この構成では次の性質が得られる。
+
+- tailnet外からはTCP接続自体が成立しない（loopback以外で待ち受けていないため）
+- 接続元の判定は送信元IPではなく、Tailscaleの端末認証による
+- 経路はWireGuardで暗号化され、`--https` 指定時はTLSも終端される
+
+`--https` はtailnet側でMagicDNSとHTTPS証明書が有効である必要がある。無効の場合は
+`--http=<ポート>` でも公開範囲はtailnet内に限定されるが、TLS終端は行われない。
+
+状態の確認と撤去には次を使う。
+
+```bash
+tailscale serve status
+```
+
+```bash
+sudo tailscale serve reset
+```
+
+**この設定はtailscaledの状態として永続化され、PCやtailscaledを再起動しても残る。**
+公開をやめるときは明示的に `reset` する。撤去し忘れた場合、UIを停止している間は
+転送先が存在せず閲覧できないが、次にUIを起動した時点でtailnet内の端末から見える状態で
+立ち上がる。同じポートを別プロセスが使った場合も同様に露出するため、運用を終えたら
+状態を確認する。
+
+次の2つは行わない。
+
+- `tailscale funnel` は使わない。公開インターネットへ露出する機能であり、本UIの想定と
+  正反対である。
+- `--host 0.0.0.0` での起動はしない。
+
+既定ではtailnet内の全ノードが到達できる。特定の端末・ユーザだけに限定するときは、
+tailnet側のACLで当該ポートへのアクセスを許可するデバイスを絞る。ACLの設定値は
+Tailscale側の管理対象であり、本リポジトリでは管理しない。
+
+残るリスクは次のとおり。
+
+- 閲覧端末を紛失・乗っ取られた場合、その端末からは閲覧できる。対処はTailscale側の
+  デバイス管理（キー失効）で行う。
+- ROS PCにログインできる他のユーザ・プロセスはloopback経由で閲覧できる。これは公開範囲を
+  どう設定しても変わらない。
+- UI自体に認証を追加する場合は、別途リバースプロキシ等の導入が必要になる。
+
+本リポジトリにはポート番号と手順のみを記載し、IPアドレス、tailnet名、デバイス名、
+MagicDNS名は記載しない。これらは実行環境ごとに異なり、リポジトリ外で管理する。
 
 ## ログ・確認
 
@@ -144,6 +222,11 @@ NodeLaunchManagerがprofileごとのstdout/stderrを保存し、停止時はSIGI
 
 `tools/tests/` のpytestでCore・Snapshot・Qt表示・操作・HTTPを確認する。
 Qt WebEngineの試験にはpytest-forkedを使い、テスト間の状態を分離する。
+`QWebEngineView`を生成するテストは`tools/tests/isolated/`へ置く。同一インタプリタで
+複数の`QWebEngineView`を跨ぐとQtWebEngineの状態が汚染されセグメンテーションフォルトを
+起こすため、`test_isolated_suite.py`が`subprocess`で別インタプリタとして実行する。
+`tools/tests/`直下のテストはfork不要である。スレッドを残したまま`os.fork()`すると
+子プロセスがデッドロックするため、その規則はワークスペース直下のconftest.pyが検査する。
 模擬ROSと正式入口の接続確認は `tools/check_qt_entry.py` を使用する。
 簡易route stackの補助ツールと実機の走行・帯域・停止距離の確認は分けて扱う。
 
@@ -181,7 +264,16 @@ CLI同時起動時は`--business-environment`で初期環境を指定できる�
 Sensor Viewerは1秒ごとに`/sensor_viewer_record`へ記録する。GUIは元画像の通常配信を使い、
 カメラ画像を含むほかの通常トピックは全件記録する。
 元の`/Laser_map`と`/sensor_viewer`は記録対象から除外し、経過時間・容量・保存先を表示する。
-Web UIには追加していない。詳細は [ROSBAG保存](docs/rosbag_ui.md) を参照。
+Web UIには追加していない。詳細は
+[ROSBAG保存](docs/robot_console_gui_screen_function_design.md) を参照。
+
+自律走行の共通起動はノード起動時から自動記録を担当し、記録時sessionに対応する
+`maps/場所/runs/日時/bags/` へ保存する。GUIは自動記録する構成の起動中・停止中に
+追加の記録開始を無効にし、GUIの記録・保存中には自律構成の起動を拒否する。
+自動記録の稼働状態と保存結果は起動ログで確認する。ログ記録構成はGUIから開始・停止する。
+CLIで自動記録を無効にする場合は `record_bag:=false` を指定する
+（[共通起動](../icart_bringup/README.md)を参照）。外部CLI起動の記録状態をGUIは監視しないため、
+外部起動中は追加の手動記録を開始しない。
 
 ### R1によるGNSS途絶模擬
 
@@ -265,6 +357,21 @@ ros2 launch robot_console robot_console.launch.py start_gnss:=true gnss_site:=�
 重複起動を拒否する。自律構成の設定コピーは、選択ルートの場所に応じて
 `maps/inagi/runs/日時/session/` または `maps/tsukuba/runs/日時/session/` に保存する。
 
+### 登録済みつくばルートの設定
+
+`route_planner/routes/tsukuba2026/` の分割CSVを使う場合は、起動・設定の
+`Route Planner` と `Route Manager` を起動予定へ追加し、両方の `config:` 欄に
+`params/tsukuba2026.yaml` を入力する。課題Aを含む場合は両方を
+`params/tsukuba2026_task_a.yaml` にし、通過点を確認する。これは一般の設定入力であり、
+登録ルート専用の一覧選択ではない。詳細は
+[登録経路の手順](../route_survey/docs/本走行ルートの登録と選択課題Aの通路網を作る手順.md)を参照する。
+
+この登録形式には採取sessionを含まないため、実機自律プリセットの「記録ルート」欄へ
+そのまま渡せない。共通スタックと個別のrouteノードを重ねて起動せず、自己位置・投影・走行系を
+含めた構成全体を確認する。33区間の幅は映像とURGに基づくAI推定値で、人による直接修正と
+実機の幅確認は未実施である。保存済みCSVは、幅0区間を守る境界補間での再生成・照合も
+未完了である。登録済みであることは通行可能性を保証しない。
+
 ### 地図・センサの地図操作
 
 地図は `/active_route` の緯度経度付きウェイポイントを表示します。緑は未走行、
@@ -275,7 +382,7 @@ ros2 launch robot_console robot_console.launch.py start_gnss:=true gnss_site:=�
 
 ## 実機の時刻同期警告
 
-PyQt5 GUIは実機／実機（融合）モードで、全タブ上部に時刻同期の診断情報を表示する。
+PyQt5 GUIは実機モードで、全タブ上部に時刻同期の診断情報を表示する。
 NTP品質条件の未成立、LiDAR用有線LAN未接続、PTP配信待ち、点群・IMUの時刻状態、
 監視情報の欠落・更新停止・確認処理の異常を区別する。複数の未成立条件があれば併記する。
 状態形式はstatus_version=3、motion_gate_enabled=false。未対応形式ではサービス更新を案内する。

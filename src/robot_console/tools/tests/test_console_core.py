@@ -179,7 +179,7 @@ def test_request_launch_uses_state_updated_by_launch_settings_setters():
     calls: list = []
     core.launch_manager.launch = lambda profile, **kwargs: calls.append((profile, kwargs))
 
-    core.update_selected_param(profile_id, 'params/tsukuba.yaml')
+    core.update_selected_param(profile_id, 'params/inagi.yaml')
     core.update_use_alternate_launch(profile_id, True)
     core.update_simulator_enabled(profile_id, True)
 
@@ -188,7 +188,7 @@ def test_request_launch_uses_state_updated_by_launch_settings_setters():
     assert len(calls) == 1
     profile, kwargs = calls[0]
     assert profile.profile_id == profile_id
-    assert kwargs['param_path'] == 'params/tsukuba.yaml'
+    assert kwargs['param_path'] == 'params/inagi.yaml'
     assert kwargs['use_alternate'] is True
     assert kwargs['simulator_enabled'] is True
 
@@ -821,6 +821,18 @@ def test_survey_rejects_external_driver(monkeypatch):
     core.request_launch('icart_real_survey')
     assert not calls
     assert 'ypspur_node' in core._launch_states['icart_real_survey'].error_message
+
+
+@pytest.mark.parametrize('bag_state', ['STARTING', 'RECORDING', 'STOPPING'])
+def test_autonomous_launch_waits_for_manual_bag_save(monkeypatch, bag_state):
+    from robot_console.core.bag_recorder import BagState
+    core = _make_core()
+    calls = []
+    monkeypatch.setattr(core.bag_recorder, 'snapshot', lambda: BagState(state=bag_state))
+    monkeypatch.setattr(core.launch_manager, 'launch', lambda *a, **k: calls.append(a))
+    core.request_launch('icart_recorded_route')
+    assert not calls
+    assert '停止・保存' in core._launch_states['icart_recorded_route'].error_message
 
 
 def _health(core, profile_id):

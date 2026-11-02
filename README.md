@@ -1,11 +1,11 @@
 # tc2026
 
-ROS 2 Jazzy ワークスペース。初めて読む場合は[システム構成](docs/次期システム_アーキテクチャ検討レポート.md)から参照する。
+ROS 2 Jazzy ワークスペース。初めて読む場合は[システム構成](docs/システム構成.md)から参照する。
 [文書一覧](docs/README.md)に操作・設計の入口、[開発と検証](docs/development.md)に環境と試験手順をまとめる。
 
 ## つくばチャレンジ2026の公式情報
 
-[走行システムの機能と制約](docs/reviews/tc2026_software_20260922/README.md)
+[走行システムの機能と制約](docs/走行システムの機能と制約.md)
 
 [公式ルール・参加条件・日程の参照ガイド](docs/references/tsukuba_challenge_2026/README.md)
 に、出典URL、未公表事項、公式ページ間の記載差、実装確認事項をまとめています。
@@ -17,7 +17,7 @@ ROS 2 Jazzy ワークスペース。初めて読む場合は[システム構成]
 | パッケージ                                                  | 役割                                                                 |
 | ----------------------------------------------------------- | -------------------------------------------------------------------- |
 | [`src/rtk_gps_um982`](src/rtk_gps_um982/README.md)          | Unicore UM982 RTK GNSS ドライバ。NavSatFix / Imu / RtkStatus を配信  |
-| [`src/rtk_gps_um982_msgs`](src/rtk_gps_um982_msgs/)         | 上記用カスタム msg (`RtkStatus`)                                     |
+| [`src/rtk_gps_um982_msgs`](src/rtk_gps_um982_msgs/README.md) | 上記用カスタム msg (`RtkStatus`)                                     |
 | [`src/ypspur_ros2`](src/ypspur_ros2/README.md)              | yp-spur ベースの差動駆動ロボット制御。`/cmd_vel` で動かす            |
 
 ### 経路計画・追従
@@ -31,7 +31,7 @@ ROS 2 Jazzy ワークスペース。初めて読む場合は[システム構成]
 ### 座標変換・地理情報
 | パッケージ                                                  | 役割                                                                 |
 | ----------------------------------------------------------- | -------------------------------------------------------------------- |
-| [`src/tc_geo_msgs`](src/tc_geo_msgs/)                       | LLH位置、品質、地図投影条件を共有する msg 定義                       |
+| [`src/tc_geo_msgs`](src/tc_geo_msgs/README.md)              | LLH位置、品質、地図投影条件を共有する msg 定義                       |
 | [`src/geo_pose_converter`](src/geo_pose_converter/README.md) | LLH/ENU相互変換、経路の地理座標投影、OSM経路表示を提供               |
 | [`src/icp_localization`](src/icp_localization/README.md) | FIX拘束済み地図とFAST-LIO点群で車体位置を推定。GNSS系と共通の経路・位置出力を使用 |
 | [`src/icart_mapping`](src/icart_mapping/README.md) | GUIからbagのICP閉合・FIX拘束付き地図を隔離生成 |
@@ -60,6 +60,7 @@ ROS 2 Jazzy ワークスペース。初めて読む場合は[システム構成]
 | [`src/road_blockage_detector`](src/road_blockage_detector/README.md) | YOLO検出結果と自己位置から道路封鎖を判定し、検出矩形と判定データを配信 |
 | [`src/robot_console`](src/robot_console/README.md)          | 運行・設定・記録・解析を扱う8タブのPyQt5操作画面と、読取専用HTML遠隔観測UI |
 | [`src/robot_voice`](src/robot_voice/README.md)              | GUIから任意起動する日本語音声案内。停止・回避方向と距離・再開、任意のウェイポイント番号読み上げ |
+| [`src/tc_diagnostics`](src/tc_diagnostics/README.md)        | 各ノードが `/diagnostics` へ自己申告診断を配信するための共通ヘルパ |
 
 ワークスペース横断の仕様書は [`docs/`](docs/)、パッケージ固有の設計書は各パッケージ
 配下の `docs/` を参照。
@@ -284,10 +285,25 @@ ros2 run icart_bringup run_digital_twin --output log/digital_twin/session01 --st
 - [共通起動](src/icart_bringup/README.md): 実機・模擬環境の選択とセッション準備
 - [経路採取・編集](src/route_survey/README.md): 手動走行から LLH 経路を保存
 - [シミュレーション](src/obstacle_route_sim/README.md): 地形・センサ生成と評価
+- [本走行コース](src/route_planner/routes/tsukuba2026/README.md): 回避幅付きの全域固定経路（実機走行は未確認）
 - [検証用経路](src/route_planner/routes/tsukuba2026_digital_twin/README.md): 未測量の試験データ
 
 全体テストは `python scripts/run_pytest.py -q` で、`pytest.ini` の各対象を別プロセスで実行する。
 ICPライブラリ、GUI、Node.jsの依存とROS通信の隔離条件は[開発と検証](docs/development.md)を参照する。
+ROS 環境とビルド済み `install/setup.bash` を読み込み、有効な venv で実行する。
+各対象が600秒を超えた場合は失敗とし、子孫プロセスも回収する。
+単一パッケージは `python3 -m pytest src/<package>/tests`（robot_console は
+`src/robot_console/tools/tests`）で実行できる。
+GUI テストには Qt WebEngine と pytest-forked、地形生成には Node.js が必要。
+ROS を実際に起動するテストは、pytest の親プロセスではなく `pytest.mark.forked` か
+`subprocess` で別プロセスへ隔離する。ROS context の初期化で生じる DDS スレッドは
+`rclpy.shutdown()` 後も残留し、親プロセスに残ると `pytest-forked` が `os.fork()` した
+子プロセスをデッドロックさせる。この規則はワークスペース直下の
+[`conftest.py`](conftest.py) が検査し、違反したテストは停止せず失敗する。
+地理地形の生成には `src/obstacle_route_sim/tools/terrain3d` で `npm ci` も実行する。
+通常 install のツールを使う場合は、
+`npm ci --prefix "$(ros2 pkg prefix obstacle_route_sim)/lib/obstacle_route_sim/terrain3d"`
+で実行先へ依存を導入する。`node_modules` は Git と colcon の配布対象から除外する。
 
 ## ライセンス
 

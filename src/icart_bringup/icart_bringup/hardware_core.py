@@ -161,9 +161,10 @@ def build_real_session(share: Path, planner_share: Path, fastlio_share: Path, li
         raise ValueError('GNSS/URG/車輪のシリアルポートが重複')
     catalog = read_yaml(share/'params/rtk_stations.yaml')
     station, _ = station_config(catalog, site, station, custom)
-    route_dir = (route_directory or planner_share/'routes'/site).resolve()
+    route_site = 'tsukuba2026' if site == 'tsukuba' else site
+    route_dir = (route_directory or planner_share/'routes'/route_site).resolve()
     route_name = 'route_config.yaml' if route_directory else (
-        'route_config_fixed.yaml' if site == 'inagi' else 'route_config_all_fixed.yaml')
+        'route_config_fixed.yaml' if site == 'inagi' else 'route_config.yaml')
     route_config = read_yaml(route_dir/route_name)
     for block in route_config['blocks']:
         relative = Path(block['segment_id'])

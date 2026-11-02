@@ -80,11 +80,12 @@ ros2 run robot_navigator robot_navigator
 | `max_vel` | double | `1.0` | 線速度の上限 [m/s]。
 | `max_w` | double | `1.0` | 角速度の上限 [rad/s]。
 | `max_acc_v` | double | `0.7` | 線加速度上限 [m/s^2]。
-| `max_acc_w` | double | `0.6` | ドライバとの整合確認に使用する角加速度要求値 [rad/s^2]。PID出力自体の変化率制限ではない。
+| `max_acc_w` | double | `0.6` | ドライバとの整合確認に使用する角加速度要求値 [rad/s^2]。ドライバの能力がこれ以上であることを確認する。PID出力自体の変化率制限ではない。
 | `max_decel_v` | double | `1.5` | 制動距離の計算で想定する線減速度 [m/s^2]。
 | `braking_delay_sec` | double | `0.2` | 通信・driver遅延の設計予算 [s]。制御1周期を別途加算する。
 | `require_motion_limits` | bool | `true` | ドライバの実効制限の受信を必須にする。
-| `pos_tol` | double | `0.5` | 位置許容誤差 [m]。近接時に角度誤差処理へ切替。
+| `pos_tol` | double | `0.5` | 位置許容誤差 [m]。近接時に角度誤差処理へ切替。一度入ると新しい目標の受信まで解除しない。
+| `pos_tol_exit_margin` | double | `0.2` | 離脱判定の余裕として宣言するが、現在の制御では参照しない。
 | `ang_tol` | double | `0.25` | 角度許容誤差 [rad]。
 | `control_rate_hz` | double | `20.0` | 制御ループ周期 [Hz]。
 | `follower_timeout_sec` | double | `1.0` | heartbeatの受信・発行期限 [s]。正の有限値、起動後変更不可。
@@ -95,6 +96,10 @@ ros2 run robot_navigator robot_navigator
 | `obstacle_distance_mode` | string | `"hint"` | `hint` または `scan`。距離取得ソースを切替。
 | `marker_frame` | string | `"map"` | Marker の出力フレーム。
 | `log_csv_path` | string | `/tmp/control_log.csv` | 同梱YAMLのCSVログ出力先。ノード直接起動時の既定は`~/control_log.csv`。
+| `pose_timeout_sec` | double | `1.0` | 自己位置の受信期限 [s]。
+| `odom_timeout_sec` | double | `1.0` | odom の受信期限 [s]。
+| `obstacle_timeout_sec` | double | `0.0` | 障害物距離の受信期限 [s]。0 で監視無効。
+| `road_block_hold_sec` | double | `5.0` | `/road_blocked` による停止の保持時間 [s]。
 
 ## 状態管理・処理フロー
 1. odom・自己位置・follower状態の鮮度と、経路世代・状態・目標の整合を検査する。
@@ -107,6 +112,10 @@ ros2 run robot_navigator robot_navigator
    目標への角度誤差が許容値を超えている場合、角速度は残り得る。
 5. 指令を `cmd_vel_topic` に Publish し、`/direction_marker` で現在の進行方向を可視化する。
 6. CSV ログが有効な場合は制御ループの各種値（速度、誤差、障害物距離）を逐次書き出す。
+
+`max_vel`・`max_w`・`max_acc_v`・`max_acc_w`・`max_decel_v`・`braking_delay_sec`・
+`require_motion_limits`・`follower_timeout_sec` は読み取り専用として宣言し、起動後に変更できない。
+角速度 PID のゲインはパラメータを持たず、実装内の固定値である。
 
 ## 動作確認手順
 1. `robot_simulator`（当パッケージ内）を起動し、最終 `/cmd_vel` を受け取って `pose_topic`（既定 `/localization/pose_enu`）・`/ypspur_ros/odom` を配信させる。
@@ -210,7 +219,7 @@ heartbeatは受信間隔と発行からの経過がともに `follower_timeout_s
 | --- | --- |
 | ERROR・未知状態・不正目標 | 受信callbackで目標を破棄し、線速度・角速度ゼロを発行。明示再開が必要。 |
 | heartbeat途絶 | 期限到達後の最初の制御timerで同じ停止処理。既定20 Hzでは検出後1周期以内に指令を出す。 |
-| IDLE・WAITING_STOP・STAGNATION_DETECTED・WAITING_REROUTE・FINISHED | 保持目標を破棄してゼロ速度。通常の信号解除・再経路設定では、新しい有効な状態と目標で進行する。 |
+| IDLE・WAITING_STOP・STAGNATION_DETECTED・WAITING_OBSTACLE・WAITING_REROUTE・FINISHED | 保持目標を破棄してゼロ速度。通常の信号解除・再経路設定では、新しい有効な状態と目標で進行する。 |
 | 初回起動 | 経路・heartbeat・必須入力一式が揃うまで待つ。初回の入力到着順だけでは異常復旧を要求せず、follower側の開始条件に従う。 |
 
 異常からの復旧は次の順序とする。
@@ -229,3 +238,7 @@ heartbeatは受信間隔と発行からの経過がともに `follower_timeout_s
 
 境界・復旧は `test_target_guard_core.py`、状態/目標とROS出力の接続は隔離ネットワークの
 `test_target_lifecycle.py` で確認する。全送受信ノードは同じ `tc_route_msgs` の生成型を使う。
+
+## 関連文書
+
+[robot_navigator 詳細設計書](docs/robot_navigator_詳細設計書.md) を参照する。

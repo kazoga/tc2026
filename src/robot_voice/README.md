@@ -41,7 +41,7 @@
 日本語音声はOpen JTalkでローカル合成し、`aplay` で再生します。外部音声APIやインターネットへの文章送信はありません。実行時はオフラインで利用できます。
 
 ```bash
-source /home/nkb/colcon_ws/install/setup.bash
+source install/setup.bash
 ros2 run robot_voice prepare_voice_runtime
 ros2 launch robot_voice voice.launch.py announce_waypoints:=false audio_device:=default
 ```
@@ -63,3 +63,5 @@ ros2 topic pub --once /robot_voice/command std_msgs/msg/String '{data: test}'
 ROS時刻の古い入力と、単調時計で受信が途絶えた入力は案内の判定から除きます。同じユーザー・ROS domainでの二重起動を防ぎます。音声が不要ならノード自体を起動する必要はありません。共通bringupの終了連動グループには含めません。
 
 検証用に `ros2 run robot_voice voice_node --ros-args -p audio_enabled:=false` で音声を出さず通知イベントを確認できます。実機スピーカーの聞こえ方・音量・歩行中の聞き取りやすさは、接続後の確認が必要です。
+
+状態管理・QoS・判定条件と確認範囲は[詳細設計書](docs/robot_voice_詳細設計書.md)を参照してください。

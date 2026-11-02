@@ -57,6 +57,26 @@ def record_command(output, max_bag_size):
             '--max-bag-size', str(max_bag_size), '--disable-keyboard-controls']
 
 
+def _finish_recording(process):
+    """保存付き停止を待ち、応答しない記録groupを最終的に回収する。"""
+    if process.poll() is not None:
+        return False
+    for sig, timeout in ((signal.SIGINT, 15.), (signal.SIGTERM, 3.),
+                         (signal.SIGKILL, None)):
+        try:
+            os.killpg(process.pid, sig)
+        except ProcessLookupError:
+            # 終了確認と送信の間に終了した場合も、子をwaitで回収する。
+            process.wait()
+            return sig != signal.SIGINT
+        try:
+            process.wait(timeout=timeout)
+            return sig != signal.SIGINT
+        except subprocess.TimeoutExpired:
+            continue
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', required=True)
@@ -82,14 +102,8 @@ def main():
         raise
     finally:
         if process is not None:
-            if process.poll() is None:
-                os.killpg(process.pid, signal.SIGINT)
-                try:
-                    process.wait(timeout=15.)
-                except subprocess.TimeoutExpired:
-                    os.killpg(process.pid, signal.SIGTERM)
-                    process.wait(timeout=3.)
-                    result = 1
+            if _finish_recording(process):
+                result = 1
             if process.returncode:
                 result = 1
         if node is not None:

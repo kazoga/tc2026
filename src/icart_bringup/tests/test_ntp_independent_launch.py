@@ -38,7 +38,11 @@ def test_real_launch_has_no_clock_wait_or_clock_exit_handler(monkeypatch, tmp_pa
     assert any(n.node_package == 'fast_lio' for n in nodes)
     assert sum(n.node_package == 'drive_mode_manager' for n in nodes) == 2
     assert any(n.node_package == 'robot_navigator' for n in nodes)
-    assert not any(isinstance(a, ExecuteProcess) and not isinstance(a, Node) for a in actions)
+    helpers = [a for a in actions if isinstance(a, ExecuteProcess) and not isinstance(a, Node)]
+    assert len(helpers) == 1
+    command = ' '.join(''.join(part.text for part in arg) for arg in helpers[0].cmd)
+    assert 'icart_bringup.bag_record' in command and '--session session.yaml' in command
+    assert 'clock' not in command
     assert all(h['target_action'] in nodes for h in handlers)
     assert all(not callable(h['on_exit']) for h in handlers)
     hardware = [a for a in actions if isinstance(a, IncludeLaunchDescription)]

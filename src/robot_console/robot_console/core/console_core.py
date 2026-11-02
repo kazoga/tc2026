@@ -37,6 +37,7 @@ from .launch_profile import (
     LaunchProfile,
     LaunchProfileState,
     LaunchProfileStore,
+    automatic_bag_enabled,
     build_initial_states,
     resolve_effective_overrides,
 )
@@ -428,6 +429,9 @@ class ConsoleCore:
             error = '構成が重複します。先に起動中の項目を停止してください: ' + ', '.join(conflicts)
         elif profile_id in (survey_id, 'rtk_gps_um982') and (resolved_overrides or {}).get('site') not in ('稲城', 'つくば'):
             error = '起動・設定で場所（稲城／つくば）を選択してください'
+        elif (automatic_bag_enabled(profile_id, resolved_overrides)
+              and self.bag_recorder.snapshot().state in ('STARTING', 'RECORDING', 'STOPPING')):
+            error = '自律走行は自動記録を行います。先にログ記録の停止・保存を完了してください'
         if not error and profile_id in ('icart_recorded_route', 'icart_icp_route'):
             try:
                 from icart_bringup.recorded_route import inspect_recorded_route

@@ -143,3 +143,33 @@ GNSS/LIO融合の構成を起動する。「ログ記録」でbagを保存し、
 空欄は既存設定を継承する。採取sessionへ地面基準の高さと車軸基準への換算に必要な取付設定を保存し、
 地図生成・ICP走行へ引き継ぐ。`record_bag=false` はGUI側の明示操作による記録に使う。
 操作・異常時の扱いは[屋外記録・地図作成・走行の運用](../../docs/公園テスト運用.md)を参照する。
+
+## 自律走行の自動記録とAI助言
+
+`record_bag` と `bag_directory` も受け取り、共通起動へそのまま渡す。
+実機自律走行はrosbagを自動記録する。保存先は `bag_directory` の指定を優先し、
+未指定なら今回の `session/` と並ぶ `bags/` を使う。
+`output_root=auto` の自律走行では `maps/場所/runs/日時/bags/` になる。
+各bagの隣に `.context.json` を保存し、解析から今回の取付・原点を持つsessionを参照する。
+長時間の記録に必要な空き容量を確保し、外部媒体へ保存する場合は保存先を指定する。
+開始時に空き容量が1 GiB未満なら記録しない。記録中は0.25秒ごとに確認し、
+512 MiB未満になると保存付きで記録を停止する。走行は継続し、理由は起動ログへ出す。
+同じ保存先で別の記録が動作している場合、後からの開始はロックで拒否する。
+ログ採取用の `survey` は `record_bag=false` が既定で、GUIから明示的に開始・停止する。
+
+```bash
+# 記録先を指定して走る
+ros2 run icart_bringup run_session --session <session.yaml> --environment real \
+  bag_directory:=/media/<媒体>/rosbags
+
+# 記録しない
+ros2 run icart_bringup run_session --session <session.yaml> --environment real \
+  record_bag:=false
+```
+`run_session` の末尾へ `key:=value` を並べると共通launchへそのまま渡る。
+`session`・`environment`・`start_ui` は `run_session` が決めるため指定できない。
+
+実機ではAI助言を使わない。`use_ai_advice:=true`を指定しても無視する。
+模擬構成では有効にでき、層観測と助言のノードを付帯起動する。
+自動記録と助言ノードの終了は走行全体の停止条件にしない。
+詳細と記録失敗時の確認方法は[共通起動設計](docs/共通起動設計.md)を参照する。

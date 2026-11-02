@@ -9,7 +9,9 @@ from PyQt5 import QtCore, QtWidgets
 from icart_bringup.record_paths import site_record_root
 
 from ..core.console_core import ConsoleCore
+from ..core.launch_profile import automatic_bag_enabled
 from ..core.snapshot_model import ConsoleSnapshot
+from ..utils import NodeLaunchStatus
 from .widgets.bag_card import BagCard
 from .widgets.survey_card import SurveyCard
 
@@ -68,11 +70,15 @@ class RecordingTab(QtWidgets.QWidget):
     def start_bag(self, directory: str) -> None:
         if self._core is None:
             return
+        current = self._core.build_snapshot()
+        if self._automatic_launch_active(current):
+            self.bag_card.status.setText('自動記録を行う自律走行構成の起動中は、追加の記録を開始できません')
+            return
         self._context_error = ''
         recorder = self._core.bag_recorder
         if self._automatic:
             # 表示時点から接続状態が変わっている場合も、開始時の状態で確認する。
-            survey = self._core.build_snapshot().survey_state
+            survey = current.survey_state
             session = Path(survey.get('directory', '')).parent / 'session'
             if not survey.get('connected') or not (session / 'session.yaml').is_file():
                 self.bag_card.status.setText('ログ記録用ノードの起動と接続を待ってください')
@@ -97,9 +103,21 @@ class RecordingTab(QtWidgets.QWidget):
 
     def _update_bag_state(self, state) -> None:
         self.bag_card.update_state(state)
+        if self._automatic_launch_active(self._snapshot):
+            self.bag_card.start_button.setEnabled(False)
+            if state.state not in ('STARTING', 'RECORDING', 'STOPPING'):
+                self.bag_card.status.setText('自律走行構成が自動記録を担当します（状態は起動ログで確認）')
         if self._context_error:
             self.bag_card.output.setText(self._context_error)
         self.rtk_analysis_button.setEnabled(state.state not in ('STARTING', 'RECORDING', 'STOPPING'))
+
+    @staticmethod
+    def _automatic_launch_active(snapshot: ConsoleSnapshot) -> bool:
+        return any(
+            state.status in (NodeLaunchStatus.STARTING, NodeLaunchStatus.RUNNING, NodeLaunchStatus.STOPPING)
+            and automatic_bag_enabled(profile_id, state.override_inputs)
+            for profile_id, state in snapshot.launch_profiles.items()
+        )
 
     def update_snapshot(self, snapshot: ConsoleSnapshot) -> None:
         self._snapshot = snapshot

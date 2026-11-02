@@ -35,8 +35,17 @@ QtWebEngine内部の状態（プロファイル初期化まわり）が汚染さ
 （`pytest_collection_modifyitems()` 参照、要 `pytest-forked`）。
 依存はワークスペースの `requirements.txt` で導入し、`pytest.ini` の
 `required_plugins` で未導入時の実行を防ぐ。
-ワークスペース全体の `pytest` 実行時も、本ディレクトリ配下のテストのみが
-フォーク対象になり、他パッケージのテストには影響しない。
+ワークスペース全体の `pytest` 実行時は `test_isolated_suite.py` が別インタプリタを
+起動し、その中で本ディレクトリ配下の各テストをforkする。他パッケージのテストや
+Qt/ROSを初期化した親プロセスの状態を持ち込まない。
+
+同じ理由から、フォーク元となる pytest の親プロセスは ROS context を初期化して
+いてはならない。ROS context の初期化で生じる DDS の内部スレッドは
+`rclpy.shutdown()` 後も残留するため、そのまま fork すると本ディレクトリの
+`test_bag_recorder.py` や `test_console_node.py` のように子プロセスで
+`rclpy.init()` を呼ぶテストがデッドロックする。ROS を起動するテストを
+別プロセスへ隔離する規則と、その検査はワークスペース直下の `conftest.py`
+に置く。
 
 このワークスペースはnumpy/opencv等のバージョン固定のためPython venv
 （`--system-site-packages`）の使用を前提とする（CLAUDE.md「実行環境」参照）。
@@ -173,13 +182,27 @@ except ImportError:
 _THIS_DIR = Path(__file__).resolve().parent
 
 
+# 通常の収集はwrapperだけにする。別インタプリタ内で全テストを収集し、
+# 各テストをforkして実行するため、Qt/ROS/HTTPの状態をfork元へ残さない。
+# 個別ファイルを直接実行する場合も各テストのfork隔離は維持する。
+collect_ignore = (
+    ['test_isolated_suite.py'] if os.environ.get('TC2026_RUN_ISOLATED')
+    else ['isolated', *[p.name for p in _THIS_DIR.glob('test_*.py')
+                        if p.name != 'test_isolated_suite.py']]
+)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_ignore_collect(collection_path: Path):
+    """launch_testingのFalse応答より先に、wrapperの再帰収集を防ぐ。"""
+    if collection_path.parent == _THIS_DIR and collection_path.name in collect_ignore:
+        return True
+    return None
+
+
 def pytest_collection_modifyitems(items: list) -> None:
-    """本ディレクトリ配下の全テストを `pytest.mark.forked` 対象にする。
-
-    `pytest-forked` はルートの `pytest.ini` で必須プラグインとして宣言する。
-    """
-
+    """このパッケージのテストだけをforkし、親のQt/ROS状態を汚染しない。"""
     for item in items:
         item_path = Path(str(item.fspath)).resolve()
-        if item_path.parent == _THIS_DIR:
+        if _THIS_DIR in item_path.parents and item_path.name != 'test_isolated_suite.py':
             item.add_marker(pytest.mark.forked)

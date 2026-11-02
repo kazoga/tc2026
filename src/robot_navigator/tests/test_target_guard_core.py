@@ -53,7 +53,8 @@ def test_input_loss_does_not_accept_start_before_input_recovery():
 
 
 @pytest.mark.parametrize('state', ['IDLE', 'WAITING_STOP', 'STAGNATION_DETECTED',
-                                  'WAITING_REROUTE', 'FINISHED', 'ERROR', 'unexpected'])
+                                  'WAITING_REROUTE', 'WAITING_OBSTACLE', 'FINISHED',
+                                  'ERROR', 'unexpected'])
 def test_non_driving_state_revokes_target_immediately(state):
     guard = running()
     assert not sample(guard, 10.1, state=state)
@@ -120,6 +121,13 @@ def test_normal_signal_stop_and_replan_do_not_latch_a_fault():
     assert guard.route(2, 10.4)
     assert sample(guard, 10.5, version=2, target_stamp=10.45)
     assert not guard.recovery_required
+
+
+def test_obstacle_wait_stops_without_latching_and_clearance_can_resume_same_target():
+    guard = running()
+    assert not sample(guard, 10.1, state='WAITING_OBSTACLE', target_valid=False)
+    assert not guard.recovery_required
+    assert sample(guard, 10.2, target_stamp=9.)
 
 
 def test_old_route_and_target_cannot_be_used_after_replan():
