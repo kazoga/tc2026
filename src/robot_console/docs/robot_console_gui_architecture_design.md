@@ -198,7 +198,7 @@ BEST_EFFORT・depth 1 であり、コストよりも判定の確実性を優先�
 
 **走行指令（`cmd_vel` 系）は配信しない。** 手動操縦は `drive_mode_manager` が担う。
 
-近傍再開では `/route_manager/select_start`（`tc_route_msgs/SelectStart`）を呼ぶ。
+番号指定・近傍再開では `/select_route_start`（`tc_route_msgs/SelectRouteStart`）を呼ぶ。
 配列番号とルート世代を指定し、採用応答と同じ世代・番号のfollowerがIDLEになった後、
 別の開始操作で `manual_start=true` を配信する。サービス成功だけで開始しない。
 
@@ -220,6 +220,9 @@ UI 側がタイマーで Snapshot を取得する。
 ### 8.2 画像参照モデル
 
 `ImageStore` が画像を**フレームワーク非依存の `PIL.Image.Image`** として保持する。
+`utils/image_tools.py` はRGB/BGR・RGBA/BGRA・mono8・YUYV（`yuv422_yuy2`）・
+UYVY（`yuv422`）を変換する。各行の有効画素とパディングを `step` で区別し、
+YUVの色順序ごとにRGBへ変換する。奇数幅のYUV422、不足データ、不正な行長は変換しない。
 PyQt5 向けの `QImage` / `QPixmap` への変換は UI 層（`ui_qt/widgets/image_panel.py`）が
 行う。HTML 側は `ImageStore` から PNG として取り出す。
 

@@ -1,5 +1,9 @@
 # つくば2026 本走行コース
 
+このディレクトリは0.75 m以下の密な原本である。既定の起動カードは、別ディレクトリの
+[5 m間引き版](../tsukuba2026_5m/README.md)を使用する。原本を選ぶ起動カードは
+`tsukuba2026_dense.yaml` と `tsukuba2026_task_a_dense.yaml` である。
+
 2026年のつくばチャレンジ本走行コースである。選択課題Aに対応しないルートと、対応する
 ルートの2つを、同じ経路CSVから定義する。
 
@@ -85,19 +89,19 @@ site-packages を `PYTHONPATH` へ通してから起動する。見つからな�
 からはこのカード名で選ぶ。`route_manager` の `start_label` と `goal_label` は空であり、
 全域を走る。
 
-- 課題A非対応: `src/route_planner/params/tsukuba2026.yaml`、
-  `src/route_manager/params/tsukuba2026.yaml`
-- 課題A対応: `src/route_planner/params/tsukuba2026_task_a.yaml`、
-  `src/route_manager/params/tsukuba2026_task_a.yaml`。`route_manager` 側は
+- 課題A非対応: `src/route_planner/params/tsukuba2026_dense.yaml`、
+  `src/route_manager/params/tsukuba2026_dense.yaml`
+- 課題A対応: `src/route_planner/params/tsukuba2026_task_a_dense.yaml`、
+  `src/route_manager/params/tsukuba2026_task_a_dense.yaml`。`route_manager` 側は
   `checkpoint_labels` に `O11` を持つ
 
 ```bash
 colcon build --packages-select route_planner route_manager
 source install/setup.bash
 ros2 launch route_planner route_planner.launch.py \
-  param_file:=$(ros2 pkg prefix route_planner)/share/route_planner/params/tsukuba2026.yaml
+  param_file:=$(ros2 pkg prefix route_planner)/share/route_planner/params/tsukuba2026_dense.yaml
 ros2 launch route_manager route_manager.launch.py \
-  param_file:=$(ros2 pkg prefix route_manager)/share/route_manager/params/tsukuba2026.yaml
+  param_file:=$(ros2 pkg prefix route_manager)/share/route_manager/params/tsukuba2026_dense.yaml
 ```
 
 CSVはビルド時に共有ディレクトリへコピーされる。通常installでCSVを更新した場合は

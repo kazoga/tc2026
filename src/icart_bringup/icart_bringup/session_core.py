@@ -27,9 +27,9 @@ def load_session(filename: Path, environment: str) -> dict:
         data[key] = str((filename.parent/data[key]).resolve())
         if not Path(data[key]).exists():
             raise ValueError(key+'が存在しない')
-    optional = ['fusion_params', 'icp_map_manifest', 'icp_params', 'icp_backend_python_path']
-    optional += (['trial_directory', 'trial_sdf'] if environment == 'simulation'
-                 else ['fastlio_config', 'hardware_launch', 'hardware_config', 'recorder_params'])
+    optional = ['fusion_params', 'hardware_config', 'icp_map_manifest', 'icp_params', 'icp_backend_python_path']
+    optional += (['trial_directory', 'trial_sdf', 'recorded_gnss_profile'] if environment == 'simulation'
+                 else ['fastlio_config', 'hardware_launch', 'recorder_params'])
     for key in optional:
         if data.get(key):
             data[key] = str((filename.parent/data[key]).resolve())
@@ -42,9 +42,23 @@ def load_session(filename: Path, environment: str) -> dict:
         fix_radius = float(data.get('gnss_start_fix_radius_m', 10.))
         if not math.isfinite(fix_radius) or fix_radius < 0:
             raise ValueError('gnss_start_fix_radius_m は有限の非負値が必要')
+        if data.get('recorded_gnss_profile') and (data.get('building_gnss', True) or fix_radius != 0):
+            raise ValueError('実測GNSS品質にはbuilding_gnss=falseとgnss_start_fix_radius_m=0が必要')
         for name in ['trial.sdf', 'world.json', 'trial.json']:
             if not data.get('trial_directory') or not (Path(data['trial_directory'])/name).is_file():
                 raise ValueError('IMU追加済みtrial_directoryに'+name+'が必要')
+        trial = json.loads((Path(data['trial_directory'])/'trial.json').read_text())
+        if trial.get('simulation_mount') and data.get('hardware_config'):
+            from .hardware_core import read_yaml
+            from .simulation_sensors import validate_simulation_hardware
+            validate_simulation_hardware(trial['simulation_mount'], read_yaml(Path(data['hardware_config'])))
+        if trial.get('scenario') == 'recorded_map' and density != 0:
+            raise ValueError('実測点群worldはpedestrian_density=0が必要')
+        if trial.get('source_map_manifest_sha256') and data.get('recorded_gnss_profile'):
+            profile = json.loads(Path(data['recorded_gnss_profile']).read_text())
+            source = profile.get('provenance', {}).get('sources', {}).get('map_manifest', {})
+            if source.get('sha256') != trial['source_map_manifest_sha256']:
+                raise ValueError('地形とGNSS品質の元地図が一致しない')
     return data
 
 
@@ -56,6 +70,10 @@ def prepare(trial: Path, output: Path) -> None:
     if not (trial/'route.csv').is_file():
         raise ValueError('route.csvが必要')
     route_rows = canonical_rows(trial/'route.csv', ProjectionConfig(**metadata['projection']))
+    sensor_configs = None
+    if metadata.get('simulation_mount'):
+        from .simulation_sensors import sensor_documents
+        sensor_configs = sensor_documents(metadata['simulation_mount'])
     world = ET.parse(trial/'trial.sdf')
     physics = world.getroot().find('.//physics/max_step_size')
     if physics is not None:
@@ -92,7 +110,7 @@ def prepare(trial: Path, output: Path) -> None:
     (routes/'route_config.yaml').write_text(yaml.safe_dump(
         {'blocks': [{'type': 'fixed', 'name': 'terrain',
                      'segment_id': 'fixed/waypoints.csv'}]}))
-    (output/'session.yaml').write_text(yaml.safe_dump(dict(
+    config = dict(
         projection_params='projection.yaml', route_config='routes/route_config.yaml',
         trial_sdf='session_world.sdf',
         csv_base_dir='routes',
@@ -100,7 +118,21 @@ def prepare(trial: Path, output: Path) -> None:
         start_label=route_rows[0]['label'], goal_label=route_rows[-1]['label'],
         noise_profile='conservative', noise_seed=1, building_gnss=True,
         gnss_start_fix_radius_m=10.0,
-        hardware_launch='', fastlio_config=''), allow_unicode=True))
+        hardware_launch='', fastlio_config='')
+    if metadata.get('scenario') == 'recorded_map':
+        config['pedestrian_density'] = 0.
+    if sensor_configs:
+        hardware, geo, fusion = sensor_configs
+        (output/'simulation_hardware.yaml').write_text(yaml.safe_dump(hardware))
+        (output/'geometry.yaml').write_text(yaml.safe_dump(geo))
+        (output/'fusion.yaml').write_text(yaml.safe_dump({'/**': {'ros__parameters': fusion}}))
+        config.update(hardware_config='simulation_hardware.yaml', fusion_params='fusion.yaml')
+        config['baseline_nominal_m'] = geo['baseline_m']
+    if (trial/'gnss_profile.json').is_file():
+        config.update(recorded_gnss_profile=os.path.relpath(
+            (trial/'gnss_profile.json').resolve(), output.resolve()),
+            building_gnss=False, gnss_start_fix_radius_m=0.)
+    (output/'session.yaml').write_text(yaml.safe_dump(config, allow_unicode=True))
 
 
 def main() -> None:

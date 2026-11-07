@@ -45,6 +45,19 @@ def test_main_window_has_no_status_bar(qt_app):
     assert window.findChild(QtWidgets.QStatusBar) is None
 
 
+def test_numbered_start_entry_opens_shared_selection_dialog(qt_app):
+    window = MainWindow()
+    window.dashboard_tab.manual_ops_card._numbered_button.click()
+    dialog = window._resume_dialog
+    assert dialog is not None and dialog.isVisible()
+    assert dialog.number_input.isEnabled()
+    assert not dialog.apply_button.isEnabled() and not dialog.start_button.isEnabled()
+    window.localization_sensor_tab.numbered_start_requested.emit()
+    assert window._resume_dialog is dialog
+    dialog.close()
+    window.close()
+
+
 def test_central_widget_uses_native_layout(qt_app):
     window = MainWindow()
     content = window.centralWidget()

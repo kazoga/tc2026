@@ -1,0 +1,45 @@
+# つくば2026 間引きルート
+
+つくばの既定ルート。固定区間は1,525点（part1: 279点、part2: 1,246点）である。
+原本は `../tsukuba2026/` にあり、このディレクトリには独立したCSVを置く。
+
+`route_survey/params/default.yaml` の `spacing_m: 5.0` を距離上限として使う。
+始終点、停止16点、Eラベル、課題A接続点WP0738、回避幅とスキップ属性が変わる両端を保持する。
+元の折れ線からの偏差を最大0.06 mに抑えるため、曲がり角などでは5 m未満になる。
+採用した行のラベル・座標・方位・停止属性・回避幅は原本と同一である。
+全点が5 m等間隔になるわけではなく、回避幅や位置精度を実機で保証するものでもない。
+
+`route_config.yaml` は固定区間を連結し、`route_config_task_a.yaml` は課題Aの通路網を挟む。
+課題Aの各エッジも同じ条件で間引く。ノード・接続関係は原本と同じである。
+`projection.yaml` はFIX拘束地図の原点を持ち、実機sessionはこれを引き継ぐ。
+
+## 起動と選択
+
+- 既定カード: `route_planner/params/tsukuba2026.yaml`（課題Aなし）、`tsukuba2026_task_a.yaml`（課題Aあり）。
+- 密な原本のカード: `tsukuba2026_dense.yaml`、`tsukuba2026_task_a_dense.yaml`。
+  `route_manager/params/` にも同名カードがある。
+- 共通実機起動で場所をつくばにすると、このディレクトリを使う。
+- ICP走行の起動引数とGUI初期値もこのディレクトリを指す。
+  密な登録済みルートを選ぶ場合は `route_directory` に
+  `/home/nkb/colcon_ws/maps/tsukuba2026_registered/route` を指定する。
+- 既存sessionの経路は自動更新しない。新しいsessionの作成時に反映する。
+
+## 再生成と確認
+
+ワークスペースで次を実行する。出力先は存在しないディレクトリを指定し、生成後に内容を確認する。
+既存出力の上書きは拒否する。
+
+```bash
+PYTHONPATH=src/geo_pose_converter python3 src/route_survey/tools/thin_route.py \
+  --source src/route_planner/routes/tsukuba2026 \
+  --output /tmp/tsukuba2026_5m_review \
+  --spacing-config src/route_survey/params/default.yaml \
+  --projection src/route_planner/routes/tsukuba2026_5m/projection.yaml
+python3 -m pytest src/route_survey/tests/test_thin_route.py \
+  src/route_planner/tests/test_tsukuba2026_route.py
+colcon build --packages-select route_planner route_manager route_survey icart_bringup robot_console
+```
+
+`thinning.json` に距離上限、許容偏差、CSVごとの点数と原本のSHA-256を記録する。
+テストは原本の同一性、元の行と属性の保持、全出力線分の偏差、最大間隔、停止点と
+課題A接続点、既定カードからの経路組み立てを検査する。実機走行は未検証である。

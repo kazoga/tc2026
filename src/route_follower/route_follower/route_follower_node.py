@@ -27,6 +27,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPo
 
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped, Pose, Quaternion
+from nav_msgs.msg import Odometry
 from std_msgs.msg import Header, Bool, Int32
 from tc_route_msgs.msg import (  # type: ignore
     AvoidanceAdvice,
@@ -178,6 +179,7 @@ class RouteFollowerNode(Node):
         # Pub/Sub設定
         active_route_topic = 'active_route'
         pose_enu_topic = 'localization/pose_enu'
+        wheel_odom_topic = 'odom'
         obstacle_hint_topic = 'obstacle_avoidance_hint'
         manual_start_topic = 'manual_start'
         signal_recognition_topic = 'sig_recog'
@@ -192,6 +194,9 @@ class RouteFollowerNode(Node):
         self.sub_route = self.create_subscription(Route, active_route_topic, self._on_route, self.qos_tl)
         self.sub_pose = self.create_subscription(
             PoseWithCovarianceStamped, pose_enu_topic, self._on_pose, self.qos_vol
+        )
+        self.sub_wheel_odom = self.create_subscription(
+            Odometry, wheel_odom_topic, self._on_wheel_odom, self.qos_be
         )
         self.sub_hint = self.create_subscription(
             ObstacleAvoidanceHint, obstacle_hint_topic, self._on_hint, self.qos_be
@@ -348,6 +353,17 @@ class RouteFollowerNode(Node):
             right_offset=float(msg.right_offset_m),
         )
         self.core.update_hint(sample)
+
+    def _on_wheel_odom(self, msg: Odometry) -> None:
+        """車輪速度を停止判定へ渡す。古い計測値や将来時刻は停止の証拠にしない。"""
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        age = self.get_clock().now().nanoseconds * 1e-9 - stamp
+        if not math.isfinite(age) or not 0 <= age <= self.core.wheel_odom_timeout_sec:
+            self.core.update_wheel_odometry(float('nan'), float('nan'))
+            return
+        velocity = msg.twist.twist
+        self.core.update_wheel_odometry(
+            math.hypot(velocity.linear.x, velocity.linear.y), velocity.angular.z)
 
     def _on_manual_start(self, msg: Bool) -> None:
         """manual_start(Bool) の最新値を Core に渡す。"""

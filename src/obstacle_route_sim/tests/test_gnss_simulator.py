@@ -138,3 +138,48 @@ def test_start_fix_region_is_fixed_in_space_and_restores_building_effects(monkey
     MODULE.GnssSimulator.sample(node)
     assert node.queue[-1][2].rtk_state == node.queue[-1][2].STATE_RTK_FIX
     assert node.start_xy == (0., 0.)
+
+
+def recorded_node(monkeypatch, availability='observed', state=3):
+    node = fixture(monkeypatch)
+    sample = dict(availability=availability, rtk_state=state, num_satellites=7,
+                  hdop=3.7, correction_age_s=1.2, heading_stddev_deg=None)
+    node.recorded_profile = SimpleNamespace(sample=lambda x, y: sample)
+    node.profile_pub = SimpleNamespace(publish=lambda message: None)
+    return node
+
+
+def test_recorded_float_has_observed_quality_and_separate_assumed_noise(monkeypatch):
+    node = recorded_node(monkeypatch)
+    MODULE.GnssSimulator.sample(node)
+    _, fixes, status, imu = node.queue[-1]
+    assert status.rtk_state == status.STATE_RTK_FLOAT
+    assert status.num_satellites == 7
+    assert status.hdop == pytest.approx(3.7)
+    assert status.correction_age_s == pytest.approx(1.2)
+    assert fixes[0].position_covariance[0] == pytest.approx(.6**2)
+    assert status.heading_stddev_deg == 0.
+    assert imu.orientation_covariance[0] == -1.
+
+
+@pytest.mark.parametrize('availability', ['unknown', 'gap'])
+def test_unobserved_profile_suppresses_fix_and_clears_latency_queue(monkeypatch, availability):
+    node = recorded_node(monkeypatch, availability)
+    node.queue.append('pending fix')
+    MODULE.GnssSimulator.sample(node)
+    assert not node.queue
+
+
+def test_observed_receiver_unknown_is_distinct_from_missing_observation(monkeypatch):
+    node = recorded_node(monkeypatch, state=0)
+    MODULE.GnssSimulator.sample(node)
+    _, fixes, status, _ = node.queue[-1]
+    assert status.rtk_state == 0
+    assert fixes[0].status.status == -1
+
+
+def test_nonzero_map_yaw_is_reflected_in_geographic_heading(monkeypatch):
+    node = fixture(monkeypatch)
+    node.projection = ProjectionConfig(36., 140., 50., math.pi/4)
+    MODULE.GnssSimulator.sample(node)
+    assert node.queue[-1][2].heading_deg == pytest.approx(315.)

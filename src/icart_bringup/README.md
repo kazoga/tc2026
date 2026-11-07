@@ -23,7 +23,10 @@ ros2 run icart_bringup run_session --session <設定ディレクトリ>/session.
 このCLI一括起動ではUIから同じprofileを再起動せず、manual_startだけを操作する。
 UI起動管理から操作する別手順は設計書に記載する。
 
-実機では全停止後、--environment realに変更する。run_sessionがDDS domainも設定する。実機のドライバはsession.yamlのhardware_launchで
+実機では全停止後、実機の取付・接続設定を持つsessionを`--environment real`で起動する。
+`simulation_hardware.yaml`を含むsessionは模擬専用で、実機起動を拒否する。
+実機sessionの準備は下記「実機の準備と保存経路の走行」を参照する。
+run_sessionがDDS domainも設定する。実機のドライバはsession.yamlのhardware_launchで
 既存の起動ファイルを指定するか、別に起動する。実機固有のIPやポートを自動推測しない。
 [構成・確認手順](docs/共通起動設計.md)を参照する。
 
@@ -31,8 +34,37 @@ UI起動管理から操作する別手順は設計書に記載する。
 prepare_sessionは`routes/fixed/waypoints.csv`をLLH正本（高度空欄）として保存し、
 `routes/route_config.yaml`を生成する。ENUはroute_plannerが投影設定から生成する。
 セッション生成の出力先は新規ディレクトリとする。
+実走の点群地図とGNSS品質からの生成は[実走地図の模擬環境](../obstacle_route_sim/README.md#実走地図を使う模擬環境)を参照する。
+この構成では観測範囲と平面床の仮定範囲を区別し、歩行者密度を0にする。
+実測品質の適用時は開始FIXを無効にする。
+
+模擬環境でも`session.yaml`の`localization_mode: icp`と`icp_map_manifest`を指定すると、
+実機と同じICPノード・照合条件で走行する。`simulation_mount`を持つtrialからの準備時は
+模擬車体用の取付設定を生成し、実機と共通の幾何変換でICPへ渡す。
+必要に応じて`icp_backend_python_path`へsmall_gicpのPythonディレクトリを指定する。
+地図は経路と同じ投影のmanifestを指定する。初期FIX・方位または`/initialpose`から
+ICP初期照合が成立するまでは自己位置を配信しない。
 全周の検証用正本は`route_planner/routes/tsukuba2026_digital_twin/`に配置した。
 本番経路としての現地確認は未実施である。
+
+## 大きな点群の通信設定
+
+Fast DDSを使う点群・FAST-LIO・ICP構成では、起動する端末で共通の通信設定を選択する。
+実機と模擬環境の両方に使用できる。環境変数は起動済みノードには反映されない。
+
+```bash
+export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
+export FASTRTPS_DEFAULT_PROFILES_FILE="$(ros2 pkg prefix icart_bringup)/share/icart_bringup/params/fastdds_pointcloud.xml"
+```
+
+同梱XMLは共有メモリ領域をparticipantごとに32 MiBとし、UDPv4も有効にする。
+Fast DDS 2.14の既定領域512 KiBは、大きな点群を収容するには不足する場合がある。
+領域が送信データと同程度以下の場合の欠落条件は
+[Fast DDSの仕様](https://fast-dds.docs.eprosima.com/en/2.x/fastdds/transport/shared_memory/shared_memory.html)を参照する。
+通信範囲・DDS domain・既存の認証設定を置き換えるための設定ではない。
+別のXMLで通信先や認証を管理している環境では、このXMLで上書きせず、管理中の設定へ必要な共有メモリ容量を反映する。
+稲城の模擬環境で検証済みであり、実機の点群量・同時起動数での確認は別途必要となる。
+点群やLIOが途絶した場合は走行系の復旧手順に従い、入力の連続性とICP初期化の成立を確認してから明示的に再開する。
 
 ## 手動で本番経路を採取する
 
@@ -58,7 +90,8 @@ GUIの「ログ記録」でbag保存を開始・終了する。起動だけで�
 route_surveyの比較表示では、GNSS単独軌跡と自己位置推定軌跡を切替できる。
 ICPは良好なFIX＋方位または手動初期位置で開始し、追跡中は地図照合とLIO予測を使う。
 初期化前は記録開始できない。照合不良中の予測点には要確認の品質を保存する。
-LIO途絶中は新規点を採取せず、終了・保存を受け付ける。復旧には手動初期位置または再起動が必要。
+LIO途絶中は新規点を採取せず、終了・保存を受け付ける。LIOの連続性が失われた後は、新鮮なFIXと有効な方位から現在位置でICP照合し直す。
+自動初期化を無効にした場合は手動初期位置を使う。
 GNSSの標準公開先は実機・模擬とも `/rtk_gps/{fix,heading,rtk_status,ntrip_status,time_sync}`。
 GUI・融合・座標変換・経路採取はこの公開名を使用する。
 
@@ -101,7 +134,7 @@ ROS_DOMAIN_ID=86 ros2 param set /pedestrian_simulator density 0.5
 - シミュレーション時刻を使用し、一時停止中は進まない。真値欠落時は更新を停止する。
   seedによる再現には同じロボット軌跡・時間刻みが必要。歩道の意味分類は使用しない。
 
-開始地点は安定したGNSS区域として、最初の有効な真値位置を中心とする半径10mを
+実測品質を指定しない構成では、開始地点は安定したGNSS区域として、最初の有効な真値位置を中心とする半径10mを
 FIX条件にする。`session.yaml` の `gnss_start_fix_radius_m` で半径[m]を変更できる。
 0で無効。区域外は建物によるFLOAT・誤差モデルを使用し、区域はロボットに追従しない。
 明示的な受信途絶の試験設定はFIX区域内でも有効。
@@ -110,10 +143,11 @@ FIX条件にする。`session.yaml` の `gnss_start_fix_radius_m` で半径[m]�
 
 自己位置推定は共通launchの`localization_mode:=gnss|icp`で選択する。
 ICPでは固定地図にLIO点群を照合し、GNSS系と同じ`/localization/pose_enu`へ出力する。
-経路と走行制御は共通で、品質低下に連動する停止・FIX再初期化は行わない。
+経路と走行制御は共通で、有効な推定姿勢がある間は地図照合とLIO予測を使う。
+推定姿勢が無効になった場合は、新鮮なFIXと有効な方位から自動で初期照合を行う。
 GUIの「実機／自律走行」で自己位置「ICP」を選択した構成は`icp_route.launch.py`を使う。
 同じ記録ルートに加えて`icp_map_manifest`を指定する。
-通常版のICPプリセットには、メディア内のつくば3,704点ルート・ワークスペース内のFIX拘束地図・既存の
+通常版のICPプリセットには、つくば1,525点の間引きルート（`route_planner/routes/tsukuba2026_5m/`）・ワークスペース内のFIX拘束地図・既存の
 small_gicpライブラリを初期設定する。ICP本体・起動ファイル・GUIを通常の`install`へ
 ビルドして利用する。地図とログはメディア内に保持する。
 設定・初期位置・品質診断は[ICP自己位置推定](../icp_localization/README.md)を参照する。

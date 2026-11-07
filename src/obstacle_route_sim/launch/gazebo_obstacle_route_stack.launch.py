@@ -211,6 +211,7 @@ def _setup_stack(context: LaunchContext, *args: Any, **kwargs: Any) -> list:
             remappings=[
                 ("active_route", "/active_route"),
                 ("localization/pose_enu", "/localization/pose_enu"),
+                ("odom", "/ypspur_ros/odom"),
                 ("obstacle_avoidance_hint", "/obstacle_avoidance_hint"),
                 ("manual_start", "/manual_start"),
                 ("sig_recog", "/sig_recog"),

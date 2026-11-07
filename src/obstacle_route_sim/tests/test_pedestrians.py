@@ -57,6 +57,14 @@ def test_ground_blocks_swept_paths_and_matches_mesh_triangles():
     assert not g.valid(-1, 0)
 
 
+def test_unobserved_cell_is_not_flat_ground():
+    g = Ground(dict(grid=dict(w=3, h=2, res=1, ox=0, oy=0,
+        height=[2., 2., 0., 2., 2., 0.], cell_valid=[True, False])))
+    assert g.height(.5, .5) == 2.
+    assert g.height(1.5, .5) is None
+    assert not g.valid(1.5, .5)
+
+
 def test_model_has_visible_and_collision_geometry_and_range_uses_sensor_offset(tmp_path):
     w = Walker('pedestrian_1', 1, 2, 3, .4, 1)
     root = ET.fromstring(model_sdf(w))

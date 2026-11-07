@@ -146,7 +146,8 @@ class Localizer(Node):
             if (msg.header.frame_id != old_msg.header.frame_id or dt > .5
                     or np.linalg.norm(d[:3, 3]) > 3*dt+.05
                     or Rotation.from_matrix(d[:3, :3]).magnitude() > 2*dt+.05):
-                self.invalidate_lio('lio_discontinuity_set_initialpose')
+                self.invalidate_lio('lio_discontinuity_wait_gnss_fix' if self.initialize_from_gnss
+                                    else 'lio_discontinuity_set_initialpose')
         self.latest = (msg, raw)
         self.last_lio_receive = time.monotonic()
         self.odoms[stamp_key(msg)] = (msg, raw)
@@ -175,9 +176,8 @@ class Localizer(Node):
         if key not in self.fixes or key not in self.statuses:
             return
         f, s = self.fixes.pop(key), self.statuses.pop(key)
-        # 起動時の初期位置にだけ使う。追跡開始後は品質低下時も再利用しない。
-        if (not self.initialize_from_gnss or self.core.initialized_once
-                or self.core.pose is not None or self.pending_seed is not None
+        # 位置が無効な間はFIXから初期化する。追跡中の推定値や手動候補は置き換えない。
+        if (not self.initialize_from_gnss or self.core.pose is not None or self.pending_seed is not None
                 or not self.fresh(f) or not self.fresh(s)):
             return
         rejection = seed_rejection(f, s, self.gnss_seed_quality)
@@ -223,7 +223,8 @@ class Localizer(Node):
     def tick(self):
         now, ros = time.monotonic(), self.ros_now()
         if ros < self.last_ros-.05:
-            self.invalidate_lio('ros_clock_reset_set_initialpose')
+            self.invalidate_lio('ros_clock_reset_wait_gnss_fix' if self.initialize_from_gnss
+                                else 'ros_clock_reset_set_initialpose')
             self.fixes.clear(); self.statuses.clear()
         self.last_ros = ros
         if self.future is not None and self.future.done():

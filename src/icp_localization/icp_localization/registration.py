@@ -73,9 +73,7 @@ class Engine:
         # FIXのXY・yawで初期化。高度はENU地図内の車体姿勢を参照する。
         # 元地図のZは水平GNSS拘束だけで作られておりGNSS高度ではない。
         rough_base = fix[:2] - (Rotation.from_euler('z', fix[2]).as_matrix() @ self.antenna)[:2]
-        distance, idx = self.anchor_kd.query(rough_base)
-        if distance > 5.:
-            raise ValueError('FIX is outside mapped driving corridor (5 m)')
+        _, idx = self.anchor_kd.query(rough_base)
         nearby = self.anchor_kd.query_ball_point(rough_base, 1.)
         if len(nearby) > 1 and np.ptp(self.anchors[nearby, 2, 3]) > 1.:
             raise ValueError('Ambiguous map height at FIX; operator map review required')

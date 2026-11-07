@@ -117,6 +117,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_recording_mode()
         self.dashboard_tab.manual_ops_card.nearby_resume_requested.connect(self._show_nearby_resume)
         self.localization_sensor_tab.nearby_resume_requested.connect(self._show_nearby_resume)
+        self.dashboard_tab.manual_ops_card.numbered_start_requested.connect(self._show_numbered_start)
+        self.localization_sensor_tab.numbered_start_requested.connect(self._show_numbered_start)
 
         if self._core is not None:
             self.voice_card.start_requested.connect(lambda: self._core.request_launch('robot_voice'))
@@ -219,6 +221,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._resume_dialog.update_snapshot(self._latest_snapshot)
         self._resume_dialog.show()
         self._resume_dialog.raise_()
+
+    def _show_numbered_start(self):
+        self._show_nearby_resume()
+        self._resume_dialog.focus_number()
 
     def _select_created_map(self, manifest: str, backend: str) -> None:
         try:

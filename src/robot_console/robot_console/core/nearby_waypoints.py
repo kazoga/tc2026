@@ -16,27 +16,34 @@ def finite_xy(point):
     return all(v is not None and math.isfinite(v) for v in (point.x_m, point.y_m))
 
 
-def nearby_waypoints(route, localization, radius=30.0, limit=8):
+def waypoint_by_index(route, localization, index):
+    """配信中の配列番号から候補を得る。距離による絞り込みはしない。"""
     if (localization.enu_freshness != FreshnessLevel.OK or not finite_xy(localization)
             or not route.frame_id or route.frame_id != localization.frame_id
-            or route.geometry_version != route.route_version):
-        return []
+            or route.geometry_version != route.route_version
+            or not 0 <= index < len(route.waypoints)):
+        return None
+    wp = route.waypoints[index]
+    if not finite_xy(wp):
+        return None
+    distance = math.hypot(wp.x_m - localization.x_m, wp.y_m - localization.y_m)
+    # 同一座標に停止点等が並ぶため、次の異なる点から進行方向を得る。
+    heading = None
+    for following in route.waypoints[index + 1:]:
+        if finite_xy(following) and math.hypot(following.x_m - wp.x_m, following.y_m - wp.y_m) > 0.05:
+            heading = math.degrees(math.atan2(following.y_m - wp.y_m, following.x_m - wp.x_m))
+            break
+    flags = [name for enabled, name in ((wp.line_stop, '停止線'), (wp.signal_stop, '信号'),
+                                       (wp.not_skip, '必須通過')) if enabled]
+    return NearbyWaypoint(index, distance, heading, '・'.join(flags) or '通過点')
+
+
+def nearby_waypoints(route, localization, radius=30.0, limit=8):
     candidates = []
-    for index, wp in enumerate(route.waypoints):
-        if not finite_xy(wp):
-            continue
-        distance = math.hypot(wp.x_m - localization.x_m, wp.y_m - localization.y_m)
-        if distance > radius:
-            continue
-        # 同一座標に停止点等が並ぶことがあるため、次の異なる点から進行方向を得る。
-        heading = None
-        for following in route.waypoints[index + 1:]:
-            if finite_xy(following) and math.hypot(following.x_m - wp.x_m, following.y_m - wp.y_m) > 0.05:
-                heading = math.degrees(math.atan2(following.y_m - wp.y_m, following.x_m - wp.x_m))
-                break
-        flags = [name for enabled, name in ((wp.line_stop, '停止線'), (wp.signal_stop, '信号'),
-                                            (wp.not_skip, '必須通過')) if enabled]
-        candidates.append(NearbyWaypoint(index, distance, heading, '・'.join(flags) or '通過点'))
+    for index in range(len(route.waypoints)):
+        candidate = waypoint_by_index(route, localization, index)
+        if candidate is not None and candidate.distance_m <= radius:
+            candidates.append(candidate)
     return sorted(candidates, key=lambda c: (c.distance_m, c.index))[:limit]
 
 

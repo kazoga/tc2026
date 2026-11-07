@@ -1,0 +1,4 @@
+label,latitude,longitude,altitude,heading_deg,right_is_open,left_is_open,line_is_stop,signal_is_stop,isnot_skipnum
+G,36.08336370000,140.07864300000,,4.76022795,1.5,1.5,0,0,1
+G-O2_6,36.08340316667,140.07864706667,,4.76022795,1.5,1.5,0,0,1
+O2,36.08342290000,140.07864910000,,4.76022795,1.5,1.5,0,0,1

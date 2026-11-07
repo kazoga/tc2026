@@ -70,5 +70,7 @@ def test_seed_antenna_offset_yaw_and_map_height(tmp_path):
     assert np.allclose(engine.antenna_xy(seed), fix[:2])
     assert engine.base_pose(seed)[2, 3] == pytest.approx(1.)
     assert seed[2, 3] == pytest.approx(1.4)
-    with pytest.raises(ValueError, match='outside'):
-        engine.seed(np.array([100., 100., 0.]))
+    far_fix = np.array([100., 100., 0.])
+    far_seed = engine.seed(far_fix)
+    assert np.allclose(engine.antenna_xy(far_seed), far_fix[:2])
+    assert engine.base_pose(far_seed)[2, 3] == pytest.approx(1.)

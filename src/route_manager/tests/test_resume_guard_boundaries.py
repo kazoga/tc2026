@@ -1,10 +1,10 @@
-"""開始点の受理閾値と停止継続の境界をROS非依存で確認する。"""
+"""走行中の開始点変更と受信鮮度・距離の境界をROS非依存で確認する。"""
 
 from types import SimpleNamespace as NS
 
 import pytest
 
-from route_manager.resume_guard import ResumeGuard, ResumePolicy
+from route_manager.resume_guard import ResumeGuard
 
 
 def route_at(distance):
@@ -24,7 +24,7 @@ def receive(guard, *, linear=0., angular=0., lateral=0., stamp=0.):
     guard.follower(NS(header=header, route_version=100))
 
 
-def stationary_guard(**kwargs):
+def fresh_guard(**kwargs):
     now = [0.]
     guard = ResumeGuard(clock=lambda: now[0], **kwargs)
     receive(guard)
@@ -33,30 +33,29 @@ def stationary_guard(**kwargs):
     return guard, now
 
 
-@pytest.mark.parametrize('duration,allowed', [(.499999, False), (.5, True)])
-def test_stationary_duration_includes_the_boundary(duration, allowed):
+@pytest.mark.parametrize('duration', [0., .1, .5])
+def test_selection_does_not_require_stationary_dwell(duration):
     now = [0.]
     guard = ResumeGuard(clock=lambda: now[0])
-    receive(guard)
     now[0] = duration
-    receive(guard)
-    assert (guard.check(route_at(4.), 0) == '') == allowed
+    receive(guard, linear=.4, angular=.3)
+    assert guard.check(route_at(4.), 0) == ''
 
 
 @pytest.mark.parametrize('axis', ['linear', 'angular', 'lateral'])
 @pytest.mark.parametrize('speed,allowed', [
-    (.03, True), (-.03, True), (.030001, False), (-.030001, False),
+    (.03, True), (-.03, True), (.030001, True), (-.030001, True), (.5, True), (-.5, True),
     (float('nan'), False), (float('inf'), False),
 ])
-def test_speed_thresholds_and_nonfinite_values(axis, speed, allowed):
-    guard, now = stationary_guard()
+def test_moving_wheels_are_allowed_and_nonfinite_values_are_rejected(axis, speed, allowed):
+    guard, now = fresh_guard()
     receive(guard, **{axis: speed})
     assert (guard.check(route_at(4.), 0) == '') == allowed
 
 
 @pytest.mark.parametrize('age,allowed', [(1., True), (1.000001, False)])
 def test_receive_timeout_includes_the_boundary(age, allowed):
-    guard, now = stationary_guard()
+    guard, now = fresh_guard()
     now[0] += age
     assert (guard.check(route_at(4.), 0) == '') == allowed
 
@@ -66,7 +65,7 @@ def test_receive_timeout_includes_the_boundary(age, allowed):
     (float('nan'), False),
 ])
 def test_measurement_age_has_separate_past_and_future_limits(age, allowed):
-    guard, _ = stationary_guard(ros_clock=lambda: age)
+    guard, _ = fresh_guard(ros_clock=lambda: age)
     assert (guard.check(route_at(4.), 0) == '') == allowed
 
 
@@ -74,24 +73,23 @@ def test_measurement_age_has_separate_past_and_future_limits(age, allowed):
     (30., True), (30.000001, False), (float('nan'), False), (float('inf'), False),
 ])
 def test_distance_is_inclusive_and_requires_a_finite_position(distance, allowed):
-    guard, _ = stationary_guard()
+    guard, _ = fresh_guard()
     assert (guard.check(route_at(distance), 0) == '') == allowed
 
 
-def test_input_gap_restarts_stationary_dwell():
-    guard, now = stationary_guard()
+def test_fresh_samples_after_input_gap_allow_immediate_selection():
+    guard, now = fresh_guard()
     now[0] += 1.000001
-    receive(guard)
-    assert '停止' in guard.check(route_at(4.), 0)
-    now[0] += .5
-    receive(guard)
+    assert '未受信' in guard.check(route_at(4.), 0)
+    receive(guard, linear=.3)
     assert guard.check(route_at(4.), 0) == ''
 
 
-def test_linear_and_angular_thresholds_are_independent():
-    policy = ResumePolicy(linear_stop_threshold_mps=.01, angular_stop_threshold_radps=.02)
-    guard, _ = stationary_guard(policy=policy)
-    receive(guard, linear=.01, angular=.02)
+@pytest.mark.parametrize('mode', [1, 2])
+def test_both_autonomous_and_manual_modes_allow_moving_selection(mode):
+    guard, _ = fresh_guard()
+    receive(guard, linear=.5, angular=.4)
+    header = NS(frame_id='map', stamp=NS(sec=0, nanosec=0))
+    guard.drive(NS(header=header, mode=mode, output_linear_x=.7,
+                   output_angular_z=-.3, auto_resume_pending=False))
     assert guard.check(route_at(4.), 0) == ''
-    receive(guard, angular=.020001)
-    assert '停止' in guard.check(route_at(4.), 0)

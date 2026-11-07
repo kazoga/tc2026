@@ -101,13 +101,16 @@ def test_pose_interface_without_driving_side_effects(tmp_path):
         advertised = dict(peer.get_publisher_names_and_types_by_node('icp_localization', '/'))
         assert '/localization/pose_enu' in advertised
         assert not any('Twist' in t or 'Bool' in t for types in advertised.values() for t in types)
-        # Sensor discontinuity does not activate automatic GNSS reinitialization.
+        # LIOの連続性が切れた後は、新鮮なFIXから現在地で照合し直す。
         spin(.6, x=.1, cloud=False, odom=False)
         n = len(poses)
         spin(.3, x=.1, cloud=False, odom=False)
         assert len(poses) == n
-        spin(.5, x=.1, gnss=0.)
-        assert not node.core.localized and node.core.initialized_once
+        generation = node.core.generation
+        spin(3., x=.1, gnss=0., until=lambda: (
+            node.core.localized and node.core.generation > generation and len(poses) > n))
+        assert node.core.initialized_once
+        assert abs(poses[-1].pose.pose.position.x-.1) < .05
         initial = PoseWithCovarianceStamped(); initial.header.frame_id = 'map'
         initial.pose.pose.position.x = .1; initial.pose.pose.position.z = 1.
         initial.pose.pose.orientation.w = 1.

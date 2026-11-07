@@ -4,7 +4,7 @@ import pytest
 from PyQt5 import QtWidgets
 from robot_console.core.snapshot_model import ConsoleSnapshot, RouteView, RouteWaypointView, LocalizationStateView, FollowerView
 from robot_console.core.freshness import FreshnessLevel
-from robot_console.core.nearby_waypoints import nearby_waypoints, heading_text
+from robot_console.core.nearby_waypoints import nearby_waypoints, waypoint_by_index, heading_text
 from robot_console.ui_qt.widgets.route_resume_dialog import RouteResumeDialog
 
 
@@ -74,3 +74,148 @@ def test_dialog_requires_selection_service_success_and_matching_follower_ack():
     dialog.start_button.click()
     assert starts == [True]
     dialog.close()
+
+
+@pytest.fixture
+def dialog():
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    dialog = RouteResumeDialog()
+    yield dialog
+    dialog.close()
+
+
+def test_number_selects_point_outside_nearby_list_and_requires_ack_before_start(dialog):
+    s = scene()
+    dialog.radius.setCurrentIndex(0)  # 10mの近傍一覧に25m先の3番は現れない。
+    dialog.update_snapshot(s)
+    assert 3 not in [c.index for c in dialog.candidates]
+    calls, starts = [], []
+    dialog.select_start_requested.connect(lambda *args: calls.append(args))
+    dialog.start_requested.connect(starts.append)
+    dialog.number_input.setText('3')
+    dialog.number_button.click()
+    assert dialog.selected == 3
+    assert 'point 3' in dialog.details.text() and '25.00 m' in dialog.details.text()
+    dialog.apply_button.click()
+    assert calls == [(100, 3)] and not starts
+    assert not dialog.start_button.isEnabled()
+    s.route_state = replace(s.route_state, route_version=101, geometry_version=101)
+    s.route_resume = dict(index=3, pending=False, success=True, version=101, message='設定済み')
+    s.follower_state = FollowerView(state='IDLE', route_version=101, active_waypoint_index=3,
+                                    updated_at=datetime.now(timezone.utc))
+    dialog.update_snapshot(s)
+    assert dialog.selected == 3 and dialog.start_button.isEnabled()
+    dialog.start_button.click()
+    assert starts == [True]
+
+
+@pytest.mark.parametrize('text', ['', '-1', '5', '235', '1.5', 'WP0608', '9'*100])
+def test_invalid_number_does_not_retain_old_selection_or_send_requests(dialog, text):
+    dialog.update_snapshot(scene())
+    dialog.select_index(1)
+    calls = []
+    dialog.select_start_requested.connect(lambda *args: calls.append(args))
+    dialog.number_input.setText(text)
+    dialog.number_button.click()
+    assert dialog.selected is None
+    assert not dialog.apply_button.isEnabled() and not dialog.start_button.isEnabled()
+    assert '0〜4' in dialog.status.text()
+    dialog.apply_button.click()
+    assert not calls
+
+
+def test_zero_is_a_valid_start_index(dialog):
+    dialog.update_snapshot(scene())
+    dialog.number_input.setText('0')
+    dialog.number_button.click()
+    assert dialog.selected == 0 and dialog.apply_button.isEnabled()
+
+
+def test_enter_selects_number_without_applying_or_starting(dialog):
+    from PyQt5 import QtCore, QtTest
+    dialog.update_snapshot(scene())
+    calls, starts = [], []
+    dialog.select_start_requested.connect(lambda *args: calls.append(args))
+    dialog.start_requested.connect(starts.append)
+    dialog.number_input.setText('3')
+    QtTest.QTest.keyClick(dialog.number_input, QtCore.Qt.Key_Return)
+    assert dialog.selected == 3
+    assert not calls and not starts
+
+
+def test_editing_number_clears_previously_confirmed_start(dialog):
+    from PyQt5 import QtCore, QtTest
+    s = scene()
+    dialog.update_snapshot(s)
+    dialog.number_input.setText('1')
+    dialog.number_button.click()
+    dialog.apply_button.click()
+    s.route_resume = dict(index=1, pending=False, success=True, version=101, message='設定済み')
+    s.route_state = replace(s.route_state, route_version=101, geometry_version=101)
+    s.follower_state = FollowerView(state='IDLE', route_version=101, active_waypoint_index=1,
+                                   updated_at=datetime.now(timezone.utc))
+    dialog.update_snapshot(s)
+    assert dialog.start_button.isEnabled()
+    QtTest.QTest.keyClick(dialog.number_input, QtCore.Qt.Key_Backspace)
+    dialog.update_snapshot(s)
+    assert dialog.selected is None and not dialog.start_button.isEnabled()
+
+
+def test_far_number_can_be_inspected_but_cannot_be_applied(dialog):
+    s = scene()
+    s.route_state.waypoints[3] = replace(s.route_state.waypoints[3], y_m=31.)
+    dialog.update_snapshot(s)
+    dialog.number_input.setText('3')
+    dialog.number_button.click()
+    assert dialog.selected == 3
+    assert '30 m以内' in dialog.details.text()
+    assert not dialog.apply_button.isEnabled()
+
+
+@pytest.mark.parametrize('invalid', ['pose', 'frame', 'version', 'coordinate'])
+def test_number_selection_requires_current_valid_route_and_position(dialog, invalid):
+    s = scene()
+    if invalid == 'pose':
+        s.localization_state = replace(s.localization_state, enu_freshness=FreshnessLevel.STALE)
+    elif invalid == 'frame':
+        s.localization_state = replace(s.localization_state, frame_id='odom')
+    elif invalid == 'version':
+        s.route_state = replace(s.route_state, route_version=101)
+    else:
+        s.route_state.waypoints[1] = replace(s.route_state.waypoints[1], x_m=float('nan'))
+    dialog.update_snapshot(s)
+    dialog.number_input.setText('1')
+    dialog.number_button.click()
+    assert dialog.selected is None and not dialog.apply_button.isEnabled()
+
+
+def test_external_route_change_invalidates_number_selection(dialog):
+    s = scene()
+    dialog.update_snapshot(s)
+    dialog.number_input.setText('3')
+    dialog.number_button.click()
+    s.route_state = replace(s.route_state, route_version=101, geometry_version=101)
+    dialog.update_snapshot(s)
+    assert dialog.selected is None
+    assert not dialog.apply_button.isEnabled() and not dialog.start_button.isEnabled()
+
+
+def test_previous_success_for_same_number_cannot_acknowledge_a_new_request(dialog):
+    s = scene()
+    s.route_resume = dict(index=1, pending=False, success=True, version=100, message='前回の設定')
+    s.follower_state = FollowerView(state='IDLE', route_version=100, active_waypoint_index=1,
+                                   updated_at=datetime.now(timezone.utc))
+    dialog.update_snapshot(s)
+    dialog.number_input.setText('1')
+    dialog.number_button.click()
+    dialog.apply_button.click()
+    dialog.update_snapshot(s)
+    assert not dialog.start_button.isEnabled()
+    assert dialog._awaiting_result
+
+
+def test_waypoint_by_index_does_not_confuse_label_or_nearby_rank():
+    s = scene()
+    assert waypoint_by_index(s.route_state, s.localization_state, 3).distance_m == 25.
+    assert waypoint_by_index(s.route_state, s.localization_state, -1) is None
+    assert waypoint_by_index(s.route_state, s.localization_state, 5) is None

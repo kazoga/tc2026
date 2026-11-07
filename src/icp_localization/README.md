@@ -2,7 +2,7 @@
 
 固定ENU地図にFAST-LIOのIMU座標点群を点・平面ICPで照合する。LIO相対移動で次の姿勢を予測し、地図照合で補正する。`small_gicp` 1.0.1、NumPy、SciPyを使用する。
 
-GNSS系と同じ`/localization/pose_enu`（`geometry_msgs/PoseWithCovarianceStamped`、map座標の車軸中心姿勢）を出力する。経路追従・停止線処理・速度制御のロジックは共通。GNSS版と同じ`route_directory`を指定し、ウェイポイントの座標・番号・停止属性・道幅をそのまま使う。地図manifestと経路projectionの原点・方位・座標系の一致を起動時に検査する。
+GNSS系と同じ`/localization/pose_enu`（`geometry_msgs/PoseWithCovarianceStamped`、map座標の制御基準点姿勢）を出力する。実機の基準点は車軸中心、現在の模擬車体は`icart_mini`のmodel原点である。経路追従・停止線処理・速度制御のロジックは共通。GNSS版と同じ`route_directory`を指定し、ウェイポイントの座標・番号・停止属性・道幅をそのまま使う。地図manifestと経路projectionの原点・方位・座標系の一致を起動時に検査する。
 
 ## 入出力
 
@@ -10,21 +10,47 @@ GNSS系と同じ`/localization/pose_enu`（`geometry_msgs/PoseWithCovarianceStam
 |---|---|
 |IMU body点群|`/cloud_registered_body`|
 |同時刻のLIO姿勢|`/lio/odometry_raw`|
-|起動時のGNSS初期値|`/rtk_gps/fix`、`/rtk_gps/rtk_status`|
-|利用者が設定する初期位置|`/initialpose`（map座標の車軸中心、Z・傾斜も含む）|
+|初期位置待ち・LIO復旧時のGNSS初期値|`/rtk_gps/fix`、`/rtk_gps/rtk_status`|
+|利用者が設定する初期位置|`/initialpose`（map座標の制御基準点、Z・傾斜も含む）|
 |共通自己位置|`/localization/pose_enu`、TF `map → base_link`|
 |診断JSON|`/localization/icp_status`（`std_msgs/String`）|
 
 速度指令・走行許可・経路操作トピックは配信しない。GNSS系とICP系は同時起動せず、起動設定でどちらか一方を選ぶ。共通launchのICPモードはnavigatorの自律指令を既存muxへ接続する。既存のdriver制限、障害物処理、手動切替、指令途絶監視はそのまま使用する。
 
+模擬環境のmodel原点は水平接地時の車軸直下に相当し、真値比較も同じ点を使う。
+配信するTFの`base_link`はこの制御基準点であり、SDF内の車体箱link `base_link`とは異なる。
+LiDAR/IMU・アンテナの取付値は各環境の基準点から与える。
+座標の対応は[共通起動設計](../icart_bringup/docs/共通起動設計.md#目的構成)を参照する。
+
 ## 初期位置と追跡
 
-初期値は起動時に1回、同時刻のFIXと方位から設定する。実機共通起動のUM982は `gnss_seed_quality=fix_hdop` を使い、FIX・衛星20以上・0<HDOP<=1・補正齢0〜1.5秒・0<方位標準偏差<=3度を要求する。HDOP換算のNavSatFix共分散は実測誤差として初期候補の判定に使わない。
+`initialize_from_gnss=true`（既定）のとき、初期位置待ちでは同時刻の新鮮なFIXと方位から初期値を設定する。
+起動直後に加え、LIOの連続性が失われて推定姿勢を無効化した後も、その時点のFIX位置から自動で照合し直す。実機共通起動のUM982は `gnss_seed_quality=fix_hdop` を使い、FIX・衛星20以上・0<HDOP<=1・補正齢0〜1.5秒・0<方位標準偏差<=3度を要求する。HDOP換算のNavSatFix共分散は実測誤差として初期候補の判定に使わない。
 単独起動の既定 `receiver_covariance` は既知の水平標準偏差0.3 m以下を要求し、受信機由来の共分散がある配信元向けである。どちらも受信時の鮮度と同時刻の位置・品質を確認し、ICP照合が成立してから自己位置を配信する。主アンテナ位置のレバーアームを補正し、高さ・傾斜は地図の車体姿勢アンカーから設定する。地図ZにGNSS高度を直接代入しない。アンテナ間隔の設定値を実測値とみなした選別は行わない。
 
 `initialize_from_gnss:=false`の場合、または利用者が位置を設定したい場合は`/initialpose`を与える。地図座標と取付位置を確認し、ICPで地図との一致を確認してからpose配信を始める。
 
-追跡開始後はGNSSを自己位置補正にも再初期化にも使わない。ICP補正を採用できない点群ではLIOの相対移動を使って推定を続け、診断状態を`LIO_PREDICTION`とする。品質低下に連動した停止・FIX待ち・自動復帰は実装しない。LIOそのものが途絶した場合は新しいposeを配信しない。LIO座標系が切れた場合は推定を無効化し、利用者が`/initialpose`を設定するかノードを再起動する。
+有効な推定姿勢がある間は地図照合とLIO予測を使う。ICP補正を採用できない点群ではLIOの相対移動を使って推定を続け、診断状態を`LIO_PREDICTION`とする。
+この状態の推定姿勢や、利用者が設定した照合待ちの初期値を新しいGNSS値で置き換えない。
+LIOそのものが途絶した場合は新しいposeを配信しない。
+
+受理した連続raw LIOのstamp差を`dt`秒とし、次のいずれかでLIOの連続性が失われたと判定する。
+
+- 親フレーム`header.frame_id`の変更。
+- `dt > 0.5`秒。位置・向きが変わらなくても、この時刻間隔で失効する。
+- 相対並進の大きさが`3 × dt + 0.05` mを超える。
+- 相対回転角が`2 × dt + 0.05` radを超える。
+
+この場合は推定を無効化し、診断理由を`lio_discontinuity_wait_gnss_fix`としてpose配信を停止する。
+`initialize_from_gnss=false`では`lio_discontinuity_set_initialpose`となる。
+不正なLIO姿勢も`invalid_lio_pose`として無効化する。stampが増えないメッセージは採用しない。
+ICP照合品質の不採用と、LIO連続性の失効は別の状態である。
+復旧時はLIO入力が安定し、同時刻の新鮮なFIXと有効な方位が届くと、現在位置を初期候補にする。
+アンテナ位置の補正と地図の高さ・傾斜を適用し、同時刻のLIO・点群とのICP照合が成立してから
+`ICP_TRACKING`へ進んでposeを配信する。FIXだけで照合成立や走行開始とはしない。
+`initialize_from_gnss=false`、FIX・方位の品質不成立、地図高さが曖昧な場合は
+利用者がmap座標の`/initialpose`を与える。手動候補はGNSSで上書きしない。
+このノードは開始入力や速度指令を送らない。自己位置の成立を確認して、共通走行側の開始・再開操作を行う。
 
 ICP採用条件は、地図まで0.5 m以内の一致率60%以上、距離中央値0.3 m以下、100対応以上、正規化情報行列の最小/最大固有値比0.0001以上、収束、補正量0.8 m以下・回転8度以下。初期照合の3次元補正量上限は2 m。0.5秒より古い処理結果は採用しない。未採用でも走行側の状態を変更しない。
 
@@ -51,6 +77,9 @@ ros2 launch icart_bringup icp_route.launch.py \
 ```
 
 共通launchは`localization_mode:=icp`またはsessionの同名設定でも選択できる。GNSS系は`gnss`を指定する。
+模擬環境でも同じノード・登録処理・品質閾値を使う。模擬センサはFAST-LIOのbody点群とraw LIOへ
+接続し、取付設定だけを模擬車体の値に合わせる。設定生成と期限付きの走行評価は
+[共通起動](../icart_bringup/README.md)と[模擬評価手順](../obstacle_route_sim/README.md#期限付き自律走行評価)を参照する。
 GUIの「運行」で地図読み込み・初期照合と自己位置の配信を確認して「自律走行を開始 / 再開」を操作する。
 地図読み込み・初期照合中はposeが出ない。GUIは新鮮なICP診断と自己位置の成立を開始条件にし、
 診断の未受信・途絶時も開始を受け付けない。追跡開始後の照合不良は上記のLIO予測として扱う。
@@ -71,7 +100,7 @@ Gitからのcloneだけでは地図は用意されないため、別PCでは地�
 地図一式を別の保存先へ配置する場合は、全ファイルを揃えて `icp_map_manifest` を指定する。
 ワークスペースの保存先が変わった場合も参照先を更新する。
 
-JSONの`schema`は1。`projection`に原点緯度・経度・高度、`map_yaw_offset_rad`、`map_frame_id`、`datum`を明示する。`points`と`base_anchors`はそれぞれ`path`・`sha256`を持つ。点群はN×3以上のNPY、アンカーはN×4×4の地図→車軸中心SE3配列。パスはmanifest基準または絶対パス。高さアンカーは初期Z/傾斜の参考であり、XY・yawを記録軌跡へ固定する拘束ではない。アンカーから5 m超の地点や、高さが曖昧な重複地点ではGNSS初期値を採用しない。
+JSONの`schema`は1。`projection`に原点緯度・経度・高度、`map_yaw_offset_rad`、`map_frame_id`、`datum`を明示する。`points`と`base_anchors`はそれぞれ`path`・`sha256`を持つ。点群はN×3以上のNPY、アンカーはN×4×4の地図→車軸中心SE3配列。パスはmanifest基準または絶対パス。高さアンカーは初期Z/傾斜の参考であり、XY・yawを記録軌跡へ固定する拘束ではない。アンカーからの水平距離でGNSS初期値を拒否しない。最近傍アンカーの高さ・傾斜を初期値に用い、XY・yawはGNSS値を保つ。高さが曖昧な重複地点ではGNSS初期値を採用しない。
 
 ## ルート記録とGNSSとの比較
 

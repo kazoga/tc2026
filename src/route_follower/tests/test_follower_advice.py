@@ -7,6 +7,7 @@
 from pathlib import Path
 import sys
 import time
+from unittest.mock import patch
 
 import pytest
 
@@ -29,10 +30,11 @@ def _blocked_core(left_open: float = 2.0, right_open: float = 2.0) -> FollowerCo
     core.update_pose(Pose(0, 0))
     core.tick()
     now = time.time()
-    # 停止判定に使う位置履歴を、窓いっぱいに同じ位置で埋める。
-    core.pose_hist.clear()
-    for offset in range(5):
-        core.pose_hist.append((now - core.window_sec + offset * 0.4, Pose(0, 0)))
+    # 停止判定に使う車輪速度を、観測窓全体にわたって与える。
+    with patch('route_follower.follower_core.time.time') as clock:
+        for offset in range(11):
+            clock.return_value = now - core.window_sec + offset * 0.2
+            core.update_wheel_odometry(0., 0.)
     for index in range(core.hint_min_samples + 1):
         core.update_hint(HintSample(t=now - index * 0.1, front_blocked=True,
                                     left_offset=1.0, right_offset=1.0,

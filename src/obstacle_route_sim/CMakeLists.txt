@@ -66,6 +66,8 @@ install(
     tools/pedestrian_simulator_node.py
     tools/gnss_simulator_node.py
     tools/build_terrain_trial.py
+    tools/build_recorded_world.py
+    tools/build_recorded_gnss_profile.py
     tools/evaluate_terrain_trial.py
     tools/preview_terrain_trial.py
     tools/prepare_gazebo_runtime.py
@@ -76,6 +78,8 @@ install(
   FILES
     tools/pedestrian_core.py
     tools/gnss_environment_core.py
+    tools/recorded_gnss_core.py
+    tools/recorded_world_core.py
     tools/lio_noise_core.py
     tools/lio_evaluation_core.py
     tools/geographic_reconstruction_core.py
@@ -100,6 +104,9 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_generators tests/test_generators.py)
   ament_add_pytest_test(test_gnss_simulator tests/test_gnss_simulator.py)
   ament_add_pytest_test(test_terrain_trial tests/test_terrain_trial.py)
+  ament_add_pytest_test(test_recorded_world tests/test_recorded_world.py)
+  ament_add_pytest_test(test_recorded_gnss tests/test_recorded_gnss.py)
+  ament_add_pytest_test(test_evaluation_monitor tests/test_evaluation_monitor.py)
 endif()
 
 ament_package()

@@ -8,7 +8,7 @@ from launch.substitutions import LaunchConfiguration
 
 
 def generate_launch_description():
-    defaults = dict(route_directory='/media/nkb/TEST/autonomous_route_20261005/route',
+    defaults = dict(route_directory='/home/nkb/colcon_ws/maps/tsukuba2026_registered_5m/route',
                     icp_map_manifest='/home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json',
                     icp_backend_python_path='/home/nkb/colcon_ws_experiments/glim_runtime/python',
                     antenna_baseline_m='0', master_forward_m='',

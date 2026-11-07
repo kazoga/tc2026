@@ -1,0 +1,115 @@
+{
+  "spacing_m": 5.0,
+  "tolerance_m": 0.06,
+  "field_verified": false,
+  "files": [
+    {
+      "file": "fixed/part1.csv",
+      "source_sha256": "e7eeadddf03674abd322031e8284473774166baffd79a6d91e51e1874fae919f",
+      "original_points": 739,
+      "points": 279
+    },
+    {
+      "file": "fixed/part2.csv",
+      "source_sha256": "3f2f57c92972c90b810766cbaed3614fe0b2e644809231ab7d19a5158e847b44",
+      "original_points": 2965,
+      "points": 1246
+    },
+    {
+      "file": "variable/segments/edge_G_O2.csv",
+      "source_sha256": "a120210bb81aa44433685e7c392f58a12e2fe64d7162c75dacf0c0c9e508fdcd",
+      "original_points": 10,
+      "points": 3
+    },
+    {
+      "file": "variable/segments/edge_O10_O11.csv",
+      "source_sha256": "bf71daba463b727a4b71f2ff2038bab628cdeafbeafd41912681c3e5a13f3307",
+      "original_points": 62,
+      "points": 12
+    },
+    {
+      "file": "variable/segments/edge_O10_O12.csv",
+      "source_sha256": "3053ebc12194c8ca9bfdb90ca4400454d51f15b51636fa8a95ff98abd663c5cd",
+      "original_points": 21,
+      "points": 5
+    },
+    {
+      "file": "variable/segments/edge_O11_O13.csv",
+      "source_sha256": "7f05b638dae3caac9eb2d93bdd36775e69bce6173a2670d240c2e27badd51345",
+      "original_points": 26,
+      "points": 6
+    },
+    {
+      "file": "variable/segments/edge_O12_O13.csv",
+      "source_sha256": "d60abadea77aaf8a838cef36c8c6d17721fde1c8ac543cff3c6c5ca7de1a21e6",
+      "original_points": 47,
+      "points": 9
+    },
+    {
+      "file": "variable/segments/edge_O2_O3.csv",
+      "source_sha256": "e6fa698be4a119b7be3fc8445d7e7848906a73ad1a100f9e85c687d9739d9f59",
+      "original_points": 31,
+      "points": 6
+    },
+    {
+      "file": "variable/segments/edge_O3_O4.csv",
+      "source_sha256": "3eba67e40aaf5e67d2b6586cd3c325f40afd1a16daece4b872a9a28c866fd5be",
+      "original_points": 5,
+      "points": 2
+    },
+    {
+      "file": "variable/segments/edge_O3_O7.csv",
+      "source_sha256": "c12a335e3050b709185bf2d452b63d8eb914d956c2ac69d16d063803cdc3cc95",
+      "original_points": 18,
+      "points": 4
+    },
+    {
+      "file": "variable/segments/edge_O4_O5.csv",
+      "source_sha256": "cf2fc2e810652b9d0efc98a13627c6c77c118e46884f20ce8915b17e962efd91",
+      "original_points": 85,
+      "points": 15
+    },
+    {
+      "file": "variable/segments/edge_O4_O8.csv",
+      "source_sha256": "5cb2f8752fb8861c0ac444c9e1af752b5d5799b8ca4ee006d92d381e026427bd",
+      "original_points": 21,
+      "points": 5
+    },
+    {
+      "file": "variable/segments/edge_O6_O5.csv",
+      "source_sha256": "d3ec309bc346e9fea1d25b4c7e6bc20ef03374cc06a516987818c2515bf7f335",
+      "original_points": 23,
+      "points": 5
+    },
+    {
+      "file": "variable/segments/edge_O7_O6.csv",
+      "source_sha256": "4538920ad73e9e14e5a9b6cba02cf5a67e00833dfc0f445234e8c4185fb4d9e2",
+      "original_points": 85,
+      "points": 15
+    },
+    {
+      "file": "variable/segments/edge_O8_O10.csv",
+      "source_sha256": "c78a0c4901ee636c70e1c67c00b2b8f1410e8bce429a6bf257c44e4f351844d8",
+      "original_points": 23,
+      "points": 5
+    },
+    {
+      "file": "variable/segments/edge_O8_O9.csv",
+      "source_sha256": "af3d5e92243fbc4b746c63c6697b1a1e2420215b72979e8ba6c2e747bf970aee",
+      "original_points": 75,
+      "points": 14
+    },
+    {
+      "file": "variable/segments/edge_O9_O11.csv",
+      "source_sha256": "02dd1d72b2fd18c047531ebf9ae200b2be63813f898ae7a65d1ec8edc63dad11",
+      "original_points": 26,
+      "points": 6
+    },
+    {
+      "file": "variable/segments/edge_O9_O5.csv",
+      "source_sha256": "b0ee6dfe0c8c3e6a47f38ed9598998e1881a531b0e4cedf47264327905db460d",
+      "original_points": 25,
+      "points": 5
+    }
+  ]
+}

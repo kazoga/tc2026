@@ -33,6 +33,7 @@ class ManualOpsCard(QtWidgets.QGroupBox):
 
     manual_start_requested = QtCore.pyqtSignal(bool)
     nearby_resume_requested = QtCore.pyqtSignal()
+    numbered_start_requested = QtCore.pyqtSignal()
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__('走行操作', parent)
@@ -59,6 +60,9 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         clear_button.clicked.connect(lambda: self.manual_start_requested.emit(False))
         nearby_button = self._nearby_button = QtWidgets.QPushButton('近くのウェイポイントから再開…')
         nearby_button.clicked.connect(self.nearby_resume_requested.emit)
+        numbered_button = self._numbered_button = QtWidgets.QPushButton('番号を指定して走行開始…')
+        numbered_button.setMinimumHeight(42)
+        numbered_button.clicked.connect(self.numbered_start_requested.emit)
 
         status_row = QtWidgets.QHBoxLayout()
         status_row.addWidget(QtWidgets.QLabel('現在値:'))
@@ -71,6 +75,7 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         layout.addWidget(self._icp_check_label)
         layout.addWidget(send_button)
         layout.addWidget(nearby_button)
+        layout.addWidget(numbered_button)
         layout.addStretch(1)
         layout.addLayout(status_row)
         layout.addWidget(clear_button)

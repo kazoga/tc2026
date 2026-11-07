@@ -47,17 +47,17 @@ def samples(guard, moving=0., frame='map', pending=False):
     guard.follower(NS(header=header, route_version=100))
 
 
-def test_stop_guard_checks_speed_age_frame_distance_and_pose(core):
+def test_guard_accepts_motion_and_checks_age_frame_distance_and_pose(core):
     now = [0.]
     guard = ResumeGuard(clock=lambda: now[0], ros_clock=lambda: 10.)
     assert guard.check(core.route_model, 1)
     samples(guard)
-    assert guard.check(core.route_model, 1)
+    assert guard.check(core.route_model, 1) == ''
     now[0] = .6
     samples(guard)
     assert guard.check(core.route_model, 1) == ''
     samples(guard, moving=.1)
-    assert guard.check(core.route_model, 1)
+    assert guard.check(core.route_model, 1) == ''
     samples(guard)
     now[0] = 1.2
     samples(guard, frame='odom')

@@ -38,6 +38,8 @@ class Ground:
         if not (0 <= u < g['w']-1 and 0 <= v < g['h']-1):
             return None
         i, j = int(u), int(v)
+        if 'cell_valid' in g and not g['cell_valid'][j*(g['w']-1)+i]:
+            return None
         a, b = u-i, v-j
         h00, h10 = g['height'][j*g['w']+i:j*g['w']+i+2]
         h01, h11 = g['height'][(j+1)*g['w']+i:(j+1)*g['w']+i+2]

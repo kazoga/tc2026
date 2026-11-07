@@ -7,6 +7,45 @@
 
 詳細設計は `docs/obstacle_route_sim_詳細設計書.md` を参照する。
 
+## 実走地図を使う模擬環境
+
+`icart_mapping`で生成済みの点群地図と同じ記録のGNSS品質から、短区間のGazebo環境を作る。
+路面は観測形状を使う`observed`（既定）と、平面床を仮定する`flat`を選ぶ。
+経路追従・測位切替の評価には`flat`を利用できる。現地の精密再現や段差・坂の走破性評価ではない。
+入力・未知領域・モデルの制約は[試験環境の仕様](<docs/terrain3dとi-Cart miniの試験環境.md#実走点群からの試験環境>)を参照する。
+
+```bash
+# ROS環境とoverlayを有効化し、実在する地図成果物と新規出力先を指定する。
+python3 src/obstacle_route_sim/tools/build_recorded_world.py \
+  --map-manifest <地図成果物>/map_manifest.json \
+  --start-index 0 --end-index 30 --ground-mode flat \
+  --flat-ground-threshold 0.15 --output <新規world>
+python3 src/obstacle_route_sim/tools/build_recorded_gnss_profile.py \
+  --manifest <同じ地図成果物>/map_manifest.json \
+  --output <新規world>/gnss_profile.json
+ros2 run icart_bringup prepare_session --trial <新規world> --output <新規session>
+python3 src/obstacle_route_sim/tools/evaluate_terrain_trial.py \
+  --session <新規session>/session.yaml --output <新規評価結果> \
+  --startup-timeout 90 --timeout 300
+```
+
+地図だけがあり`work/obs_0.npz`と時刻付きkeyframesがない場合は、記録品質を復元できない。
+`flat`は初期位置の路面高さに床を置き、各点を近傍の記録車体に対する路面高さで正規化する。
+路面から指定高さ以下の点を床へ吸収し、それより高い物体は障害物として残す。
+観測に支持された範囲と、観測支持がなく床を仮定した範囲を別のmaskに保存する。
+地形だけの試験とGNSS品質の再現を分けて扱う。左右回避幅は初期値0で、運用上許可する範囲を
+確認する前に広げない。session生成後に模擬車体の取付角と融合パラメータの一致も確認する。
+生成処理はROSや実機を起動せず、評価コマンドが模擬スタックを起動・終了回収する。
+
+実機と同じICPを使う場合は、準備した`session.yaml`で`localization_mode: icp`と
+`icp_map_manifest`を設定する。manifestは経路と同じ投影の点群地図を指定し、
+必要に応じて`icp_backend_python_path`へ既存small_gicpのPythonディレクトリを指定する。
+`simulation_mount`から生成した`simulation_hardware.yaml`が模擬取付の正本となる。
+ICPの登録処理・品質閾値は実機と共通で、平坦化した環境と元地図の形状差は照合結果に含まれる。
+Fast DDSでは、評価器と共通bringupを起動する端末へ
+[点群用の共通通信設定](../icart_bringup/README.md#大きな点群の通信設定)を適用する。
+評価planにはRMW実装と明示したXMLのパス・SHA256を記録する。設定ファイルが読めない場合は起動しない。
+
 MID-360の取付角を変えて地面観測範囲を比較する方法は
 [LiDAR取付角と地面観測](docs/LiDAR取付角と地面観測.md)を参照する。
 
@@ -278,7 +317,39 @@ Node Health の判定まで確認する場合は `--start-ui` で `robot_console
 起動・設定タブの Node Health カードを見る。`run_session` が起動したノードは
 `robot_console` の子プロセスではないため、`GUI外で起動` として `RUNNING` 表示になる。
 
-### 成功条件
+### 期限付き自律走行評価
+
+準備済みsessionを評価器へ渡すと、共通スタックの起動・初回開始・記録・終了回収を自動実行する。
+同じsessionの`run_session`を別途起動しない。ROS overlayとGazebo runtimeを有効化して実行する。
+
+```bash
+# 入力検査と実行計画の保存だけを行う。ノードは起動しない。
+python3 src/obstacle_route_sim/tools/evaluate_terrain_trial.py \
+  --session "log/codex/${run_id}/session01/session.yaml" \
+  --output "log/codex/${run_id}/evaluation01" --timeout 300 --prepare-only
+
+# 同じ計画出力先を使える。既存の走行結果は上書きしない。
+python3 src/obstacle_route_sim/tools/evaluate_terrain_trial.py \
+  --session "log/codex/${run_id}/session01/session.yaml" \
+  --output "log/codex/${run_id}/evaluation01" \
+  --timeout 300 --startup-timeout 60 --stagnation-timeout 90
+```
+
+sessionの`localization_mode`（`gnss`または`icp`）とAI助言無効で評価し、
+入力が揃って停止しているときに開始を1回だけ送る。ICPでは初期地図照合によるpose成立も確認する。
+ERRORや入力失効の自動復旧は行わない。既定では予定停止へ到達すると
+`planned_stop_requires_ack`で終了する。`--ack-planned-stops`を付けると、一時停止点で
+新鮮な入力と2秒の停止を確認し、再開操作を各点1回だけ模擬する。信号点は解除しない。
+再開回数と停止時の真値位置は結果・telemetryに記録する。
+`--timeout`は起動を含む壁時計の上限なので、全周評価には経路長に応じた時間を指定する。
+停止・停滞・通信途絶・異常終了は`result.json`の`termination_reason`で区別する。
+終了コード0は完走判定と終了回収の成功を示す。
+
+結果の`goal_pass`、`no_human_intervention_pass`、入力鮮度、接触監視、状態遷移を確認する。
+詳細な条件、生成ファイル、接触検知の陽性確認は
+[試験環境の判定と制約](docs/terrain3dとi-Cart miniの試験環境.md#判定と制約)を参照する。
+
+### 起動確認の成功条件
 
 - 手順 1 が `固定地図を展開しました` を出力して終了コード 0 で終わる。
 - 全対象ノードが `ros2 node list` に現れる。

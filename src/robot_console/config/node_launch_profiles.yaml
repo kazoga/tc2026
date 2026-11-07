@@ -89,7 +89,7 @@ profiles:
     user_arguments: [route_directory, icp_map_manifest, icp_backend_python_path, antenna_baseline_m, master_forward_m, output_root]
     default_arguments:
       localization_mode: icp
-      route_directory: /media/nkb/TEST/autonomous_route_20261005/route
+      route_directory: /home/nkb/colcon_ws/maps/tsukuba2026_registered_5m/route
       icp_map_manifest: /home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json
       icp_backend_python_path: /home/nkb/colcon_ws_experiments/glim_runtime/python
       antenna_baseline_m: '0'

@@ -32,6 +32,7 @@ ros2 launch route_follower route_follower.launch.py \
 |------|----|------|-----|
 | `/active_route` | `tc_route_msgs/Route` | 追従対象ルート。`Route.version` と `start_index` を `FollowerCore` に転送。 | RELIABLE / TRANSIENT_LOCAL |
 | `/localization/pose_enu` | `geometry_msgs/PoseWithCovarianceStamped` | 現在姿勢。2D yaw を算出して `FollowerCore` へ投入。 | RELIABLE / VOLATILE |
+| `/ypspur_ros/odom`（内部名 `odom`） | `nav_msgs/Odometry` | 車輪の並進・角速度による停止判定。launch の `odom_topic` で選ぶ。 | BEST_EFFORT / VOLATILE |
 | `/obstacle_avoidance_hint` | `tc_route_msgs/ObstacleAvoidanceHint` | 障害物回避ヒント。最新値を統計化し滞留判定に利用。 | BEST_EFFORT / VOLATILE |
 | `/obstacle/layers` | `tc_perception_msgs/ObstacleLayers` | 水平スライス層の観測値。回避幅の上限に使う。未受信でも動作する。 | BEST_EFFORT / VOLATILE |
 | `/road_blocked` | `std_msgs/Bool` | 道路封鎖入力。Coreで最新状態を保持する。 | RELIABLE / VOLATILE |
@@ -119,9 +120,22 @@ Coreの回避幅は `avoid_min_offset_m=0.35`、`avoid_max_offset_m=5.0`、
 
 ## 動作確認手順
 1. `route_manager` を起動し、`/active_route` と `/report_stuck` が利用可能な状態にする。
-2. 本ノードを起動後、`ros2 topic echo /follower_state` で状態遷移を監視する。
+2. 車輪オドメトリが `/ypspur_ros/odom` に配信されていることを確認する。別名の場合は `odom_topic` を指定する。本ノードを起動後、`ros2 topic echo /follower_state` で状態遷移を監視する。
 3. `/manual_start` に `std_msgs/Bool data:true` を Publish し、`WAITING_STOP` から再開できることを確認する。
 4. `/report_stuck` を `ros2 service call` 等で模擬し、`decision_code` に応じたログと状態変化を確認する。
+
+## 停止と回避開始の判定
+
+車輪オドメトリの平面並進速度が0.05 m/s未満、角速度が0.10 rad/s未満の状態が
+2秒続くと低速・停止と判定する。計測時刻の古さ・受信間隔とも0.5秒以内を要求する。
+未受信、受信断、将来時刻、非有限速度の場合は計測を数え直し、位置履歴には代替しない。
+復旧後は2秒の観測窓を満たしてから、滞留の継続時間を数え直す。
+
+`RUNNING` で未到達の間、停止と前方閉塞の多数決が15秒続くと回避判断へ進む。
+前方が開いた場合、車輪が動いた場合、経路・目標・状態が切り替わった場合は
+滞留の継続時間を数え直す。ヒント不足が続く場合は停止継続後に `no_hint` で再計画を要求する。
+自己位置は目標の到達・復帰位置の判断に使い、位置の揺れを車輪の動きとして扱わない。
+AI助言の先行要求も同じ車輪停止判定を使う。実機での回避走行は未検証である。
 
 ## デバッグのヒント
 - `/active_route` の `header.frame_id` は検査しない。`/active_target` の `frame_id` は購読内容に依らず `target_frame` で配信する。

@@ -9,10 +9,10 @@
       - Route / Pose は最新1件の mailbox + 受け渡し用ロック（_inbox_lock）
       - Hint は Node 側で「多数決+中央値」まで統計済みとし、Core には最新値1件のみ渡す
         （Core 側は _hint_lock で最新統計値を保持・tick はスナップショット取得して使用）
-  - 状態変更や履歴更新は tick() のみが行う（一貫性確保）
+  - 追従状態の変更は tick() のみが行い、車輪停止の受信履歴は専用ロックで保護する。
 
 Phase2 必須要件（本ロジックで満たす）:
-  - 滞留検知（過去位置差＋平均速度, 連続時間しきい値あり）
+  - 滞留検知（車輪の並進・角速度と受信鮮度、連続時間しきい値あり）
   - Hintに基づく L字回避（横シフト→前進の2段階サブ目標 / deque）
   - 回避失敗時は WAITING_REROUTE へ（/report_stuck の呼出しは Node 側責務）
   - ルート差し替え時はポーズ履歴クリア＋滞留グレース期間（即誤検知防止）
@@ -150,8 +150,9 @@ class FollowerCore:
 
         # 滞留検知
         self.window_sec = 2.0
-        self.progress_epsilon_m = 0.10
         self.min_speed_mps = 0.05
+        self.min_angular_speed_rps = 0.10
+        self.wheel_odom_timeout_sec = 0.5
         self.stagnation_duration_sec = 15.0
         # ルート適用直後の滞留グレース期間（誤検知防止）
         self.stagnation_grace_sec = 2.0
@@ -196,6 +197,9 @@ class FollowerCore:
         self.pose_hist: Deque[Tuple[float, Pose]] = deque()
         self.stagnation_hold_start: Optional[float] = None
         self.stagnation_grace_until: float = 0.0
+        self._wheel_motion_lock = threading.Lock()
+        self._wheel_stopped_since: Optional[float] = None
+        self._wheel_last_received: Optional[float] = None
 
         # 回避管理
         self.avoid_active: bool = False
@@ -292,6 +296,26 @@ class FollowerCore:
         """最新ポーズを mailbox に上書き。状態は変更しない（tickで適用）。"""
         with self._inbox_lock:
             self._pose_mailbox = pose
+
+    def update_wheel_odometry(self, linear_speed_mps: float, angular_speed_rps: float) -> None:
+        """車輪速度の全サンプルを停止判定に反映する。非有限値と受信断で計測を切る。"""
+        now = time.time()
+        with self._wheel_motion_lock:
+            previous = self._wheel_last_received
+            valid = math.isfinite(linear_speed_mps) and math.isfinite(angular_speed_rps)
+            if not valid:
+                self._wheel_last_received = None
+                self._wheel_stopped_since = None
+                return
+            self._wheel_last_received = now
+            if (previous is None or not 0 <= now - previous <= self.wheel_odom_timeout_sec):
+                self._wheel_stopped_since = None
+            stopped = (abs(linear_speed_mps) < self.min_speed_mps
+                       and abs(angular_speed_rps) < self.min_angular_speed_rps)
+            if not stopped:
+                self._wheel_stopped_since = None
+            elif self._wheel_stopped_since is None:
+                self._wheel_stopped_since = now
 
     def update_hint_stat(self, fb_major: bool, med_l: float, med_r: float, enough: bool) -> None:
         """Hint統計の最新値をセット（Node側で統計済み）。"""
@@ -416,6 +440,7 @@ class FollowerCore:
         manual_start, sig_recog, road_blocked = self._get_control_snapshot()
 
         # --- 4) 本処理 ---
+        previous_state = (self.status, self.index)
         output = self._tick_main(
             fb_major,
             med_l,
@@ -425,6 +450,8 @@ class FollowerCore:
             sig_recog,
             road_blocked,
         )
+        if (self.status, self.index) != previous_state:
+            self.stagnation_hold_start = None
         if (self.advice_request_context is not None
                 and (self.advice_request_context[:2] != (self.route_version, self.index)
                      or self.status not in (FollowerStatus.RUNNING,
@@ -450,6 +477,7 @@ class FollowerCore:
         else:
             self.index = 0
         self.pose_hist.clear()
+        self.stagnation_hold_start = None
         self.avoid_active = False
         self.avoid_completed = False
         self.avoid_subgoals.clear()
@@ -525,6 +553,7 @@ class FollowerCore:
             if self._euclid_xy(cur_pose, pose) < self.arrival_threshold:
                 self.log(f"[FollowerCore] Avoidance sub-goal reached: {label}")
                 self.avoid_subgoals.popleft()
+                self.stagnation_hold_start = None
                 if self.avoid_subgoals:
                     next_label, next_pose = self.avoid_subgoals[0]
                     self.log(f"[FollowerCore] Proceed to next avoidance step: {next_label}")
@@ -602,6 +631,8 @@ class FollowerCore:
                 return FollowerOutput(self.last_target, self._make_state_dict())
             if self.obstacle_wait_until is not None and time.time() < self.obstacle_wait_until:
                 return FollowerOutput(self.last_target, self._make_state_dict())
+            if not self._is_currently_stopped():
+                return FollowerOutput(self.last_target, self._make_state_dict())
 
             # 待機上限を過ぎても解消しない。従来の回避を 1 回試みる。
             self.obstacle_wait_until = None
@@ -638,6 +669,10 @@ class FollowerCore:
         waiting_for_advice = self.status == FollowerStatus.STAGNATION_DETECTED
         if waiting_for_advice:
             self.status = FollowerStatus.RUNNING
+            if not self._is_currently_stopped() or not (enough and fb_major):
+                self._discard_advice()
+                self.stagnation_hold_start = None
+                waiting_for_advice = False
 
         # --- 4) RUNNING の到達判定 ---
         if self.status == FollowerStatus.RUNNING:
@@ -672,7 +707,9 @@ class FollowerCore:
                 exclude_stop = dist < self.arrival_threshold
 
             if waiting_for_advice or time.time() >= self.stagnation_grace_until:
-                if waiting_for_advice or self._check_stagnation_tick(exclude_stop=exclude_stop):
+                if waiting_for_advice or self._check_stagnation_tick(
+                        exclude_stop=exclude_stop or (
+                            enough and not fb_major and not self._is_road_blocked_sustained())):
                     self.status = FollowerStatus.STAGNATION_DETECTED
                     # 滞留検知をトリガとして road_blocked を最優先で確認する。
                     if self._is_road_blocked_sustained():
@@ -882,15 +919,14 @@ class FollowerCore:
             self._discard_advice()
 
     def _is_currently_stopped(self) -> bool:
-        """直近の位置履歴から、ほぼ停止しているかを判定する."""
-        if not self.pose_hist:
-            return False
+        """新鮮な車輪オドメトリの低速状態が観測窓全体に続いているかを判定する。"""
         now = time.time()
-        recent = [tp for tp in reversed(self.pose_hist) if (now - tp[0]) <= self.window_sec]
-        if len(recent) < 2:
-            return False
-        distance = self._euclid_xy(recent[0][1], recent[-1][1])
-        return (distance / max(self.window_sec, 1e-6)) < self.min_speed_mps
+        with self._wheel_motion_lock:
+            latest = self._wheel_last_received
+            since = self._wheel_stopped_since
+        return (latest is not None and since is not None
+                and 0 <= now - latest <= self.wheel_odom_timeout_sec
+                and now - since >= self.window_sec)
 
     def _take_advice_for_current_waypoint(self) -> Optional[AdviceDecision]:
         """現在の waypoint 向けに受領済みの助言を 1 回だけ取り出す."""
@@ -963,46 +999,17 @@ class FollowerCore:
         self.log(f"[FollowerCore] WAITING_REROUTE failed -> ERROR note='{note}'")
 
     def _check_stagnation_tick(self, exclude_stop: bool) -> bool:
-        """滞留判定。
-        条件:
-          - 直近 window_sec の移動距離 < progress_epsilon_m
-          - 直近 window_sec の平均速度 < min_speed_mps
-          - 上記が stagnation_duration_sec 継続
-          - exclude_stop=True の場合は判定しない
-        """
-        if exclude_stop or not self.pose_hist:
+        """車輪の低速・停止が所定時間続いたときに滞留とする。"""
+        if exclude_stop or not self._is_currently_stopped():
             self.stagnation_hold_start = None
             return False
-
         now = time.time()
-        window = self.window_sec
-        eps = self.progress_epsilon_m
-        min_v = self.min_speed_mps
-        need = self.stagnation_duration_sec
-
-        # 窓内サンプル抽出（新しい→古い）
-        recent: List[Tuple[float, Pose]] = [tp for tp in reversed(self.pose_hist) if (now - tp[0]) <= window]
-        if len(recent) < 2:
+        if self.stagnation_hold_start is None:
+            self.stagnation_hold_start = now
+        elif now - self.stagnation_hold_start >= self.stagnation_duration_sec:
             self.stagnation_hold_start = None
-            return False
-
-        _, p_new = recent[0]
-        _, p_old = recent[-1]
-        # 厳密なdt計算ではなく窓長を採用（保守的に判断）
-        dt = max(window, 1e-6)
-        dist = self._euclid_xy(p_new, p_old)
-        speed = dist / dt
-        cond = (dist < eps) and (speed < min_v)
-
-        if cond:
-            if self.stagnation_hold_start is None:
-                self.stagnation_hold_start = now
-            elif (now - self.stagnation_hold_start) >= need:
-                self.stagnation_hold_start = None
-                self.log(f"[FollowerCore] Stagnation detected dist={dist:.2f}m speed={speed:.2f}m/s window={window}s")
-                return True
-        else:
-            self.stagnation_hold_start = None
+            self.log('[FollowerCore] Stagnation detected by wheel odometry')
+            return True
         return False
 
     def validate_avoidance_parameters(self) -> Tuple[float, float, float, float]:

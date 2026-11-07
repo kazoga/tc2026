@@ -67,8 +67,9 @@ def geometry(config: dict) -> dict:
     imu = lidar - rotation(*angles) @ np.array(mid['lidar_in_imu_xyz'])
     master = lidar + [0., 0., above]
     master[0] = float(gps.get('master_forward_m', master[0]))
-    if not math.isfinite(master[0]):
-        raise ValueError('主アンテナ前後位置は有限値が必要')
+    master[1] = float(gps.get('master_left_m', master[1]))
+    if not all(math.isfinite(value) for value in master[:2]):
+        raise ValueError('主アンテナ前後左右位置は有限値が必要')
     slave = master + [-behind, 0., 0.]
     return dict(lidar=lidar.tolist(), imu=imu.tolist(), master=master.tolist(),
                 slave=slave.tolist(), rpy_deg=list(mid['rpy_deg']), baseline_m=behind)
@@ -161,7 +162,7 @@ def build_real_session(share: Path, planner_share: Path, fastlio_share: Path, li
         raise ValueError('GNSS/URG/車輪のシリアルポートが重複')
     catalog = read_yaml(share/'params/rtk_stations.yaml')
     station, _ = station_config(catalog, site, station, custom)
-    route_site = 'tsukuba2026' if site == 'tsukuba' else site
+    route_site = 'tsukuba2026_5m' if site == 'tsukuba' else site
     route_dir = (route_directory or planner_share/'routes'/route_site).resolve()
     route_name = 'route_config.yaml' if route_directory else (
         'route_config_fixed.yaml' if site == 'inagi' else 'route_config.yaml')
@@ -258,6 +259,8 @@ def build_real_session(share: Path, planner_share: Path, fastlio_share: Path, li
 
 def validate_runtime(config: dict) -> None:
     """不足時はプロセスを起動する前に具体的な設定不足を報告する。"""
+    if config.get('simulation_only'):
+        raise ValueError('模擬センサ取付設定は実機ドライバには使用できません')
     from ament_index_python.packages import get_package_prefix
     geometry(config)
     parameter = coordinator_parameter(config)

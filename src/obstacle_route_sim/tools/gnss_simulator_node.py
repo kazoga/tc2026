@@ -31,12 +31,13 @@ class GnssSimulator(Node):
                         baseline_nominal_m=.5, baseline_sigma_m=0., baseline_float_sigma_m=0.,
                         baseline_shift_m=0., baseline_shift_after_s=0.,
                         heading_fault_deg=0., heading_fault_after_s=0., heading_fault_duration_s=0.,
-                        heading_reference='vehicle_forward', start_fix_radius_m=0.)
+                        heading_reference='vehicle_forward', start_fix_radius_m=0.,
+                        map_yaw_offset_rad=0., recorded_profile='', degraded_sigma_m=1.5)
         self.values = {k: self.declare_parameter(k, v).value for k, v in defaults.items()}
         for key in ['horizontal_sigma_m', 'vertical_sigma_m', 'heading_sigma_deg',
                     'latency_sec', 'dropout_sec', 'dropout_duration_sec',
                     'baseline_sigma_m', 'baseline_float_sigma_m', 'baseline_shift_after_s',
-                    'start_fix_radius_m']:
+                    'start_fix_radius_m', 'degraded_sigma_m']:
             if not math.isfinite(self.values[key]) or self.values[key] < 0:
                 raise ValueError(key+' は有限の非負値が必要')
         if not all(math.isfinite(self.values[k]) for k in ['baseline_nominal_m', 'baseline_shift_m']):
@@ -49,7 +50,16 @@ class GnssSimulator(Node):
         if self.values['heading_reference'] not in ['vehicle_forward', 'antenna_baseline']:
             raise ValueError('heading_referenceはvehicle_forwardまたはantenna_baselineが必要')
         self.projection = ProjectionConfig(**{k: self.values[k] for k in
-            ['origin_latitude', 'origin_longitude', 'origin_altitude']})
+            ['origin_latitude', 'origin_longitude', 'origin_altitude', 'map_yaw_offset_rad']})
+        self.recorded_profile = None
+        if self.values['recorded_profile']:
+            from recorded_gnss_core import RecordedGnssProfile
+            self.recorded_profile = RecordedGnssProfile.load(
+                self.values['recorded_profile'], expected_projection={
+                    k: self.values[k] for k in ['origin_latitude', 'origin_longitude',
+                                              'origin_altitude', 'map_yaw_offset_rad']})
+            if self.values['buildings_json'] or self.values['start_fix_radius_m'] != 0:
+                raise ValueError('実測品質を使う場合はbuilding modelと開始FIX領域を無効にする')
         self.random = random.Random(self.values['seed'])
         self.environment = None
         if self.values['buildings_json']:
@@ -69,6 +79,7 @@ class GnssSimulator(Node):
         self.heading_pub = self.create_publisher(Imu, '/rtk_gps/heading', 10)
         self.status_pub = self.create_publisher(RtkStatus, '/rtk_gps/rtk_status', 10)
         self.ntrip_pub = self.create_publisher(String, '/rtk_gps/ntrip_status', 10)
+        self.profile_pub = self.create_publisher(String, '/sim/gnss_profile_status', 10)
         self.create_subscription(TFMessage, '/truth', self.on_truth, 10)
         self.create_timer(1/self.values['rate_hz'], self.sample)
         self.create_timer(.01, self.deliver)
@@ -107,6 +118,13 @@ class GnssSimulator(Node):
             self.queue.clear()
             return
         t = self.truth.transform
+        observed = None
+        if getattr(self, 'recorded_profile', None) is not None:
+            observed = self.recorded_profile.sample(t.translation.x, t.translation.y)
+            self.profile_pub.publish(String(data=json.dumps(observed, allow_nan=False)))
+            if observed['availability'] != 'observed':
+                self.queue.clear()
+                return
         q = t.rotation
         # roll/pitch を含むアンテナ lever arm。マスターは車軸の真上である。
         def rotate(x: float, z: float) -> tuple[float, float, float]:
@@ -131,15 +149,24 @@ class GnssSimulator(Node):
         if radius > 0 and math.dist(self.start_xy, (t.translation.x, t.translation.y)) <= radius:
             effect = None
         floating = bool(effect and effect['floating'])
+        if observed:
+            floating = observed['rtk_state'] == RtkStatus.STATE_RTK_FLOAT
         heading_sigma = self.values.get('float_heading_sigma_deg',5.) if floating else self.values['heading_sigma_deg']
+        if observed:
+            # 品質欠測を完全な方位へ変換しない。生成雑音は仮定、配信品質は観測値とする。
+            heading_sigma = observed['heading_stddev_deg'] or self.values.get('float_heading_sigma_deg', 5.)
         yaw += math.radians(self.random.gauss(0, heading_sigma))
         if (self.values.get('heading_fault_after_s', 0.) <= elapsed <
                 self.values.get('heading_fault_after_s', 0.)+self.values.get('heading_fault_duration_s', 0.)):
             yaw += math.radians(self.values.get('heading_fault_deg', 0.))
-        if floating != getattr(self,'previous_float',False):
+        if not observed and floating != getattr(self,'previous_float',False):
             self.get_logger().info('GNSS 状態: '+('FLOAT' if floating else 'FIX'))
             self.previous_float = floating
-        sigma = effect['sigma_m'] if floating else self.values['horizontal_sigma_m']
+        sigma = effect['sigma_m'] if effect and floating else self.values['horizontal_sigma_m']
+        if observed:
+            sigma = (self.values['horizontal_sigma_m'] if observed['rtk_state'] == 4 else
+                     self.values.get('float_sigma_m', .6) if observed['rtk_state'] == 3 else
+                     self.values.get('degraded_sigma_m', 1.5))
         vertical = self.values['vertical_sigma_m']
         noise = [self.random.gauss(0, s) for s in [sigma, sigma, vertical]]
         if effect:
@@ -156,6 +183,10 @@ class GnssSimulator(Node):
             fix.header.frame_id = frame
             fix.latitude, fix.longitude, fix.altitude = point.latitude, point.longitude, point.altitude
             fix.status.status = NavSatStatus.STATUS_GBAS_FIX
+            if observed:
+                fix.status.status = (NavSatStatus.STATUS_NO_FIX if observed['rtk_state'] == 0 else
+                                     NavSatStatus.STATUS_FIX if observed['rtk_state'] == 1 else
+                                     NavSatStatus.STATUS_GBAS_FIX)
             fix.status.service = NavSatStatus.SERVICE_GPS
             fix.position_covariance = [horizontal_variance, 0., 0., 0., horizontal_variance, 0., 0., 0., vertical*vertical]
             fix.position_covariance_type = NavSatFix.COVARIANCE_TYPE_DIAGONAL_KNOWN
@@ -166,7 +197,7 @@ class GnssSimulator(Node):
         status.rtk_state_raw = 'SIM_RTK_FLOAT' if floating else 'SIM_RTK_FIX'
         status.num_satellites = 10 if floating else 20
         status.hdop = 2.5 if floating else .7
-        status.heading_deg = (90-math.degrees(yaw)) % 360
+        status.heading_deg = (90-math.degrees(yaw+self.projection.map_yaw_offset_rad)) % 360
         status.heading_stddev_deg = heading_sigma
         # 共通のGPS位置誤差とは別に、受信機の相対baseline観測誤差を模擬する。
         baseline_sigma = self.values.get('baseline_float_sigma_m', 0.) if floating else self.values.get('baseline_sigma_m', 0.)
@@ -174,10 +205,21 @@ class GnssSimulator(Node):
                                                     if baseline_sigma > 0 else 0.)
         status.latitude, status.longitude, status.altitude = (
             fixes[0].latitude, fixes[0].longitude, fixes[0].altitude)
+        if observed:
+            status.rtk_state = observed['rtk_state']
+            status.rtk_state_raw = 'SIM_RECORDED_' + str(observed['rtk_state'])
+            status.num_satellites = observed['num_satellites'] or 0
+            status.hdop = observed['hdop'] if observed['hdop'] is not None else float('nan')
+            status.correction_age_s = (observed['correction_age_s']
+                                       if observed['correction_age_s'] is not None else float('nan'))
+            status.heading_stddev_deg = observed['heading_stddev_deg'] or 0.
         imu = Imu()
         imu.header = fixes[0].header
-        imu.orientation.z, imu.orientation.w = math.sin(yaw/2), math.cos(yaw/2)
+        geographic_yaw = yaw+self.projection.map_yaw_offset_rad
+        imu.orientation.z, imu.orientation.w = math.sin(geographic_yaw/2), math.cos(geographic_yaw/2)
         imu.orientation_covariance[8] = math.radians(heading_sigma)**2
+        if observed and observed['heading_stddev_deg'] is None:
+            imu.orientation_covariance[0] = -1.
         imu.angular_velocity_covariance[0] = -1.
         imu.linear_acceleration_covariance[0] = -1.
         self.queue.append((now+self.values['latency_sec'], fixes, status, imu))

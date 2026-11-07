@@ -98,6 +98,7 @@ def test_real_launch_has_no_simulator_and_sim_has_one_fusion(monkeypatch, tmp_pa
             assert pedestrians[0]['parameters'][0]['world_json'] == str(tmp_path/'world.json')
         follower = next(item for item in captured if item['package'] == 'route_follower')
         assert follower['parameters'][0]['start_immediately'] is False
+        assert ('odom', '/ypspur_ros/odom') in follower['remappings']
         navigator = next(item for item in captured if item['package'] == 'robot_navigator')
         assert navigator['parameters'][0]['require_motion_limits'] == (mode == 'real')
         params = {key: value for entry in navigator['parameters'] if isinstance(entry, dict)

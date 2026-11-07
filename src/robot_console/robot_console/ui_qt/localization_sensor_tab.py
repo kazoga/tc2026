@@ -66,6 +66,7 @@ DEFAULT_SENSOR_PANELS: List[ImageReference] = [
 class LocalizationSensorTab(QtWidgets.QWidget):
     """自己位置・センサ情報の詳細確認画面。"""
     nearby_resume_requested = QtCore.pyqtSignal()
+    numbered_start_requested = QtCore.pyqtSignal()
 
     def __init__(
         self,
@@ -127,6 +128,9 @@ class LocalizationSensorTab(QtWidgets.QWidget):
         resume_button = QtWidgets.QPushButton('近くのウェイポイントから再開…')
         resume_button.clicked.connect(self.nearby_resume_requested.emit)
         layout.addWidget(resume_button)
+        numbered_button = QtWidgets.QPushButton('番号を指定して走行開始…')
+        numbered_button.clicked.connect(self.numbered_start_requested.emit)
+        layout.addWidget(numbered_button)
         self._route_status_label = QtWidgets.QLabel('ルート未受信')
         self._route_status_label.setWordWrap(True)
         layout.addWidget(self._route_status_label)

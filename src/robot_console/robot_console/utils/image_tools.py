@@ -12,26 +12,32 @@ from sensor_msgs.msg import Image as ImageMsg
 def convert_image_message(msg: ImageMsg) -> Optional[Image.Image]:
     """sensor_msgs/Image を PIL.Image に変換する。"""
 
-    if msg.height == 0 or msg.width == 0:
+    if msg.height <= 0 or msg.width <= 0:
         return None
 
     encoding = msg.encoding.lower()
-    expected_size = msg.height * msg.width
     if encoding in {"rgb8", "bgr8"}:
         channels = 3
     elif encoding in {"rgba8", "bgra8"}:
         channels = 4
     elif encoding == "mono8":
         channels = 1
+    elif encoding in {"yuv422_yuy2", "yuyv", "yuy2", "yuv422", "uyvy"}:
+        if msg.width % 2:
+            return None
+        channels = 2
     else:
         return None
 
-    expected_size *= channels
-    if len(msg.data) < expected_size:
+    row_size = msg.width * channels
+    step = int(getattr(msg, 'step', 0) or row_size)
+    expected_size = msg.height * step
+    if step < row_size or len(msg.data) < expected_size:
         return None
 
     array = np.frombuffer(msg.data, dtype=np.uint8)
     array = array[:expected_size]
+    array = array.reshape((msg.height, step))[:, :row_size]
     array = array.reshape((msg.height, msg.width, channels))
 
     if encoding == "bgr8":
@@ -45,7 +51,14 @@ def convert_image_message(msg: ImageMsg) -> Optional[Image.Image]:
     elif encoding == "rgba8":
         mode = "RGBA"
     elif encoding == "mono8":
+        array = array[:, :, 0]
         mode = "L"
+    elif channels == 2:
+        import cv2
+        conversion = (cv2.COLOR_YUV2RGB_YUY2 if encoding in {"yuv422_yuy2", "yuyv", "yuy2"}
+                      else cv2.COLOR_YUV2RGB_UYVY)
+        array = cv2.cvtColor(array, conversion)
+        mode = "RGB"
     else:
         return None
 

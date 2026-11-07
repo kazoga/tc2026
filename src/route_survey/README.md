@@ -132,3 +132,10 @@ MID360反射強度は、明るい芝生等への拡張を拒否する補助情�
 `tools/evaluate_ground_thresholds.py` で同じbagの観測に対する閾値の感度を比較できる。
 比較条件、芝生・段差を誤って許可する反例、およびJev等の外部モデルが未導入であることは
 [閾値比較ツールの説明](docs/路面閾値の比較ツール.md)を参照。実機設定は変更しない。
+
+## 既存経路の間引き
+
+`tools/thin_route.py` はLLH経路を別ディレクトリへ間引く。距離上限は
+`params/default.yaml` の `spacing_m` を使い、停止点・形状・回避幅境界を保持する。
+つくばの既定経路と再生成手順は
+[間引きルート](../route_planner/routes/tsukuba2026_5m/README.md)を参照する。

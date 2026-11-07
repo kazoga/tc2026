@@ -39,6 +39,46 @@ def test_missing_projection_is_not_silently_replaced(tmp_path: Path) -> None:
         prepare(tmp_path, tmp_path/'session')
 
 
+def test_recorded_quality_disables_synthetic_fix_override_and_pedestrians(tmp_path):
+    trial = tmp_path/'trial'
+    trial.mkdir()
+    (trial/'trial.json').write_text(json.dumps(dict(scenario='recorded_map',
+        projection=dict(origin_latitude=36., origin_longitude=140.),
+        simulation_mount=dict(lio_mount_pitch_deg=26.9, lio_height_m=.6, baseline_m=.5))))
+    (trial/'route.csv').write_text('label,x,y,z,q1,q2,q3,q4\n0,0,0,0,0,0,0,1\n1,1,0,0,0,0,0,1\n')
+    (trial/'trial.sdf').write_text('<sdf><world/></sdf>')
+    (trial/'world.json').write_text('{}')
+    (trial/'gnss_profile.json').write_text('{}')
+    output = tmp_path/'session'
+    prepare(trial, output)
+    session = output/'session.yaml'
+    data = load_session(session, 'simulation')
+    assert data['recorded_gnss_profile'] == str(trial/'gnss_profile.json')
+    assert data['building_gnss'] is False and data['gnss_start_fix_radius_m'] == 0.
+    assert data['pedestrian_density'] == 0.
+    mount = yaml.safe_load((output/'fusion.yaml').read_text())['/**']['ros__parameters']
+    assert mount['lio_mount_pitch_deg'] == 26.9 and mount['lio_height_m'] == .6
+    assert mount['lio_mount_roll_deg'] == 0. and mount['master_height_m'] == .7
+    assert data['hardware_config'] == str(output/'simulation_hardware.yaml')
+    for key, invalid in [('building_gnss', True), ('gnss_start_fix_radius_m', 10.),
+                         ('pedestrian_density', .1)]:
+        changed = yaml.safe_load(session.read_text())
+        changed[key] = invalid
+        session.write_text(yaml.safe_dump(changed))
+        with pytest.raises(ValueError):
+            load_session(session, 'simulation')
+        changed[key] = data[key]
+        session.write_text(yaml.safe_dump(changed))
+    metadata = json.loads((trial/'trial.json').read_text())
+    metadata['source_map_manifest_sha256'] = 'expected-map-hash'
+    (trial/'trial.json').write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match='元地図'):
+        load_session(session, 'simulation')
+    (trial/'gnss_profile.json').write_text(json.dumps(dict(provenance=dict(sources=dict(
+        map_manifest=dict(sha256='expected-map-hash'))))))
+    assert load_session(session, 'simulation')['pedestrian_density'] == 0.
+
+
 def test_receiver_node_namespace_in_saved_session_resolves_to_public_topic_base(tmp_path):
     for name in ('projection.yaml', 'route.yaml'):
         (tmp_path/name).write_text('{}')

@@ -40,6 +40,9 @@ def generate_launch_description() -> LaunchDescription:
     pose_enu_topic_arg = DeclareLaunchArgument(
         'pose_enu_topic', default_value='/localization/pose_enu', description='ENU自己位置Poseトピック名'
     )
+    wheel_odom_topic_arg = DeclareLaunchArgument(
+        'odom_topic', default_value='/ypspur_ros/odom', description='停止判定用の車輪オドメトリ'
+    )
     obstacle_hint_topic_arg = DeclareLaunchArgument(
         'obstacle_hint_topic',
         default_value='/obstacle_avoidance_hint',
@@ -101,6 +104,7 @@ def generate_launch_description() -> LaunchDescription:
         remappings=[
             ('active_route', active_route_topic),
             ('localization/pose_enu', pose_enu_topic),
+            ('odom', LaunchConfiguration('odom_topic')),
             ('obstacle_avoidance_hint', obstacle_hint_topic),
             ('manual_start', manual_start_topic),
             ('sig_recog', signal_recognition_topic),
@@ -121,6 +125,7 @@ def generate_launch_description() -> LaunchDescription:
         node_name_arg,
         active_route_topic_arg,
         pose_enu_topic_arg,
+        wheel_odom_topic_arg,
         obstacle_hint_topic_arg,
         manual_start_topic_arg,
         signal_recognition_topic_arg,

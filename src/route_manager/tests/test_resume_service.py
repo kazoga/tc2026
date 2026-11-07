@@ -15,7 +15,7 @@ from route_follower.route_follower_node import RouteFollowerNode
 from manager_core import RouteModel, VersionMM, WaypointLite, Pose2D
 
 
-def test_dds_selection_ack_and_explicit_start():
+def test_dds_moving_selection_ack_and_explicit_start():
     rclpy.init(args=['--ros-args', '--log-level', 'warn'])
     manager = follower = observer = None
     executor = MultiThreadedExecutor(num_threads=3)
@@ -41,8 +41,10 @@ def test_dds_selection_ack_and_explicit_start():
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
                 stamp = observer.get_clock().now().to_msg()
-                drive = DriveModeStatus(mode=2)
+                drive = DriveModeStatus(mode=1, output_linear_x=.3, output_angular_z=.4)
                 odom = Odometry()
+                odom.twist.twist.linear.x = .3
+                odom.twist.twist.angular.z = .4
                 pose = PoseWithCovarianceStamped()
                 for pub, msg in zip(publishers, (drive, odom, pose)):
                     msg.header.stamp = stamp
@@ -60,6 +62,7 @@ def test_dds_selection_ack_and_explicit_start():
         version = future.result().route_version
         spin_until(lambda: states and states[-1].route_version == version and states[-1].state == 'IDLE')
         assert states[-1].active_waypoint_index == 1
+        assert not states[-1].target_valid
         manual.publish(Bool(data=True))
         spin_until(lambda: states[-1].route_version == version and states[-1].state == 'RUNNING')
         assert states[-1].active_waypoint_index == 1

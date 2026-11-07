@@ -13,6 +13,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>rosidl_runtime_py</exec_depend>
   <exec_depend>rcl_interfaces</exec_depend>
   <exec_depend>gz_transport_vendor</exec_depend>
   <exec_depend>gz_msgs_vendor</exec_depend>
@@ -46,6 +47,7 @@
   <exec_depend>rtk_gps_um982_msgs</exec_depend>
   <exec_depend>tf2_msgs</exec_depend>
   <exec_depend>tc_route_msgs</exec_depend>
+  <exec_depend>tc_geo_msgs</exec_depend>
   <exec_depend>route_planner</exec_depend>
   <exec_depend>route_manager</exec_depend>
   <exec_depend>route_follower</exec_depend>

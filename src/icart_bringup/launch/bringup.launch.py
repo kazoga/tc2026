@@ -71,7 +71,9 @@ def setup(context) -> list:
                     node('obstacle_route_sim', 'gnss_simulator_node.py', [projection, {
                         'buildings_json': str(directory/'world.json') if data.get('building_gnss', True) else '',
                         'heading_reference': 'antenna_baseline',
+                        'baseline_nominal_m': float(data.get('baseline_nominal_m', .5)),
                         'start_fix_radius_m': float(data.get('gnss_start_fix_radius_m', 10.)),
+                        'recorded_profile': data.get('recorded_gnss_profile', ''),
                         'baseline_sigma_m': .002, 'baseline_float_sigma_m': .04,
                         **{key: float(data.get(key, 0.)) for key in [
                             'heading_fault_deg', 'heading_fault_after_s', 'heading_fault_duration_s']}}])]
@@ -119,7 +121,8 @@ def setup(context) -> list:
                     'goal_label': str(data['goal_label']), 'checkpoint_labels': ['']}],
                      [('odom', '/ypspur_ros/odom')]),
                 node('route_follower', 'route_follower', [{
-                    'start_immediately': False, 'use_ai_advice': use_ai_advice}]),
+                    'start_immediately': False, 'use_ai_advice': use_ai_advice}],
+                     [('odom', '/ypspur_ros/odom')]),
                 node('obstacle_monitor', 'obstacle_monitor'),
                 node('robot_navigator', 'robot_navigator', params=[{
                     'pose_timeout_sec': 1., 'odom_timeout_sec': 1.,
