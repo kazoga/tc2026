@@ -6,6 +6,8 @@ route_follower:
     start_immediately: false
     target_frame: "map"
     avoid_back_offset_m: 0.75
+    avoid_rejoin_max_waypoints: 5
+    avoid_rejoin_max_distance_m: 15.0
 
     # AI 助言。false の間は従来どおりの回避だけで走る。
     use_ai_advice: false

@@ -163,6 +163,8 @@ class FollowerCore:
         self.avoid_forward_clearance_m = 2.0
         self.max_avoidance_attempts_per_wp = 2
         self.avoid_back_offset_m = 0.5
+        self.avoid_rejoin_max_waypoints = 5
+        self.avoid_rejoin_max_distance_m = 15.0
 
         # 再経路待機
         self.reroute_timeout_sec = 30.0
@@ -1218,10 +1220,23 @@ class FollowerCore:
         dist = math.hypot(px - proj_x, py - proj_y)
         return proj_x, proj_y, dist
 
+    def validate_rejoin_parameters(self) -> Tuple[int, float]:
+        """復帰探索の点数・累積経路長の上限を検査する。0はスキップを無効にする。"""
+        count = self.avoid_rejoin_max_waypoints
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError('avoid_rejoin_max_waypoints は0以上の整数が必要です')
+        try:
+            distance = float(self.avoid_rejoin_max_distance_m)
+        except (TypeError, ValueError) as error:
+            raise ValueError('avoid_rejoin_max_distance_m は0以上の有限値が必要です') from error
+        if not math.isfinite(distance) or distance < 0.0:
+            raise ValueError('avoid_rejoin_max_distance_m は0以上の有限値が必要です')
+        return count, distance
+
     def _decide_rejoin_index_after_avoidance(
         self, p2: Pose, route: Route, index: int
     ) -> int:
-        """L字回避完了後に自然復帰するウェイポイントindexを決定する。"""
+        """現在WPから点数・累積経路長で制限した前方区間だけを探索する。"""
         waypoints = route.waypoints
         if not waypoints:
             return index
@@ -1230,10 +1245,30 @@ class FollowerCore:
         base_index = max(0, min(index, n - 1))
         if base_index >= n - 1:
             return n - 1
+        try:
+            max_waypoints, max_distance = self.validate_rejoin_parameters()
+        except ValueError as error:
+            self.log(f'[FollowerCore] Invalid rejoin settings: {error}; keep index={base_index}')
+            return base_index
+        if (max_waypoints == 0 or max_distance == 0.0
+                or not all(math.isfinite(v) for v in (p2.x, p2.y, p2.yaw))):
+            return base_index
+
+        end_index = base_index
+        distance = 0.0
+        for i in range(base_index, min(base_index + max_waypoints, n - 1)):
+            a, b = waypoints[i].pose, waypoints[i + 1].pose
+            length = math.hypot(b.x - a.x, b.y - a.y)
+            if not math.isfinite(length) or distance + length > max_distance + 1e-9:
+                break
+            distance += length
+            end_index = i + 1
+        if end_index == base_index:
+            return base_index
 
         e_x = 0.0
         e_y = 0.0
-        for seg_index in range(base_index, n - 1):
+        for seg_index in range(base_index, end_index):
             seg_dx = waypoints[seg_index + 1].pose.x - waypoints[seg_index].pose.x
             seg_dy = waypoints[seg_index + 1].pose.y - waypoints[seg_index].pose.y
             seg_len = math.hypot(seg_dx, seg_dy)
@@ -1243,14 +1278,18 @@ class FollowerCore:
                 break
 
         if abs(e_x) < 1e-9 and abs(e_y) < 1e-9:
-            # ルート方向が求まらない場合は従来通りp2のyawを使用する。
+            # 非ゼロ長の区間がなければ、現在姿勢のyawを使用する。
             e_x = math.cos(p2.yaw)
             e_y = math.sin(p2.yaw)
 
         best_segment: Optional[int] = None
         best_distance = float("inf")
 
-        for i in range(base_index, n - 1):
+        for i in range(base_index, end_index):
+            a, b = waypoints[i].pose, waypoints[i + 1].pose
+            # 近接した復路など、現在の進行区間に対して逆向きの区間を除外する。
+            if (b.x - a.x) * e_x + (b.y - a.y) * e_y < -1e-9:
+                continue
             proj_x, proj_y, dist = self._project_point_to_segment(
                 p2, waypoints[i].pose, waypoints[i + 1].pose
             )

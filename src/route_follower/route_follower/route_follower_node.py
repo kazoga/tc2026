@@ -24,6 +24,7 @@ import rclpy
 from rclpy.node import Node
 from tc_diagnostics import DiagnosticReporter, report_alive
 from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy, HistoryPolicy
+from rcl_interfaces.msg import ParameterDescriptor
 
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped, Pose, Quaternion
@@ -106,6 +107,8 @@ class RouteFollowerNode(Node):
         self.declare_parameter("start_immediately", True)
         self.declare_parameter("target_frame", "map")
         self.declare_parameter("avoid_back_offset_m", 0.5)
+        self.declare_parameter("avoid_rejoin_max_waypoints", 5, ParameterDescriptor(read_only=True))
+        self.declare_parameter("avoid_rejoin_max_distance_m", 15.0, ParameterDescriptor(read_only=True))
         self.declare_parameter("road_blocked_confirmation_sec", 5.0)
 
         # AI 助言。既定は無効で、有効化しない限り従来どおりの回避だけで走る。
@@ -148,6 +151,9 @@ class RouteFollowerNode(Node):
         self.core.start_immediately = self.start_immediately
         self.core.avoid_back_offset_m = avoid_back_offset
         self.core.validate_avoidance_parameters()
+        self.core.avoid_rejoin_max_waypoints = self.get_parameter("avoid_rejoin_max_waypoints").value
+        self.core.avoid_rejoin_max_distance_m = self.get_parameter("avoid_rejoin_max_distance_m").value
+        self.core.validate_rejoin_parameters()
         self.core.road_blocked_confirmation_sec = road_blocked_confirmation
         self.pub_avoidance = self.create_publisher(AvoidanceStatus, 'avoidance_status', 10)
         self.core.use_ai_advice = bool(self.get_parameter("use_ai_advice").value)
