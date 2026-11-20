@@ -92,7 +92,8 @@ FIX率を絶対位置精度とは扱わない。
 `icp_map_manifest`を指定する。自己位置の出力接口と走行制御はGNSS系と共通で、
 有効なICP/LIO推定姿勢は保持し、初期位置待ちでは新鮮なFIXと有効な方位から地図照合を行う。
 LIOの連続性が失われた後も同じ条件で照合し直し、ICP成立後にGUIの開始条件を満たす。
-通常版GUIの初期値に、停止16点・推定回避幅を持つつくば1,525点の間引きルート（`src/route_planner/routes/tsukuba2026_5m`、課題Aなし）・ワークスペース内のFIX拘束地図・既存のsmall_gicp
+通常版GUIの初期値に、停止16点・推定回避幅を持つつくば1,525点の間引きルート（課題Aなし）を
+採取session付きの形式へ配置した `maps/tsukuba2026_registered_5m/route/`・ワークスペース内のFIX拘束地図・既存のsmall_gicp
 ライブラリを設定している。ベース地図は `/home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json`。
 ICP自律走行は選択した固定地図を参照する。ログ記録は固定地図を参照しない。保存済みの個別設定は保持する。切替時は現在の構成を停止し、
 「起動・設定」で実行環境・走行モードを選び、プリセットを適用してから起動する。
@@ -362,10 +363,14 @@ ros2 launch robot_console robot_console.launch.py start_gnss:=true gnss_site:=�
 
 ### 登録済みつくばルートの設定
 
-`route_planner/routes/tsukuba2026/` の分割CSVを使う場合は、起動・設定の
+同梱の分割CSVを使う場合は、起動・設定の
 `Route Planner` と `Route Manager` を起動予定へ追加し、両方の `config:` 欄に
 `params/tsukuba2026.yaml` を入力する。課題Aを含む場合は両方を
-`params/tsukuba2026_task_a.yaml` にし、通過点を確認する。これは一般の設定入力であり、
+`params/tsukuba2026_task_a.yaml` にし、通過点を確認する。
+この2つのカードは `route_planner/routes/tsukuba2026_5m/` の間引き版を使う。
+`route_planner/routes/tsukuba2026/` の密な原本は、両方のカードをそれぞれ
+`params/tsukuba2026_dense.yaml` または `params/tsukuba2026_task_a_dense.yaml` にする。
+これは一般の設定入力であり、
 登録ルート専用の一覧選択ではない。詳細は
 [登録経路の手順](../route_survey/docs/本走行ルートの登録と選択課題Aの通路網を作る手順.md)を参照する。
 

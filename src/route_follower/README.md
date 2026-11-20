@@ -8,9 +8,9 @@
 
 ## 主な機能
 - `/active_route` 受信時に `FollowerCore` へ適用。通常ルートは `start_immediately` に従い、`require_manual_start=true` は新しい開始入力を待つ。
-- `/localization/pose_enu`・`/obstacle_avoidance_hint`・`/sig_recog`・`/manual_start` を購読し、追従状態や滞留判定に利用。
+- `/localization/pose_enu`・車輪オドメトリ・`/obstacle_avoidance_hint`・`/sig_recog`・`/manual_start` を購読し、追従状態や滞留判定に利用。
 - `FollowerCore.tick()` の結果を `/active_target` と `/follower_state` へ出力し、滞留統計も Publish。
-- 滞留検知時に `/report_stuck` を呼び出し、`decision_code` や `offset_hint` を反映して走行継続・スキップ・失敗を判定。
+- 局所回避で解消できない滞留では `/report_stuck` を呼び出し、新しい経路を待つ。`DECISION_FAILED` は `ERROR` へ遷移し、その他の応答値はログへ記録する。
 - `/follower_state` を制御周期で配信し、`/active_target` は表示用の目標として `resend_interval_sec` ごとに再送。
 
 ## 起動方法

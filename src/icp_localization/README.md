@@ -60,16 +60,22 @@ ICP採用条件は、地図まで0.5 m以内の一致率60%以上、距離中央
 
 通常ワークスペースの`install/setup.bash`を読み込んだGUIで「起動・設定」を開き、実行環境「実機」・作業「自律走行」・自己位置「ICP」を選んでプリセットを適用する。「実機・ICP地図照合走行」の設定を確認して一斉起動する。GNSS系から切り替える際は現在の走行を停止し、起動中の構成を終了してから切り替える。
 
-GUIと`icp_route.launch.py`の初期値は共通である。
+GUIと`icp_route.launch.py`の初期値は共通である。ルート・地図の配置先はワークスペースを基準に示す。
+別PCへ移す場合は起動引数の参照先を実際の保存先へ変更する。
 
-|設定|初期値|
+|設定|初期設定・配置先|
 |---|---|
-|記録ルート|`/media/nkb/TEST/autonomous_route_20261005/route`|
-|地図manifest|`/home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json`|
-|small_gicpディレクトリ|`/home/nkb/colcon_ws_experiments/glim_runtime/python`|
+|記録ルート|`maps/tsukuba2026_registered_5m/route/`：つくば1,525点の間引きルートを採取session付きの形式へ配置したもの|
+|地図manifest|`maps/tsukuba2026_base/map_manifest.json`|
+|small_gicpディレクトリ|`icp_backend_python_path`で指定する既存のPython拡張配置先。実行PythonのABIとの一致が必要|
 |走行設定の保存先|`auto`：ルートの場所に対応した `maps/inagi/runs/日時/session/` または `maps/tsukuba/runs/日時/session/`|
 
-全3,704点の記録ルートを使う。GNSS系でも同じ記録ルートを選ぶ。保存済みの利用者設定があればそちらを優先する。記録ルートを保存するメディアが未接続、ファイルが不足、地図と経路の投影が不一致の場合は起動できない。媒体・設定を確認して再度起動する。通常のGUIから利用でき、一時領域へのoverlay配置や隔離版GUIの専用起動は不要。
+経路データの原本と間引き条件は[つくば2026 間引きルート](../route_planner/routes/tsukuba2026_5m/README.md)を参照する。
+Git管理する分割CSVと、`route_directory`へ渡す採取session付きの単一CSV形式は異なる。
+`maps/`配下の記録ルート・地図はGit管理外のため、cloneだけでは揃わない。
+GNSS系との比較では同じ記録ルートを選ぶ。保存済みの利用者設定があればそちらを優先し、
+既存sessionの経路を自動更新しない。保存先が未接続、必要ファイルが不足、地図と経路の投影が
+不一致の場合は起動できない。保存先・設定を確認して再度起動する。
 
 ```bash
 ros2 launch icart_bringup icp_route.launch.py \

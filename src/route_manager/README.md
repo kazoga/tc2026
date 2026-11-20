@@ -47,7 +47,7 @@ ros2 launch route_manager route_manager.launch.py \
 | 名称 | 型 | 説明 |
 |------|----|------|
 | `/report_stuck` | `tc_route_msgs/srv/ReportStuck` | `route_follower` からの滞留通報を受け付け、再計画方針と `offset_hint` を返す。 |
-| `/select_route_start` | `tc_route_msgs/srv/SelectRouteStart` | 停止・手動モードを確認して既存ルートの開始点を変更し、明示開始待ちにする。 |
+| `/select_route_start` | `tc_route_msgs/srv/SelectRouteStart` | 入力鮮度・速度値・座標・距離・世代を確認して既存ルートの開始点を変更し、明示開始待ちにする。走行中も受け付ける。 |
 
 ### Subscription
 

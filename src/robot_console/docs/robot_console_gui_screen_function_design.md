@@ -111,6 +111,8 @@ ICP開始入力には診断による条件を設けるが、画面の値だけ�
 手動採取の保存ルートと、登録済みの `tsukuba2026` / 課題A用起動カードは異なる入力契約である。
 登録ルートは `route_planner`・`route_manager` の両方の `config:` 欄へ
 対応する `params/tsukuba2026.yaml` または `params/tsukuba2026_task_a.yaml` を入力する。
+これらは `routes/tsukuba2026_5m/` の間引き版を指す。密な原本 `routes/tsukuba2026/` は
+両方に `params/tsukuba2026_dense.yaml` または `params/tsukuba2026_task_a_dense.yaml` を指定する。
 専用の登録ルート一覧は持たない。共通スタックと個別routeノードを重複起動しない。
 33区間のAI幅推定は実機確認済み幅を意味しない。保存済みCSVの境界補間も再生成・照合が
 未完了であり、走行前に元区間上限と現地の境界を確認する。新環境の地図生成で自動適用しない。

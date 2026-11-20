@@ -26,7 +26,7 @@
 | --- | --- |
 | GUIの操作・開始条件 | [操作手順](../src/robot_console/README.md)、[画面仕様](../src/robot_console/docs/robot_console_gui_screen_function_design.md) |
 | 記録・地図・ルート・走行 | [現地の操作手順](公園テスト運用.md)、[地図生成と解析](../src/icart_mapping/README.md) |
-| 同梱の本走行経路・課題A | [つくば2026経路](../src/route_planner/routes/tsukuba2026/README.md) |
+| 同梱の本走行経路・課題A | [既定の間引き経路](../src/route_planner/routes/tsukuba2026_5m/README.md)、[密な原本・通路網](../src/route_planner/routes/tsukuba2026/README.md) |
 | 自己位置推定 | [GNSS/LIO融合](../src/gnss_lio_fusion/README.md)、[ICP](../src/icp_localization/README.md) |
 | 音声案内 | [robot_voice](../src/robot_voice/README.md) |
 | 環境・検証・成果物の扱い | [開発と検証](development.md) |

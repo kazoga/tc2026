@@ -111,9 +111,14 @@ python3 src/route_survey/tools/build_task_a_route.py \
 
 ### 6. 起動カードを置く
 
-`route_planner` と `route_manager` の `params/` に同名で置く。`robot_console` の
-「起動・設定」で両方のprofileを起動予定へ追加し、それぞれの `config:` 欄へ
-`params/tsukuba2026.yaml` または `params/tsukuba2026_task_a.yaml` を入力する。
+`route_planner` と `route_manager` の `params/` に同名で置く。手順2・5で生成した
+密な原本を使うカードは `tsukuba2026_dense.yaml` と `tsukuba2026_task_a_dense.yaml` である。
+既定カード `tsukuba2026.yaml` と `tsukuba2026_task_a.yaml` は、独立した
+`routes/tsukuba2026_5m/` の間引き版を指す。原本を変更しても間引き版には自動反映しないため、
+[間引きルートの再生成と確認](../../route_planner/routes/tsukuba2026_5m/README.md#再生成と確認)も行う。
+
+`robot_console` の「起動・設定」で両方のprofileを起動予定へ追加し、
+それぞれの `config:` 欄へ同じカードの `params/<カード名>.yaml` を入力する。
 課題A対応の設定では `route_manager` の `checkpoint_labels` にチェックポイントのノードIDを入れる。
 
 GUIの「記録ルート」一覧は採取sessionを伴う単一CSVの入力用であり、この分割CSV形式を

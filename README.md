@@ -285,7 +285,8 @@ ros2 run icart_bringup run_digital_twin --output log/digital_twin/session01 --st
 - [共通起動](src/icart_bringup/README.md): 実機・模擬環境の選択とセッション準備
 - [経路採取・編集](src/route_survey/README.md): 手動走行から LLH 経路を保存
 - [シミュレーション](src/obstacle_route_sim/README.md): 地形・センサ生成と評価
-- [本走行コース](src/route_planner/routes/tsukuba2026/README.md): 回避幅付きの全域固定経路（実機走行は未確認）
+- [本走行コースの既定経路](src/route_planner/routes/tsukuba2026_5m/README.md): 回避幅付きの5 m間引き版と課題Aの設定（幅・停止位置・全区間の通行可否は未検証）
+- [密な原本](src/route_planner/routes/tsukuba2026/README.md): 間引き元の経路と課題Aの通路網
 - [検証用経路](src/route_planner/routes/tsukuba2026_digital_twin/README.md): 未測量の試験データ
 
 全体テストは `python scripts/run_pytest.py -q` で、`pytest.ini` の各対象を別プロセスで実行する。

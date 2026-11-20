@@ -75,7 +75,7 @@ GUI と HTML UI は `/active_route` の `Waypoint.geo_pose` と `/route/active_t
 
 `start_index` と `start_waypoint_label` は追従開始点を示す。`require_manual_start=true` は
 新しい開始入力を待つ指定であり、routeのLLH・projection・停止属性を変更しない。
-停止中の開始点設定は `SelectRouteStart` を使う。受理条件と下流への反映は
+開始点設定は `SelectRouteStart` を使う。走行中も受け付け、設定後は明示開始待ちとなる。受理条件と下流への反映は
 [route_manager詳細設計](../../route_manager/docs/route_manager_詳細設計書.md)を参照する。
 
 ### 5.1 `Waypoint.msg`

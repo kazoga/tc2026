@@ -19,9 +19,10 @@
 - 密な原本のカード: `tsukuba2026_dense.yaml`、`tsukuba2026_task_a_dense.yaml`。
   `route_manager/params/` にも同名カードがある。
 - 共通実機起動で場所をつくばにすると、このディレクトリを使う。
-- ICP走行の起動引数とGUI初期値もこのディレクトリを指す。
-  密な登録済みルートを選ぶ場合は `route_directory` に
-  `/home/nkb/colcon_ws/maps/tsukuba2026_registered/route` を指定する。
+- ICP走行の起動引数とGUI初期値は、同じ間引き経路を採取session付きの単一CSV形式へ配置した
+  `maps/tsukuba2026_registered_5m/route/` を指す。この分割CSVディレクトリを直接渡す形式ではない。
+  密な登録済みルートは `maps/tsukuba2026_registered/route/` を使う。
+  `route_directory` には各保存先への絶対パスを指定する。これらはGit管理外で、別PCでは配置が必要である。
 - 既存sessionの経路は自動更新しない。新しいsessionの作成時に反映する。
 
 ## 再生成と確認
@@ -42,4 +43,5 @@ colcon build --packages-select route_planner route_manager route_survey icart_br
 
 `thinning.json` に距離上限、許容偏差、CSVごとの点数と原本のSHA-256を記録する。
 テストは原本の同一性、元の行と属性の保持、全出力線分の偏差、最大間隔、停止点と
-課題A接続点、既定カードからの経路組み立てを検査する。実機走行は未検証である。
+課題A接続点、既定カードからの経路組み立てを検査する。
+実機走行での幅・停止位置・全区間の通行可否は未検証である。

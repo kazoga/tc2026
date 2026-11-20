@@ -147,9 +147,11 @@ ICPでは固定地図にLIO点群を照合し、GNSS系と同じ`/localization/p
 推定姿勢が無効になった場合は、新鮮なFIXと有効な方位から自動で初期照合を行う。
 GUIの「実機／自律走行」で自己位置「ICP」を選択した構成は`icp_route.launch.py`を使う。
 同じ記録ルートに加えて`icp_map_manifest`を指定する。
-通常版のICPプリセットには、つくば1,525点の間引きルート（`route_planner/routes/tsukuba2026_5m/`）・ワークスペース内のFIX拘束地図・既存の
+通常版のICPプリセットには、つくば1,525点の間引きルートを採取session付きの形式へ配置した
+`maps/tsukuba2026_registered_5m/route/`・ワークスペース内のFIX拘束地図・既存の
 small_gicpライブラリを初期設定する。ICP本体・起動ファイル・GUIを通常の`install`へ
-ビルドして利用する。地図とログはメディア内に保持する。
+ビルドして利用する。記録ルート・地図・ログはGit管理外であり、別PCでは一式を配置する。
+同梱分割CSVの正本と間引き条件は[間引きルート](../route_planner/routes/tsukuba2026_5m/README.md)を参照する。
 設定・初期位置・品質診断は[ICP自己位置推定](../icp_localization/README.md)を参照する。
 
 [実機ハードウェア統合](docs/実機ハードウェア統合.md)に接続・操作・設定生成をまとめる。

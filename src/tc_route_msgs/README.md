@@ -50,7 +50,7 @@ ros2 interface show tc_route_msgs/action/RequestAvoidanceAdvice
 | `GetRoute` | 初期ルートを取得。応答で `Route` を返す。 | `start_label`・`goal_label`・`checkpoint_labels`。 | `route_manager` → `route_planner` |
 | `UpdateRoute` | 滞留時の部分ルート差し替え。 | `prev_index`・`current_index`・`route_version`・`reason`。 | `route_manager` ↔ `route_planner` |
 | `ReportStuck` | 滞留報告と再計画結果返却。 | `route_version`・`current_index`・`reason_code`・`reason_detail`・`avoid_trial_count`。 | `route_follower` → `route_manager` |
-| `SelectRouteStart` | 停止中に既存ルートの開始点を設定。応答は成否・理由・処理後の世代。 | `expected_route_version`・0始まりの `waypoint_index`。 | `robot_console` → `route_manager` |
+| `SelectRouteStart` | 既存ルートの開始点を設定して明示開始待ちにする。走行中も受け付ける。応答は成否・理由・処理後の世代。 | `expected_route_version`・0始まりの `waypoint_index`。 | `robot_console` → `route_manager` |
 
 ### action 定義
 | 名称 | 概要 | goal 主要項目 | 主な利用ノード |
