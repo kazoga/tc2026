@@ -45,6 +45,8 @@ ROS 2 Jazzy ワークスペース。初めて読む場合は[システム構成]
 | [`src/robot_navigator`](src/robot_navigator/README.md)      | `/active_target` を追従して `/cmd_vel` を出力する時間最適制御ノード。試験用 `robot_simulator` も同梱 |
 | [`src/drive_mode_manager`](src/drive_mode_manager/README.md) | 自律走行指令と手動走行指令を切り替え、最終 `/cmd_vel` と走行モード状態を配信 |
 | [`src/obstacle_monitor`](src/obstacle_monitor/README.md)    | `/scan` を解析して `/obstacle_avoidance_hint` を配信。`/sensor_viewer` への可視化も提供 |
+| [`src/lidar_layer_slicer`](src/lidar_layer_slicer/README.md) | MID-360 点群と `/scan` から床面基準の水平スライス層 (`/obstacle/layers`) と可視化画像を配信 |
+| [`src/avoidance_advisor`](src/avoidance_advisor/README.md)  | 停止中の回避方向・オフセットを外部 CLI の AI エージェントへ問い合わせる action server（実機では既定無効） |
 
 ### シミュレーション
 | パッケージ                                                  | 役割                                                                 |

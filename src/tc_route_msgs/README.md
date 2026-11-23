@@ -34,7 +34,7 @@ ros2 interface show tc_route_msgs/action/RequestAvoidanceAdvice
 | `Waypoint` | 個別経路点。`label`・`pose`・停止/スキップフラグを含む。 | `route_planner`, `route_follower` |
 | `RouteState` | 進行中ルートの概要（現在 index・status）。 | `route_manager`, 監視 UI |
 | `ManagerStatus` | FSM 状態と再計画判断 (`decision`) を通知。 | `route_manager`, `route_follower` |
-| `MissionInfo` | start/goal/チェックポイントの情報。 | `route_manager`, ダッシュボード |
+| `MissionInfo` | start/goal/チェックポイントの情報。 | `route_manager`, `robot_console` |
 | `FollowerState` | 同一周期の状態・経路世代・有効目標・開始受理時刻と滞留統計。 | `route_follower`, `robot_navigator`, 監視 UI |
 | `ObstacleAvoidanceHint` | 前方閉塞・左右オフセットのヒント。 | `obstacle_monitor`, `robot_navigator`, `route_follower` |
 | `DriveModeStatus` | 自律/手動モード、入力鮮度、出力元、復帰待ち状態。 | `drive_mode_manager`, `robot_console` |
@@ -78,7 +78,7 @@ ros2 interface show tc_route_msgs/action/RequestAvoidanceAdvice
 `Route.require_manual_start=true` は、followerへ開始待ちを指示する。`start_immediately=true` でも
 新しい `/manual_start=true` を必要とし、navigatorは保持目標を破棄する。開始点設定は全ウェイポイント・
 停止属性・投影設定を保持し、経路の世代を更新する。停止や走行開始を依頼するサービスではない。
-要求時の停止・受信鮮度・距離の検証条件は [route_manager](../route_manager/README.md) を参照する。
+要求時の走行モード・速度値・受信鮮度・距離の検証条件は [route_manager](../route_manager/README.md) を参照する。
 
 `NavigationStatus.state` は `tracking`、`obstacle_stop`、`target_reached`、`input_stale`、
 `waiting_input`、`road_blocked`。`input_stale` の `reason` は途絶入力名をカンマで区切るか、

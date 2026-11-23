@@ -286,7 +286,7 @@ PyQt5 向けの `QImage` / `QPixmap` への変換は UI 層（`ui_qt/widgets/ima
 
 ## 10. 起動グループ
 
-`startup_group` が同じ profile をまとめて一斉に起動・停止する。ダッシュボードの起動操作は
+`startup_group` が同じ profile をまとめて一斉に起動・停止する。運行タブの起動操作は
 グループ単位で行う。
 
 **グループの RUN 表示は、そのグループに属するプロセスが生きていることを示すだけで、

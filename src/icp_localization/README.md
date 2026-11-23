@@ -94,7 +94,7 @@ small_gicpを通常のPython環境に追加する必要はなく、隔離され�
 
 ## 地図manifest
 
-つくば2026のベース地図は `/home/nkb/colcon_ws/maps/tsukuba2026_base/` に置く。
+つくば2026のベース地図はワークスペース直下の `maps/tsukuba2026_base/` に置く。
 RTK FIX拘束付きの3,679,002点のENU点群で、ICPが読む `map_enu_xyz_intensity.npy`、
 閲覧用の `map_rtk_constrained_enu.pcd`・`.ply`、初期化用の `base_anchors.npy` を同梱する。
 `projection.yaml` は対応ルートと同じ投影、`hardware.yaml` は作図時の取付設定、
@@ -130,7 +130,7 @@ ICP姿勢から取付位置を使って換算したアンテナ位置とRTK位�
 GNSS時刻に位置と姿勢を補間し、追加の位置合わせは行っていない。
 比較対象はアンテナ位置であり、今回の2種類の記録機能が生成したウェイポイントの直接比較ではない。
 同日・同局・部分コースの結果で、別日・独立測量基準に対する絶対精度確認は未実施。
-原本は `/media/nkb/TEST/localization_benchmark_20261004/rtk_constrained_map_20261005/summary.csv`。
+原本の集計ファイル（`summary.csv`）はリポジトリ外の検証記録として管理する。
 
 Core Ultra 7 258Vで6本の実ログから各12秒、合計720枚のFAST-LIO body点群を照合した。
 ICP処理は平均3.36 ms、95%点6.69 ms、最大9.99 ms。通常入力の10 Hz周期は100 ms。

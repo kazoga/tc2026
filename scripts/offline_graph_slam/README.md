@@ -1,7 +1,6 @@
 # つくば2026のRTK拘束なしオフライン・グラフSLAM
 
-入力は `/media/nkb/TEST/tc2026_20261004_full_course_manual_logging_merged`。
-出力は `/media/nkb/TEST/graph_slam_20261004`。元bagはSQLite読取専用で開く。
+入力の結合bagと出力先はリポジトリ外（`extract.py` / `common.py` のパス設定）に置く。元bagはSQLite読取専用で開く。
 ROSノード・センサドライバ・走行指令は起動しない。
 
 ## 処理
@@ -90,10 +89,10 @@ ROS Jazzyの既存メッセージ型と、専用venvのGTSAM 4.2.1、NumPy 1.26.
 PDFには既存実験runtimeのreportlabを使う。OSや実機launchを変更しない。
 
 ```bash
-bash /home/nkb/colcon_ws/scripts/offline_graph_slam/run.sh
-OPENBLAS_NUM_THREADS=1 /home/nkb/.cache/tc2026-graph-slam-venv/bin/python3 -m pytest \
-  -c /home/nkb/colcon_ws/scripts/offline_graph_slam/pytest.ini \
-  /home/nkb/colcon_ws/scripts/offline_graph_slam/test_numerics.py
+bash scripts/offline_graph_slam/run.sh
+OPENBLAS_NUM_THREADS=1 <graph-slam-venv>/bin/python3 -m pytest \
+  -c scripts/offline_graph_slam/pytest.ini \
+  scripts/offline_graph_slam/test_numerics.py
 ```
 
 `run.sh` は抽出キャッシュを使い、派生成果物を同じ出力先へ再生成する。

@@ -14,7 +14,7 @@ Gazebo Classic、`gazebo_ros_pkgs`、`gazebo_msgs/srv/SpawnEntity`、Classic plu
 **対象から除外し、** Harmonic の SDF system plugin と `ros_gz_bridge` で置き換える。
 
 非スコープは、自己位置推定精度の再現と Livox Mid-360 の非反復走査特性の厳密な再現である。
-`fake_pose_enu.py` は Gazebo 上の robot モデル真値 pose を `/localization/pose_enu` として
+`fake_localization_pose.py` は Gazebo 上の robot モデル真値 pose を `/localization/pose_enu` として
 配信し、**localization 誤差がない前提で route stack を評価する。**
 
 関連する検証構成は個別の文書を正とする。
@@ -51,7 +51,7 @@ fake localization pose、TF、`route_planner`、`route_manager`、`route_followe
 | `scripts/generate_waypoints.py` | `route_planner` 互換 waypoint CSV 生成 |
 | `tools/generate_route_assets.py` | 各 world 用 route CSV と `route_planner` / `route_manager` params 生成 |
 | `launch/gazebo_obstacle_route_stack.launch.py` | Gazebo と route stack の統合確認 launch |
-| `scripts/fake_pose_enu.py` | Gazebo 真値 pose から `/localization/pose_enu` 互換 pose を生成 |
+| `scripts/fake_localization_pose.py` | Gazebo 真値 pose から `/localization/pose_enu` 互換 pose を生成 |
 | `scripts/odom_tf_broadcaster.py` | bridged odom から `odom -> base_link` TF を publish |
 
 `tools/` には評価スクリプト（`evaluate_terrain_trial.py`、`review_fusion_trial.py` など）を
@@ -80,7 +80,7 @@ fake localization pose、TF、`route_planner`、`route_manager`、`route_followe
 `/world/<world_name>/dynamic_pose/info` は Gazebo -> ROS 2 のみとする。
 
 Gazebo dynamic pose info は ROS 側で `/gazebo/dynamic_pose_info` へ remap し、
-`fake_pose_enu.py` が先頭の robot model pose を抽出して `/localization/pose_enu` を
+`fake_localization_pose.py` が先頭の robot model pose を抽出して `/localization/pose_enu` を
 publish する。
 
 **3D LiDAR は Gazebo の sensor base topic ではなく `/mid360/livox/lidar/points` を
@@ -209,7 +209,7 @@ pose から生成し、**covariance は 0 とする。**
 | Gazebo や bridge の runtime エラー | 各プロセスの標準出力で確認する |
 | 3D LiDAR の PointCloud2 が出ない | bridge topic と型を最初に確認する（7.3 節） |
 
-`fake_pose_enu.py` と `odom_tf_broadcaster.py` は起動時に購読・配信 topic を info ログへ
+`fake_localization_pose.py` と `odom_tf_broadcaster.py` は起動時に購読・配信 topic を info ログへ
 出す。
 
 ## 7. 判定ロジックと閾値

@@ -1,8 +1,8 @@
 # road_blockage_detector パッケージ README
 
 ## 概要
-`road_blockage_detector` は、`yolo_detector` が publish する経路封鎖看板の検出結果、
-カメラ画像、自己位置を入力として、経路封鎖の有無を `/road_blocked` へ publish する
+`road_blockage_detector` は、`yolo_detector` が publish する経路封鎖看板の検出結果と
+自己位置を入力として、経路封鎖の有無を `/road_blocked` へ publish する
 ROS 2 パッケージです。YOLO モデルのロードと画像推論は行わず、検出結果の意味判定と
 表示側が画像へ重畳するための認識結果の配信を担当します。画像の購読・配信は行いません。
 
@@ -16,7 +16,7 @@ ROS 2 パッケージです。YOLO モデルのロードと画像推論は行わ
 
 ## 起動方法
 ### 判定ノード単体
-すでに `/perception/road_blockage/detections`、`/usb_cam/image_raw`、`/localization/pose_enu` が
+すでに `/perception/road_blockage/detections` と `/localization/pose_enu` が
 publish されている場合に使用します。
 
 ```bash

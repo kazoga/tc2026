@@ -54,7 +54,7 @@ ros2 launch route_manager route_manager.launch.py \
 | 名称 | 型 | 用途 | QoS |
 | --- | --- | --- | --- |
 | `/follower_state` | `tc_route_msgs/FollowerState` | 世代を照合して進捗・完了・SHIFTの採用状態を反映。開始点設定時の経路反映も確認する。 | RELIABLE / VOLATILE / depth=10 |
-| `/drive_mode_status` | `tc_route_msgs/DriveModeStatus` | 開始点設定時の手動モード・最終出力・自律復帰待ちを確認する。 | RELIABLE / VOLATILE / depth=10 |
+| `/drive_mode_status` | `tc_route_msgs/DriveModeStatus` | 開始点設定時の走行モード・最終出力・自律復帰待ちを確認する。 | RELIABLE / VOLATILE / depth=10 |
 | `odom` | `nav_msgs/Odometry` | 開始点設定時の実速度を確認する。共通bringupでは `/ypspur_ros/odom` へremapする。 | RELIABLE / VOLATILE / depth=10 |
 | `/localization/pose_enu` | `geometry_msgs/PoseWithCovarianceStamped` | 開始点設定時の座標系と現在地からの距離を確認する。 | RELIABLE / VOLATILE / depth=10 |
 

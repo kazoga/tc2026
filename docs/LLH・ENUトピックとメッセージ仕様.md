@@ -13,8 +13,8 @@ mapに回転を与える場合は `map_yaw_offset_rad` を位置と方位の双�
 | --- | --- | --- |
 | `/gnss/pose_llh` | tc_geo_msgs/GeoPoseWithQuality | geo_pose_converter、GNSS単独診断 |
 | `/gnss/pose_enu` | geometry_msgs/PoseWithCovarianceStamped | geo_pose_converter、GNSS単独比較 |
-| `/localization/pose_enu` | geometry_msgs/PoseWithCovarianceStamped | gnss_lio_fusion、走行用車軸姿勢 |
-| `/localization/pose_llh` | tc_geo_msgs/GeoPoseWithQuality | route_geo_projector、融合位置の地図表示 |
+| `/localization/pose_enu` | geometry_msgs/PoseWithCovarianceStamped | gnss_lio_fusion（GNSS/LIO方式）または icp_localization（ICP方式）、走行用車軸姿勢（同時配信しない） |
+| `/localization/pose_llh` | tc_geo_msgs/GeoPoseWithQuality | route_geo_projector、共通自己位置の地図表示 |
 | `/geo/map_projection` | tc_geo_msgs/MapProjection | geo_pose_converter、投影条件 |
 | `/active_route` | tc_route_msgs/Route | route_manager、経路の正本 |
 | `/active_target` | geometry_msgs/PoseStamped | route_follower、表示・座標変換用目標。制御目標は `/follower_state` に同梱する |

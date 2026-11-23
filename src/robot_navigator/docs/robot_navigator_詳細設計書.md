@@ -147,13 +147,13 @@ GUI を持たない。
 
 | パラメータ | 効く判定 |
 | --- | --- |
-| `pos_tol`、`pos_tol_exit_margin`、`ang_tol` | 到達判定（7.2 節） |
+| `pos_tol`、`ang_tol` | 到達判定（7.2 節）。`pos_tol_exit_margin` は宣言・取得のみ行い、現在の制御では参照しない |
 | `control_rate_hz` | 制御周期（8.1 節） |
 | `pose_timeout_sec`、`odom_timeout_sec`、`obstacle_timeout_sec` | 入力監視（7.6 節） |
 | `road_block_hold_sec` | 封鎖停止の保持時間（7.7 節） |
 | `min_obstacle_distance` | 障害物までの余裕（7.4 節） |
 | `obstacle_distance_mode` | 障害物距離の入力（3.4 節） |
-| `robot_width`、`safety_distance`、`obst_max_dist` | `scan` モードの前方帯の抽出 |
+| `robot_width`、`obst_max_dist` | `scan` モードの前方帯の抽出。`safety_distance` は互換用の宣言・取得のみで現在の判定では使用しない |
 | `marker_frame` | 可視化の frame |
 | `log_csv_path` | CSV ログの出力先 |
 

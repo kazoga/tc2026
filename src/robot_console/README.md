@@ -94,7 +94,7 @@ FIX率を絶対位置精度とは扱わない。
 LIOの連続性が失われた後も同じ条件で照合し直し、ICP成立後にGUIの開始条件を満たす。
 通常版GUIの初期値に、停止16点・推定回避幅を持つつくば1,525点の間引きルート（課題Aなし）を
 採取session付きの形式へ配置した `maps/tsukuba2026_registered_5m/route/`・ワークスペース内のFIX拘束地図・既存のsmall_gicp
-ライブラリを設定している。ベース地図は `/home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json`。
+ライブラリを設定している。ベース地図はワークスペース直下の `maps/tsukuba2026_base/map_manifest.json`。
 ICP自律走行は選択した固定地図を参照する。ログ記録は固定地図を参照しない。保存済みの個別設定は保持する。切替時は現在の構成を停止し、
 「起動・設定」で実行環境・走行モードを選び、プリセットを適用してから起動する。
 初期位置・地図形式・診断は[ICP自己位置推定](../icp_localization/README.md)を参照する。
