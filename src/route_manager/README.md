@@ -35,6 +35,7 @@ ros2 launch route_manager route_manager.launch.py \
 | `/active_route` | `tc_route_msgs/Route` | 現在有効なルート。`Route.version` は `(major % 100) * 100 + (minor % 100)` で管理。 | RELIABLE / TRANSIENT_LOCAL / depth=1 |
 | `/route_state` | `tc_route_msgs/RouteState` | 現在 index・ラベル・ステータスを通知。 | RELIABLE / VOLATILE / depth=10 |
 | `/mission_info` | `tc_route_msgs/MissionInfo` | 現在の start / goal / checkpoint を配信。 | RELIABLE / TRANSIENT_LOCAL / depth=1 |
+| `/task_a_recovery` | `tc_route_msgs/TaskARecovery` | A退出後の再開点・世代・未達状態・停止確認状態を変更時配信。 | RELIABLE / TRANSIENT_LOCAL / depth=1 |
 | `/manager_status` | `tc_route_msgs/ManagerStatus` | FSM 状態と再計画判断結果を通知。 | RELIABLE / VOLATILE / depth=10 |
 
 ### Service Client
@@ -48,6 +49,7 @@ ros2 launch route_manager route_manager.launch.py \
 |------|----|------|
 | `/report_stuck` | `tc_route_msgs/srv/ReportStuck` | `route_follower` からの滞留通報を受け付け、再計画方針と `offset_hint` を返す。 |
 | `/select_route_start` | `tc_route_msgs/srv/SelectRouteStart` | 入力鮮度・速度値・座標・距離・世代を確認して既存ルートの開始点を変更し、明示開始待ちにする。走行中も受け付ける。 |
+| `/resume_task_a_exit` | `tc_route_msgs/srv/SelectRouteStart` | 手動退出後、Aを未達として固定後半の開始点を設定し、追従側の開始待ちと停止を確認する。 |
 
 ### Subscription
 
@@ -74,6 +76,9 @@ ros2 launch route_manager route_manager.launch.py \
 | `image_encoding_check` | bool | `false` | 読み込むだけで、画像の符号化を検査しない。 |
 | `report_stuck_timeout_sec` | double | `5.0` | 読み込むだけで、滞留報告の処理に時間制限を適用しない。 |
 | `offset_step_max_m` | double | `1.0` | Shift 回避で適用する横方向オフセットの上限値[m]。 |
+| `task_a_enabled` | bool | `false` | 課題Aを含む走行で退出後の再開操作を有効にする。 |
+| `task_a_entry_label` | string | `""` | A進入前の固定区間の停止点。つくば経路では `E04`。 |
+| `task_a_exit_label` | string | `""` | A退出後の固定区間の一意な先頭点。つくば経路では `WP0739`。空文字では再開操作を無効にする。 |
 
 再計画の時間制限は状態機械側の 5.0 秒で固定されており、ROS パラメータを持たない。
 
@@ -104,7 +109,7 @@ ros2 launch route_manager route_manager.launch.py \
 | `completed` | follower の完了通知 | `STATUS_COMPLETED` |
 
 `/manager_status` には上表の `state` と `decision`（none / replan_first / update / shift /
-skip / road_blocked_fixed / failed / start_selected）を出力します。
+skip / road_blocked_fixed / failed / start_selected / task_a_failed_exit）を出力します。
 
 再計画が全段階失敗した場合、公開状態は `holding` になる一方で FSM は `ERROR` へ遷移し、
 以降の `/report_stuck` を受け付けません。詳細は
@@ -177,3 +182,28 @@ followerへ反映されてIDLEになることを確認し、周囲・選択点�
 拒否理由に従って入力状態を復旧し、ルートが更新された場合は候補を再取得する。
 通信のタイムアウト時は設定が反映済みの可能性があるため、配信ルートと世代を確認してから再操作する。
 距離と入力鮮度の閾値はサービスの受理条件であり、経路の通行可能性や実機停止精度の保証ではない。
+
+## 課題Aの手動退出後の再開
+
+Aの自律走行を継続できない場合、操作者が非常停止し、車体をゲート外の通常経路へ移動する。
+退出後の再開点までの接続経路と周囲を確認して車体を停止し、GUIのA退出後の再開準備を選ぶ。
+この操作はAを未達として扱い、自律帰還や自動発進は行わない。
+
+サービス要求は `/task_a_recovery` の `route_version` と `exit_index` を使用する。
+再開点は固定後半の一意なラベルからサーバが決め、A進入前の固定停止点から可変区間を経た接続を検査する。
+初回の準備では実測停止と近傍位置を確認して `require_manual_start=true` の新しいルートを配信する。
+物理非常停止中は古い自律速度指令が残り得るため、指令停止は配信後に確認する。
+追従側が新しい世代の退出点で `IDLE`・有効目標なしとなり、最終速度指令も停止した場合に成功を返す。
+閾値は[詳細設計7.7節](docs/route_manager_詳細設計書.md#77-a退出後の再開条件)に定める。
+
+`/task_a_recovery` は `enabled`、`available`、`route_version`、`entry_label`、`exit_index`、
+`exit_label`、`outcome`、`entered`、`past_exit`、`recovery_state`、`reason` を含む。
+`outcome` は専用退出操作未実施の `not_attempted`、A未達を確定した `failed` のいずれかで、A成功を認定するものではない。
+`recovery_state` は操作前 `none`、反映確認中 `waiting_for_stop`、確認済み `ready`、確認未完了 `unconfirmed` とする。
+`available` は設定・経路進捗に基づく操作候補であり、現在地・停止・入力鮮度の受理を保証しない。
+
+確認未完了でも開始点の変更は適用済みのため、そのまま走行開始しない。入力状態を復旧したうえで同じ操作を再実行すると、
+最新世代の停止確認だけを行い、経路を重ねて変更しない。確認済みになったら非常停止を解除し、周囲を確認して通常の開始操作を行う。
+物理非常停止の押下・解除状態は本サービスでは取得できない。
+通常経路へ退出した後、またはA未達を確定した後は、この走行内でA以前の開始点や再計画へ戻らない。
+未達状態は新しい初期ルートの取得成功でリセットする。プロセス再起動後は新しい走行として扱う。

@@ -34,6 +34,7 @@ class ManualOpsCard(QtWidgets.QGroupBox):
     manual_start_requested = QtCore.pyqtSignal(bool)
     nearby_resume_requested = QtCore.pyqtSignal()
     numbered_start_requested = QtCore.pyqtSignal()
+    task_a_exit_requested = QtCore.pyqtSignal()
 
     def __init__(self, parent: Optional[QtWidgets.QWidget] = None) -> None:
         super().__init__('走行操作', parent)
@@ -58,11 +59,19 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         clear_button = self._clear_button = QtWidgets.QPushButton('開始入力を解除（走行停止ではない）')
         clear_button.setToolTip('開始入力の解除は車体の停止操作ではありません')
         clear_button.clicked.connect(lambda: self.manual_start_requested.emit(False))
-        nearby_button = self._nearby_button = QtWidgets.QPushButton('近くのウェイポイントから再開…')
+        nearby_button = self._nearby_button = QtWidgets.QPushButton('近くの点から\n再開…')
+        nearby_button.setToolTip('近くのウェイポイントから再開')
         nearby_button.clicked.connect(self.nearby_resume_requested.emit)
-        numbered_button = self._numbered_button = QtWidgets.QPushButton('番号を指定して走行開始…')
+        numbered_button = self._numbered_button = QtWidgets.QPushButton('番号を指定して\n走行開始…')
         numbered_button.setMinimumHeight(42)
         numbered_button.clicked.connect(self.numbered_start_requested.emit)
+        self._task_a_exit_button = QtWidgets.QPushButton('A失敗：出口から再開')
+        self._task_a_exit_button.setMinimumHeight(42)
+        self._task_a_exit_button.clicked.connect(self.task_a_exit_requested.emit)
+        self._task_a_exit_button.setEnabled(False)
+        self._task_a_exit_label = QtWidgets.QTextBrowser()
+        self._task_a_exit_label.setFrameShape(QtWidgets.QFrame.NoFrame)
+        self._task_a_exit_label.setFixedHeight(76)
 
         status_row = QtWidgets.QHBoxLayout()
         status_row.addWidget(QtWidgets.QLabel('現在値:'))
@@ -72,10 +81,16 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         status_row.addStretch(1)
 
         layout = QtWidgets.QVBoxLayout(widget)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
         layout.addWidget(self._icp_check_label)
         layout.addWidget(send_button)
-        layout.addWidget(nearby_button)
-        layout.addWidget(numbered_button)
+        selection_row = QtWidgets.QHBoxLayout()
+        selection_row.addWidget(nearby_button)
+        selection_row.addWidget(numbered_button)
+        layout.addLayout(selection_row)
+        layout.addWidget(self._task_a_exit_button)
+        layout.addWidget(self._task_a_exit_label)
         layout.addStretch(1)
         layout.addLayout(status_row)
         layout.addWidget(clear_button)
@@ -109,6 +124,29 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         self._start_button.setEnabled(ready)
 
     # ---------- Snapshot反映 ----------
+    def update_task_a_recovery(self, snapshot) -> None:
+        from robot_console.core.task_a_recovery import recovery_target, recovery_start_blocked
+        status, request = snapshot.task_a_recovery, snapshot.task_a_resume
+        enabled = bool(status.get('enabled'))
+        self._task_a_exit_button.setVisible(enabled)
+        self._task_a_exit_label.setVisible(enabled)
+        blocked = recovery_start_blocked(snapshot)
+        self._task_a_exit_button.setEnabled(recovery_target(snapshot) is not None
+                                           and not snapshot.route_resume.get('pending') and not request.get('pending')
+                                           and (not request.get('uncertain') or status.get('recovery_state') == 'unconfirmed'))
+        text = ('非常停止してゲート外の出口復帰点へ戻し、停止状態で操作。\n'
+                '設定後は「自律走行を開始 / 再開」で発進します。')
+        if request.get('message'):
+            text = request['message'] + '\n' + text
+        elif status.get('reason'):
+            text = status['reason'] + '\n' + text
+        if self._task_a_exit_label.toPlainText() != text:
+            self._task_a_exit_label.setPlainText(text)
+        if blocked:
+            self._start_button.setEnabled(False)
+        self._nearby_button.setEnabled(not blocked)
+        self._numbered_button.setEnabled(not blocked)
+
     def update_snapshot(self, manual_controls: ManualControlsView) -> None:
         """`ManualControlsView` の内容を走行操作へ反映する。"""
 

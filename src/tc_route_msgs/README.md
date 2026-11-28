@@ -33,6 +33,7 @@ ros2 interface show tc_route_msgs/action/RequestAvoidanceAdvice
 | `Route` | 経路全体。`version`・`route_image`・`Waypoint[]`、開始点 `start_index`、明示開始待ち `require_manual_start` を保持。 | `route_manager`, `route_planner`, `route_follower`, `robot_navigator` |
 | `Waypoint` | 個別経路点。`label`・`pose`・停止/スキップフラグを含む。 | `route_planner`, `route_follower` |
 | `RouteState` | 進行中ルートの概要（現在 index・status）。 | `route_manager`, 監視 UI |
+| `TaskARecovery` | A退出後の再開点・経路世代・未達状態・停止確認状態。変更時にTRANSIENT_LOCALで配信。 | `route_manager`, `robot_console` |
 | `ManagerStatus` | FSM 状態と再計画判断 (`decision`) を通知。 | `route_manager`, `route_follower` |
 | `MissionInfo` | start/goal/チェックポイントの情報。 | `route_manager`, `robot_console` |
 | `FollowerState` | 同一周期の状態・経路世代・有効目標・開始受理時刻と滞留統計。 | `route_follower`, `robot_navigator`, 監視 UI |
@@ -51,6 +52,11 @@ ros2 interface show tc_route_msgs/action/RequestAvoidanceAdvice
 | `UpdateRoute` | 滞留時の部分ルート差し替え。 | `prev_index`・`current_index`・`route_version`・`reason`。 | `route_manager` ↔ `route_planner` |
 | `ReportStuck` | 滞留報告と再計画結果返却。 | `route_version`・`current_index`・`reason_code`・`reason_detail`・`avoid_trial_count`。 | `route_follower` → `route_manager` |
 | `SelectRouteStart` | 既存ルートの開始点を設定して明示開始待ちにする。走行中も受け付ける。応答は成否・理由・処理後の世代。 | `expected_route_version`・0始まりの `waypoint_index`。 | `robot_console` → `route_manager` |
+
+`/resume_task_a_exit`も`SelectRouteStart`を使う。こちらは固定されたA退出点だけを受け付け、
+停止・距離・世代を検査して経路を適用し、目標解除と停止応答を確認する。
+`TaskARecovery`の時刻は状態変更時刻であり、鮮度は同じ経路世代の`FollowerState`などから確認する。
+サービス成功だけでは発進せず、明示開始を必要とする。詳細は[route_manager](../route_manager/README.md)を参照する。
 
 ### action 定義
 | 名称 | 概要 | goal 主要項目 | 主な利用ノード |

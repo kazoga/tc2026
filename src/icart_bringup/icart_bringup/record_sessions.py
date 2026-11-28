@@ -53,13 +53,20 @@ def with_run_mount(config, master_forward_m=''):
 def prepare_recorded_session(shares, *, route_directory, output_root='auto',
                              master_forward_m='',
                              localization_mode='gnss', icp_map_manifest='', icp_backend_python_path='',
-                             rtk_primary=False):
+                             rtk_primary=False, task_a_enabled=False):
     """保存経路・地図・取付の整合を確認して自律走行用sessionを保存する。"""
     if not str(route_directory).strip():
         raise ValueError('起動・設定で記録ルートを選択してください')
     if localization_mode not in ('gnss', 'icp'):
         raise ValueError('localization_mode must be gnss or icp')
     route = inspect_recorded_route(route_directory)
+    use_task_a = str(task_a_enabled).lower() == 'true' if isinstance(task_a_enabled, str) else bool(task_a_enabled)
+    use_rtk_primary = str(rtk_primary).lower() == 'true' if isinstance(rtk_primary, str) else bool(rtk_primary)
+    if use_task_a:
+        if not route['task_a_available']:
+            raise ValueError('選択した記録ルートには課題Aの経路設定がありません')
+        if localization_mode != 'icp' or not use_rtk_primary:
+            raise ValueError('課題Aは自己位置をICP＋RTKに設定してください')
     source = Path(route['session']).parent
     custom = None
     if route['station'] == 'custom':
@@ -67,11 +74,11 @@ def prepare_recorded_session(shares, *, route_directory, output_root='auto',
         custom = {key: parameters['ntrip.'+key] for key in ('host', 'port', 'mountpoint', 'user', 'password')}
     hardware = with_run_mount(read_yaml(source/'hardware.yaml'), master_forward_m)
     prepared = build_real_session(*shares, route['site'], hardware=hardware, station=route['station'],
-                                  custom=custom, route_directory=Path(route['directory']))
+                                  custom=custom, route_directory=Path(route['directory']),
+                                  task_a_enabled=use_task_a)
     session = prepared.documents['session.yaml']
     session['localization_mode'] = localization_mode
     if localization_mode == 'icp':
-        use_rtk_primary = str(rtk_primary).lower() == 'true' if isinstance(rtk_primary, str) else bool(rtk_primary)
         parameters = icp_parameters(prepared.projection, hardware, icp_map_manifest, icp_backend_python_path,
                                     rtk_primary=use_rtk_primary)
         session['icp_map_manifest'] = parameters['map_manifest']

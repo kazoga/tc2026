@@ -1,7 +1,7 @@
 """接続・取付設定と経路から実機セッションを生成する。起動・通信はしない。"""
 import argparse
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ipaddress
 import json
 import math
@@ -15,6 +15,7 @@ from gnss_lio_fusion.mount_core import rotation
 from geo_pose_converter.geo_core import ProjectionConfig
 from route_planner.route_builder import RouteBuilder
 from icart_bringup.route_storage_core import write_route, canonical_rows
+from icart_bringup.route_bundle import inspect_bundle, route_file, task_a_labels
 
 
 def read_yaml(path: Path) -> dict:
@@ -113,6 +114,7 @@ class PreparedRealSession:
     documents: dict
     routes: dict
     livox: dict
+    route_files: dict = field(default_factory=dict)
 
     def write(self, output: Path) -> None:
         output.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -123,6 +125,10 @@ class PreparedRealSession:
                 target = output/'routes'/relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 write_route(target, rows)
+            for relative, content in self.route_files.items():
+                target = output/'routes'/relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
             for filename, value in self.documents.items():
                 if filename != 'session.yaml':
                     write_yaml(output/filename, value, private=filename == 'um982.yaml')
@@ -149,7 +155,8 @@ def build_real_session(share: Path, planner_share: Path, fastlio_share: Path, li
                        site: str, hardware: Path | dict | None = None,
                        station: str | None = None, custom: dict | None = None,
                        route_directory: Path | None = None,
-                       survey_projection: ProjectionConfig | None = None) -> PreparedRealSession:
+                       survey_projection: ProjectionConfig | None = None,
+                       task_a_enabled: bool = False) -> PreparedRealSession:
     """入力・原点・取付・全設定を検査して組み立てる。ファイルは作成しない。"""
     from .gnss_config import normalize_site
     site = normalize_site(site)
@@ -164,13 +171,12 @@ def build_real_session(share: Path, planner_share: Path, fastlio_share: Path, li
     station, _ = station_config(catalog, site, station, custom)
     route_site = 'tsukuba2026_5m' if site == 'tsukuba' else site
     route_dir = (route_directory or planner_share/'routes'/route_site).resolve()
-    route_name = 'route_config.yaml' if route_directory else (
-        'route_config_fixed.yaml' if site == 'inagi' else 'route_config.yaml')
-    route_config = read_yaml(route_dir/route_name)
-    for block in route_config['blocks']:
-        relative = Path(block['segment_id'])
-        if relative.is_absolute() or '..' in relative.parts:
-            raise ValueError('segment_idは経路内の相対パスが必要')
+    route_name = ('route_config_task_a.yaml' if task_a_enabled else
+                  'route_config.yaml' if route_directory else
+                  'route_config_fixed.yaml' if site == 'inagi' else 'route_config.yaml')
+    route_config, waypoint_files, graph_files = inspect_bundle(route_dir, route_name)
+    if route_config['blocks'][0]['type'] != 'fixed' or route_config['blocks'][-1]['type'] != 'fixed':
+        raise ValueError('実機経路の先頭と末尾はfixed経路が必要')
     first_file = route_config['blocks'][0]['segment_id']
     import csv
     with (route_dir/first_file).open(newline='') as stream:
@@ -195,15 +201,16 @@ def build_real_session(share: Path, planner_share: Path, fastlio_share: Path, li
     builder = RouteBuilder(str(route_dir/route_name), csv_base_dir=str(route_dir), projection=projection)
     builder.load()
     blocks = builder.blocks
-    if any(b['type'] != 'fixed' for b in blocks):
-        raise ValueError('実機準備では確認済みfixed経路を指定する')
     start = builder.segments[blocks[0]['segment_id']].waypoints[0].label
     goal = builder.segments[blocks[-1]['segment_id']].waypoints[-1].label
     route = builder.build_route(start, goal, [])
     if len(route.waypoints) < 2:
         raise ValueError('経路は2点以上が必要')
+    task_labels = task_a_labels(builder, route) if task_a_enabled else {}
     # 正本のCSVとblock構成を保持し、元ディレクトリに依存しないsessionにする。
-    routes = {block['segment_id']: canonical_rows(route_dir/block['segment_id'], projection) for block in blocks}
+    routes = {relative: canonical_rows(route_file(route_dir, relative), projection)
+              for relative in waypoint_files}
+    route_files = {relative: route_file(route_dir, relative).read_bytes() for relative in graph_files}
     documents = {
         'routes/route_config.yaml': route_config,
         'projection.yaml': {'/**': {'ros__parameters': vars(projection)}},
@@ -253,8 +260,8 @@ def build_real_session(share: Path, planner_share: Path, fastlio_share: Path, li
         fastlio_config='fastlio.yaml', fusion_params='fusion.yaml', recorder_params='recorder.yaml',
         gnss_namespace='/rtk_gps', real_domain_id=0, simulation_domain_id=86,
         site=site, rtk_station=station, route_source=str(route_dir),
-        route_review_required=route_directory is None)
-    return PreparedRealSession(projection, documents, routes, livox)
+        route_review_required=route_directory is None, task_a_enabled=bool(task_a_enabled), **task_labels)
+    return PreparedRealSession(projection, documents, routes, livox, route_files)
 
 
 def validate_runtime(config: dict) -> None:

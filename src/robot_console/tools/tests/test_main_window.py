@@ -195,6 +195,7 @@ class _FakeConsoleCore:
         self.launched: list = []
         self.stopped: list = []
         self.manual_start_calls: list = []
+        self.task_a_exit_calls = 0
         self.sig_recog_calls: list = []
         self.road_blocked_calls: list = []
         self.obstacle_hint_override_calls: list = []
@@ -221,6 +222,9 @@ class _FakeConsoleCore:
 
     def send_manual_start(self, value: bool) -> None:
         self.manual_start_calls.append(value)
+
+    def resume_task_a_exit(self) -> None:
+        self.task_a_exit_calls += 1
 
     def send_sig_recog(self, value: int) -> None:
         self.sig_recog_calls.append(value)
@@ -343,6 +347,7 @@ def test_manual_ops_card_signals_are_connected_to_core(qt_app):
     manual_input_card = window.dashboard_tab.manual_input_card
 
     manual_ops_card.manual_start_requested.emit(True)
+    manual_ops_card.task_a_exit_requested.emit()
     manual_input_card.sig_recog_requested.emit(2)
     manual_input_card.road_blocked_requested.emit(True)
     manual_input_card.obstacle_hint_override_requested.emit(True, 1.0, 0.1, 0.2)
@@ -350,6 +355,7 @@ def test_manual_ops_card_signals_are_connected_to_core(qt_app):
     manual_input_card.frame_image_requested.emit('/tmp/frame.png')
 
     assert core.manual_start_calls == [True]
+    assert core.task_a_exit_calls == 1
     assert core.sig_recog_calls == [2]
     assert core.road_blocked_calls == [True]
     assert core.obstacle_hint_override_calls == [(True, 1.0, 0.1, 0.2)]
@@ -422,9 +428,13 @@ def test_sensor_panel_renders_image_from_core_image_store(qt_app):
 
 
 @pytest.mark.parametrize('size', [(1280, 720), (1024, 768), (1440, 900)])
-def test_drive_controls_stay_visible_when_switching_diagnostics(qt_app, size):
+@pytest.mark.parametrize('task_a', [False, True])
+def test_drive_controls_stay_visible_when_switching_diagnostics(qt_app, size, task_a):
     from PyQt5 import QtCore
     snapshot = ConsoleSnapshot()
+    snapshot.task_a_recovery = dict(enabled=task_a)
+    if task_a:
+        snapshot.task_a_resume = dict(message='退出後の開始点は設定済みですが停止確認が完了していません。再開せず再確認してください: 車体速度が停止条件を満たしていません。')
     snapshot.icp_status = dict(connected=True, state='ICP_TRACKING', has_pose=True,
         map_correction_age_s=.1, metrics=dict(overlap=.98, median_m=.135))
     window = MainWindow()
@@ -441,7 +451,10 @@ def test_drive_controls_stay_visible_when_switching_diagnostics(qt_app, size):
     for index in range(window.dashboard_tab.detail_tabs.count()):
         window.dashboard_tab.detail_tabs.setCurrentIndex(index)
         qt_app.processEvents()
-        for button in (card._start_button, card._nearby_button, card._clear_button):
+        buttons = (card._start_button, card._nearby_button, card._clear_button)
+        if task_a:
+            buttons += (card._task_a_exit_button,)
+        for button in buttons:
             assert button.isVisible()
             rect = QtCore.QRect(button.mapTo(window, QtCore.QPoint()), button.size())
             assert window.rect().contains(rect)

@@ -12,6 +12,7 @@ def generate_launch_description():
                     icp_map_manifest='/home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json',
                     icp_backend_python_path='/home/nkb/colcon_ws_experiments/glim_runtime/python',
                     rtk_primary='false',
+                    task_a_enabled='false',
                     master_forward_m='-0.044',
                     output_root='auto',
                     record_bag='true', bag_directory='')

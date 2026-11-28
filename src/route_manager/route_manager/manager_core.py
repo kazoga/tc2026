@@ -395,6 +395,10 @@ class RouteManagerCore:
         publish_status: PublishStatus,
         publish_route_state: PublishRouteState,
         offset_step_max_m: float = 1.5,
+        task_a_enabled: bool = False,
+        task_a_entry_label: str = "",
+        task_a_exit_label: str = "",
+        publish_task_a_recovery: Optional[Callable[[dict], None]] = None,
     ) -> None:
         # 依存注入
         self._logger_func = logger
@@ -404,6 +408,16 @@ class RouteManagerCore:
 
         # パラメータ
         self.offset_step_max_m = float(offset_step_max_m)
+        self.task_a_enabled = bool(task_a_enabled)
+        self.task_a_entry_label = str(task_a_entry_label).strip()
+        self.task_a_exit_label = str(task_a_exit_label).strip()
+        self._publish_task_a_recovery = publish_task_a_recovery or (lambda _: None)
+        self._task_a_entered = False
+        self._task_a_past_exit = False
+        self._task_a_outcome = 'not_attempted'
+        self._task_a_recovery_state = 'none'
+        self._task_a_confirmation_timeout_sec = 2.5
+        self._last_task_a_snapshot: Optional[dict] = None
 
         # 内部状態
         self.route_model: Optional[RouteModel] = None
@@ -578,6 +592,8 @@ class RouteManagerCore:
                 )
             self.route_model.advance_to(index=self.current_index, label=self.current_label or "")
 
+        self._update_task_a_progress()
+
         emit_version: Optional[int] = route_version if route_version > 0 else None
         self._emit_route_state(index=self.current_index, label=self.current_label, version=emit_version)
 
@@ -611,6 +627,12 @@ class RouteManagerCore:
                 return SimpleServiceResult(False, "ルートが更新されました。候補を再取得してください。")
             if not 0 <= index < len(current.waypoints):
                 return SimpleServiceResult(False, "ウェイポイント番号が範囲外です。")
+            if self._task_a_recovery_state in ('waiting_for_stop', 'unconfirmed'):
+                return SimpleServiceResult(False, 'A退出後の停止確認を先に完了してください。')
+            if self._task_a_past_exit or self._task_a_outcome == 'failed':
+                _, exit_index, reason = self._task_a_route_indices()
+                if reason or index < exit_index:
+                    return SimpleServiceResult(False, "A退出後は退出前の経路へ戻れません。新しい走行を開始してください。")
             reason = check(current, index)
             if reason:
                 return SimpleServiceResult(False, reason)
@@ -623,6 +645,111 @@ class RouteManagerCore:
             self._last_replan_offset_hint = 0.0
             self._set_status("idle", decision="start_selected", cause="")
             return SimpleServiceResult(True, f"#{index} {selected.current_label} を設定しました。走行開始待ちです。")
+        return await self.fsm.select_start(apply)
+
+    def _task_a_route_indices(self, route: Optional[RouteModel] = None) -> Tuple[int, int, str]:
+        """同名の進入・退出を取り違えず、固定後半への接続を解決する。"""
+        route = route if route is not None else self.route_model
+        if not self.task_a_enabled or not self.task_a_entry_label or not self.task_a_exit_label:
+            return -1, -1, 'この走行では課題Aを使用しません。'
+        if route is None:
+            return -1, -1, 'ルートの受信を待っています。'
+        exits = [i for i, wp in enumerate(route.waypoints) if wp.label == self.task_a_exit_label]
+        if len(exits) != 1:
+            return -1, -1, 'A退出後の再開点を一意に特定できません。'
+        exit_index = exits[0]
+        if not all(wp.segment_is_fixed for wp in route.waypoints[exit_index:]):
+            return -1, exit_index, 'A退出後の経路が固定区間ではありません。'
+        entries = [i for i, wp in enumerate(route.waypoints) if wp.label == self.task_a_entry_label]
+        if len(entries) > 1 or (not entries and not self._task_a_entered):
+            return -1, exit_index, 'A進入前の停止点を一意に特定できません。'
+        entry_index = entries[0] if entries else -1
+        if entries and (entry_index >= exit_index or not route.waypoints[entry_index].segment_is_fixed):
+            return entry_index, exit_index, 'A進入前と退出後の経路接続が不正です。'
+        if (not self._task_a_past_exit and self._task_a_outcome != 'failed'
+                and not any(not wp.segment_is_fixed for wp in route.waypoints[entry_index + 1:exit_index])):
+            return entry_index, exit_index, 'Aの可変区間が存在しません。'
+        return entry_index, exit_index, ''
+
+    def task_a_recovery_snapshot(self) -> dict:
+        entry_index, exit_index, reason = self._task_a_route_indices()
+        if not reason:
+            if self._task_a_recovery_state == 'unconfirmed':
+                pass
+            elif self._task_a_recovery_state == 'waiting_for_stop':
+                reason = '退出後の開始点の反映と停止確認を待っています。'
+            elif self._task_a_outcome == 'failed':
+                reason = 'Aを未達として退出後の開始点を設定済みです。'
+            elif self._task_a_past_exit:
+                reason = 'A退出後の通常経路へ進んでいます。'
+            elif not self._task_a_entered:
+                reason = 'A進入前の停止点へ到達していません。'
+        return dict(enabled=self.task_a_enabled, available=not bool(reason),
+                    route_version=self.route_model.version.to_int() if self.route_model else 0,
+                    entry_label=self.task_a_entry_label, exit_index=exit_index,
+                    exit_label=self.task_a_exit_label, outcome=self._task_a_outcome,
+                    recovery_state=self._task_a_recovery_state,
+                    entered=self._task_a_entered, past_exit=self._task_a_past_exit, reason=reason)
+
+    def _update_task_a_progress(self) -> None:
+        entry_index, exit_index, reason = self._task_a_route_indices()
+        if not reason and self.route_model is not None:
+            index = self.route_model.current_index
+            if entry_index >= 0 and index >= entry_index:
+                self._task_a_entered = True
+            if index >= exit_index:
+                self._task_a_past_exit = True
+        snapshot = self.task_a_recovery_snapshot()
+        if snapshot != self._last_task_a_snapshot:
+            self._last_task_a_snapshot = snapshot
+            self._publish_task_a_recovery(dict(snapshot))
+
+    async def resume_task_a_exit(self, expected_version: int, index: int, check, confirm) -> ServiceResult:
+        """課題Aを未達として確定し、退出後の固定経路を明示開始待ちにする。"""
+        async def apply():
+            current = self.route_model
+            if current is None or current.version.to_int() != expected_version:
+                return SimpleServiceResult(False, 'ルートが更新されました。退出後の再開点を再取得してください。')
+            snapshot = self.task_a_recovery_snapshot()
+            if not snapshot['available']:
+                return SimpleServiceResult(False, snapshot['reason'])
+            if index != snapshot['exit_index']:
+                return SimpleServiceResult(False, '指定点がA退出後の再開点と一致しません。')
+            reason = check(current, index)
+            if reason:
+                return SimpleServiceResult(False, reason)
+            retry_confirmation = self._task_a_recovery_state == 'unconfirmed'
+            self._task_a_recovery_state = 'waiting_for_stop'
+            if retry_confirmation:
+                selected = current
+                self._update_task_a_progress()
+            else:
+                selected = copy.deepcopy(current)
+                selected.version = VersionMM.from_int(expected_version + 1)
+                selected.current_index = index
+                selected.current_label = selected.waypoints[index].label
+                selected.require_manual_start = True
+                self._task_a_outcome = 'failed'
+                self._task_a_past_exit = True
+                self._accept_route(selected, log_prefix='task_a_failed_exit', source='operator',
+                                   event_message='task_a_failed_exit')
+            self._last_replan_offset_hint = 0.0
+            self._set_status('idle', decision='task_a_failed_exit', cause='')
+            deadline = self.loop.time() + self._task_a_confirmation_timeout_sec
+            try:
+                while True:
+                    reason = confirm(selected, index)
+                    if not reason:
+                        self._task_a_recovery_state = 'ready'
+                        self._update_task_a_progress()
+                        return SimpleServiceResult(True, 'Aを未達として退出後の開始点を設定し、停止を確認しました。走行開始待ちです。')
+                    if self.loop.time() >= deadline:
+                        return SimpleServiceResult(False, f'退出後の開始点は設定済みですが停止確認が完了していません。再開せず再確認してください: {reason}')
+                    await asyncio.sleep(0.02)
+            finally:
+                if self._task_a_recovery_state == 'waiting_for_stop':
+                    self._task_a_recovery_state = 'unconfirmed'
+                    self._update_task_a_progress()
         return await self.fsm.select_start(apply)
 
     async def _cb_get_route(self, _unused: Optional[Any]) -> ServiceResult:
@@ -644,6 +771,10 @@ class RouteManagerCore:
             rm = RouteModel.from_route(route)
             rm.version = VersionMM(major=int(getattr(rm.version, "major", 0)), minor=0)  # no-op: rm.version already set in Node
             print("version:", int(rm.version.to_int()))
+            self._task_a_entered = False
+            self._task_a_past_exit = False
+            self._task_a_outcome = 'not_attempted'
+            self._task_a_recovery_state = 'none'
             self._accept_route(
                 rm,
                 log_prefix="GetRoute OK",
@@ -853,6 +984,11 @@ class RouteManagerCore:
         # planner 由来： version は major のみ（minorをリセット）
         rm = RouteModel.from_route(route)
         rm.version = VersionMM(major=int(getattr(rm.version, "major", 0)), minor=0)  # no-op: rm.version already set in Node
+        if self._task_a_past_exit or self._task_a_outcome == 'failed':
+            _, exit_index, invalid = self._task_a_route_indices(rm)
+            if invalid or rm.current_index < exit_index:
+                self._log('[Core] reject updated route before completed task A exit')
+                return False
         if reason == "replan_first":
             event_message = "replan_first"
             decision_label = "replan_first"
@@ -1101,6 +1237,7 @@ class RouteManagerCore:
         self._update_current_segment_flag()
         # publish（Node層へ委譲）。非ROSだが、Node側のpublish関数は変換を担保する。
         self._publish_active_route(self.route_model)
+        self._update_task_a_progress()
         self._emit_route_state(message=event_message or None)
         self._log(f"{log_prefix}: version={int(self.route_model.version.to_int())} "
                   f"(major={self.route_model.version.major}, minor={self.route_model.version.minor}), "

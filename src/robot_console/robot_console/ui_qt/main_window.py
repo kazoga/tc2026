@@ -139,6 +139,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.dashboard_tab.manual_ops_card.manual_start_requested.connect(
                 self._core.send_manual_start
             )
+            self.dashboard_tab.manual_ops_card.task_a_exit_requested.connect(
+                self._core.resume_task_a_exit
+            )
             self.dashboard_tab.manual_input_card.sig_recog_requested.connect(
                 self._core.send_sig_recog
             )

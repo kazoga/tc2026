@@ -66,7 +66,8 @@ def test_real_launch_has_no_simulator_and_sim_has_one_fusion(monkeypatch, tmp_pa
 
     monkeypatch.setattr(module, 'Node', CapturingNode)
     data = dict(projection_params='projection.yaml', route_config='route.yaml',
-                csv_base_dir=str(tmp_path), trial_directory=str(tmp_path), goal_label='10')
+                csv_base_dir=str(tmp_path), trial_directory=str(tmp_path), goal_label='10',
+                task_a_enabled=True, task_a_entry_label='E04', task_a_exit_label='WP0739')
     monkeypatch.setattr(module, 'load_session', lambda *_: data)
     monkeypatch.setattr(module, 'get_package_share_directory', lambda _: str(tmp_path))
     for mode, domain in [('real', '0'), ('simulation', '86')]:
@@ -107,6 +108,9 @@ def test_real_launch_has_no_simulator_and_sim_has_one_fusion(monkeypatch, tmp_pa
         assert params['odom_timeout_sec'] == 1.
         # 開始点設定の停止判定と速度制御で、同じ車輪odomを使用する。
         manager = next(item for item in captured if item['package'] == 'route_manager')
+        assert _parameter(manager, 'task_a_enabled') is True
+        assert _parameter(manager, 'task_a_entry_label') == 'E04'
+        assert _parameter(manager, 'task_a_exit_label') == 'WP0739'
         assert ('odom', '/ypspur_ros/odom') in manager['remappings']
         assert ('odom', '/ypspur_ros/odom') in navigator['remappings']
         ui = next(item for item in captured if item['package'] == 'robot_console')

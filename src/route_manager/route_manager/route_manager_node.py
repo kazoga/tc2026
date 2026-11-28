@@ -44,7 +44,7 @@ from nav_msgs.msg import Odometry
 from sensor_msgs.msg import Image
 
 # tc_route_msgs はユーザ環境のメッセージ/サービスに準拠
-from tc_route_msgs.msg import FollowerState, ManagerStatus, MissionInfo, Route, RouteState  # type: ignore
+from tc_route_msgs.msg import FollowerState, ManagerStatus, MissionInfo, Route, RouteState, TaskARecovery  # type: ignore
 from tc_route_msgs.msg import Waypoint, AvoidanceStatus, DriveModeStatus  # type: ignore
 from tc_route_msgs.srv import GetRoute, ReportStuck, UpdateRoute, SelectRouteStart  # type: ignore
 from route_manager.resume_guard import ResumeGuard
@@ -276,6 +276,9 @@ class RouteManagerNode(Node):
         self.declare_parameter("image_encoding_check", False)
         self.declare_parameter("report_stuck_timeout_sec", 5.0)
         self.declare_parameter("offset_step_max_m", 1.0)  # shift 最大横ずれ[m]
+        self.declare_parameter("task_a_enabled", False)
+        self.declare_parameter("task_a_entry_label", "")
+        self.declare_parameter("task_a_exit_label", "")
 
         # ---------------- パラメータ取得 ----------------
         self.start_label: str = (
@@ -313,6 +316,7 @@ class RouteManagerNode(Node):
 
         # ---------------- Publisher ----------------
         self.pub_active_route = self.create_publisher(Route, active_route_topic, self.qos_tl)
+        self.pub_task_a_recovery = self.create_publisher(TaskARecovery, 'task_a_recovery', self.qos_tl)
         self.pub_route_state = self.create_publisher(RouteState, route_state_topic, self.qos_stream)
         self.pub_mission_info = self.create_publisher(MissionInfo, mission_info_topic, self.qos_tl)
         self.pub_manager_status = self.create_publisher(ManagerStatus, manager_status_topic, self.qos_stream)
@@ -343,6 +347,8 @@ class RouteManagerNode(Node):
         self.create_subscription(PoseWithCovarianceStamped, 'localization/pose_enu', self._resume_guard.pose, 10)
         self.create_service(SelectRouteStart, 'select_route_start', self._on_select_route_start,
                             callback_group=self.cb_srv)
+        self.create_service(SelectRouteStart, 'resume_task_a_exit', self._on_resume_task_a_exit,
+                            callback_group=self.cb_srv)
 
         # リマップを考慮した名称をログ用に保持
         self.srv_get_name = self._resolve_service_name(planner_get_service)
@@ -361,7 +367,12 @@ class RouteManagerNode(Node):
             publish_status=self._publish_status_from_core,
             publish_route_state=self._publish_route_state_from_core,
             offset_step_max_m=self.offset_step_max_m,
+            task_a_enabled=bool(self.get_parameter('task_a_enabled').value),
+            task_a_entry_label=str(self.get_parameter('task_a_entry_label').value),
+            task_a_exit_label=str(self.get_parameter('task_a_exit_label').value),
+            publish_task_a_recovery=self._publish_task_a_recovery,
         )
+        self._publish_task_a_recovery(self.core.task_a_recovery_snapshot())
 
         # Planner呼び出しの非同期コールバックをCoreへ注入
         self.core.set_planner_callbacks(
@@ -490,6 +501,27 @@ class RouteManagerNode(Node):
             response.message = f'開始点設定を確認できません。ルート状態を確認してください: {error}'
         response.route_version = self.core.route_model.version.to_int() if self.core.route_model else 0
         return response
+
+    def _on_resume_task_a_exit(self, request, response):
+        future = self.core.run_async(self.core.resume_task_a_exit(
+            request.expected_route_version, request.waypoint_index,
+            self._resume_guard.prepare_task_a_exit, self._resume_guard.confirm_task_a_exit))
+        try:
+            result = future.result(timeout=3.5)
+            response.success, response.message = result.success, result.message
+        except Exception as error:
+            future.cancel()
+            response.success = False
+            response.message = f'A退出後の設定を確認できません。ルート状態を確認してください: {error}'
+        response.route_version = self.core.route_model.version.to_int() if self.core.route_model else 0
+        return response
+
+    def _publish_task_a_recovery(self, snapshot: dict) -> None:
+        msg = TaskARecovery()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        for field, value in snapshot.items():
+            setattr(msg, field, value)
+        self.pub_task_a_recovery.publish(msg)
 
     # ------------------------------------------------------------------
     # Core -> Node: Publish 実装（ROSメッセージへ変換して配信）

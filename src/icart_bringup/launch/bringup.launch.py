@@ -118,7 +118,10 @@ def setup(context) -> list:
                     'projection_config_path': projection}]),
                 node('route_manager', 'route_manager', [{
                     'start_label': str(data.get('start_label', '0')),
-                    'goal_label': str(data['goal_label']), 'checkpoint_labels': ['']}],
+                    'goal_label': str(data['goal_label']), 'checkpoint_labels': [''],
+                    'task_a_enabled': bool(data.get('task_a_enabled', False)),
+                    'task_a_entry_label': str(data.get('task_a_entry_label', '')),
+                    'task_a_exit_label': str(data.get('task_a_exit_label', ''))}],
                      [('odom', '/ypspur_ros/odom')]),
                 node('route_follower', 'route_follower', [{
                     'start_immediately': False, 'use_ai_advice': use_ai_advice}],

@@ -176,8 +176,54 @@ class ConsoleCore:
         self._frame_image_publisher: Optional[Callable[[str], None]] = None
         self.select_route_start_client = None
         self._route_resume = {}
+        self._task_a_recovery = {}
+        self._task_a_resume = {}
+        self.resume_task_a_exit_client = None
+
+    def update_task_a_recovery(self, message) -> None:
+        try:
+            data = {name: getattr(message, name) for name in (
+                'enabled', 'available', 'route_version', 'entry_label', 'exit_index',
+                'exit_label', 'outcome', 'recovery_state', 'entered', 'past_exit', 'reason')}
+        except AttributeError:
+            data = {}
+        with self._lock:
+            self._task_a_recovery = data
+
+    def resume_task_a_exit(self) -> None:
+        from .task_a_recovery import recovery_target
+        snapshot = self.build_snapshot()
+        if (snapshot.route_resume.get('pending') or snapshot.task_a_resume.get('pending')
+                or (snapshot.task_a_resume.get('uncertain')
+                    and snapshot.task_a_recovery.get('recovery_state') != 'unconfirmed')):
+            return
+        target = recovery_target(snapshot)
+        if target is None:
+            self.complete_task_a_exit(False, '出口の3 m以内で停止し、現在の経路と自己位置を確認してください。', 0)
+            return
+        with self._lock:
+            self._task_a_resume = dict(pending=True, index=target.index,
+                                       expected_version=snapshot.route_state.route_version,
+                                       message='A失敗として出口を設定中…')
+        if self.resume_task_a_exit_client is None:
+            self.complete_task_a_exit(False, 'ROS接続がありません。', 0)
+            return
+        try:
+            self.resume_task_a_exit_client(snapshot.route_state.route_version, target.index)
+        except Exception as error:
+            self.complete_task_a_exit(False, str(error), 0, uncertain=True)
+
+    def complete_task_a_exit(self, success: bool, message: str, version: int, *, uncertain=False) -> None:
+        with self._lock:
+            uncertain = uncertain or (not success and version > 0
+                                      and version != self._task_a_resume.get('expected_version', version))
+            self._task_a_resume = dict(self._task_a_resume, pending=False, success=success,
+                                       message=message, version=version, uncertain=uncertain)
 
     def select_route_start(self, version: int, index: int) -> None:
+        from .task_a_recovery import recovery_start_blocked
+        if recovery_start_blocked(self.build_snapshot()):
+            return
         with self._lock:
             if self._route_resume.get('pending'):
                 return
@@ -239,6 +285,11 @@ class ConsoleCore:
         """`manual_start` topicへ送信し、送信状態を記録する。"""
 
         from .icp_readiness import icp_ready, requires_icp
+        from .task_a_recovery import recovery_start_blocked
+        if value and recovery_start_blocked(self.build_snapshot()):
+            with self._lock:
+                self._manual_controls = replace(self._manual_controls, send_result='A出口への経路設定と追従ノードの受領を確認中です。')
+            return
         status = self.icp_snapshot()
         if value and requires_icp(self._launch_states, status):
             if not icp_ready(status):
@@ -436,13 +487,22 @@ class ConsoleCore:
         if not error and profile_id in ('icart_recorded_route', 'icart_icp_route'):
             try:
                 from icart_bringup.recorded_route import inspect_recorded_route
-                inspect_recorded_route((resolved_overrides or {}).get('route_directory', ''))
+                values = resolved_overrides or {}
+                task_a_enabled = str(values.get('task_a_enabled', 'false')).lower() == 'true'
+                if task_a_enabled and (profile_id != 'icart_icp_route'
+                                       or str(values.get('rtk_primary', 'false')).lower() != 'true'):
+                    raise ValueError('Aありは「ICP＋RTK自動切替」で起動してください。')
+                inspect_recorded_route(values.get('route_directory', ''), task_a_enabled=task_a_enabled)
             except (ValueError, OSError, KeyError) as exc:
                 error = str(exc)
         if error:
             self._on_launch_status(profile_id, NodeLaunchStatus.ERROR, None, error)
             self._on_launch_log(profile_id, error)
             return
+        if profile_id in ('icart_recorded_route', 'icart_icp_route'):
+            with self._lock:
+                self._task_a_recovery = {}
+                self._task_a_resume = {}
         self.launch_manager.launch(
             profile,
             param_path=param_path,
@@ -949,6 +1009,8 @@ class ConsoleCore:
             drive_mode_state = self._drive_mode_state
             manual_controls = self._manual_controls
             route_resume = dict(self._route_resume)
+            task_a_recovery = dict(self._task_a_recovery)
+            task_a_resume = dict(self._task_a_resume)
             sensor_panel_refs = dict(self._sensor_panel_refs)
 
         sensor_panels = [
@@ -1031,13 +1093,15 @@ class ConsoleCore:
             path = self.launch_manager.get_latest_log_path(profile.profile_id)
             log_paths[profile.profile_id] = str(path) if path is not None else None
 
-        return ConsoleSnapshot(
+        snapshot = ConsoleSnapshot(
             timestamp=now,
             bag_state=self.bag_recorder.snapshot(),
             icp_status=self.icp_snapshot(),
             survey_state=self.survey_snapshot(),
             voice_state=self.voice_snapshot(),
             route_resume=route_resume,
+            task_a_recovery=task_a_recovery,
+            task_a_resume=task_a_resume,
             operation_state=operation_state,
             gps_state=gps_state,
             ntrip_state=replace(ntrip_state, freshness=self.freshness.evaluate('ntrip', now=now)),
@@ -1059,6 +1123,14 @@ class ConsoleCore:
             log_paths=log_paths,
             health=self._build_health_summaries(launch_profiles, now),
         )
+        from .task_a_recovery import recovery_start_blocked
+        if ((task_a_resume.get('success') or task_a_resume.get('uncertain'))
+                and not recovery_start_blocked(snapshot)):
+            with self._lock:
+                if self._task_a_resume == task_a_resume:
+                    self._task_a_resume['acknowledged'] = True
+                    snapshot.task_a_resume['acknowledged'] = True
+        return snapshot
 
     # Eventカードの `topic lost` 判定対象。走行判断に直結し、途絶に気付かないと
     # 古い値を現在値と誤認する運行系topicに限定する（6.7節）。

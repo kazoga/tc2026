@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 
-def inspect_recorded_route(directory):
+def inspect_recorded_route(directory, *, task_a_enabled=False):
     directory = Path(directory).expanduser().resolve()
     for name in ('survey.json', 'route_config.yaml', 'projection.yaml', 'fixed/waypoints.csv'):
         if not (directory / name).is_file():
@@ -32,7 +32,21 @@ def inspect_recorded_route(directory):
         raise ValueError('採取時の場所を確認できません')
     if not (source_session.parent / 'hardware.yaml').is_file():
         raise ValueError('採取時のhardware.yamlがありません')
+    task_a_available = (directory/'route_config_task_a.yaml').is_file()
+    use_task_a = str(task_a_enabled).lower() == 'true' if isinstance(task_a_enabled, str) else bool(task_a_enabled)
+    if use_task_a:
+        from geo_pose_converter.geo_core import load_projection_config_from_yaml
+        from route_planner.route_builder import RouteBuilder
+        from .route_bundle import inspect_bundle, task_a_labels
+        if not task_a_available:
+            raise ValueError('選択した記録ルートには課題Aの経路設定がありません')
+        inspect_bundle(directory, 'route_config_task_a.yaml')
+        builder = RouteBuilder(str(directory/'route_config_task_a.yaml'), str(directory),
+                               projection=load_projection_config_from_yaml(str(directory/'projection.yaml')))
+        builder.load()
+        task_a_labels(builder, builder.build_route(rows[0]['label'], rows[-1]['label'], []))
     return dict(directory=str(directory), count=len(rows), points=points,
+                task_a_available=task_a_available,
                 start=rows[0]['label'], goal=rows[-1]['label'], site=session['site'],
                 station=session['rtk_station'], session=str(source_session),
                 unknown_width=sum(float(r['left_is_open']) <= 0 or float(r['right_is_open']) <= 0 for r in rows))

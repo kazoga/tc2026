@@ -14,6 +14,9 @@ class ResumePolicy:
     measurement_timeout_sec: float = 1.0
     future_tolerance_sec: float = 0.2
     max_start_distance_m: float = 30.0
+    task_a_max_exit_distance_m: float = 3.0
+    task_a_stopped_linear_mps: float = 0.03
+    task_a_stopped_angular_rps: float = 0.03
 
 
 class ResumeGuard:
@@ -27,10 +30,15 @@ class ResumeGuard:
         self.policy = policy
         self._lock = threading.RLock()
         self._samples = {}
+        self._receive_sequence = 0
+        self._sample_sequences = {}
+        self._task_a_prepare_sequence = None
 
     def _receive(self, name, msg):
         with self._lock:
             self._samples[name] = (self.clock(), msg)
+            self._receive_sequence += 1
+            self._sample_sequences[name] = self._receive_sequence
 
     def drive(self, msg):
         self._receive('drive', msg)
@@ -78,4 +86,51 @@ class ResumeGuard:
             if (not wp.has_pose_enu or not math.isfinite(distance)
                     or distance > policy.max_start_distance_m):
                 return f'開始点は現在位置から{policy.max_start_distance_m:g} m以内の有効な座標を選択してください。'
+            return ''
+
+    def check_task_a_exit(self, route, index, *, require_output_stop=True):
+        """退出地点へ手動で移した車体の停止と、短距離の接続だけを受理する。"""
+        with self._lock:
+            reason = self.check(route, index)
+            if reason:
+                return reason
+            policy = self.policy
+            drive = self._samples['drive'][1]
+            velocity = self._samples['odom'][1].twist.twist
+            if (math.hypot(velocity.linear.x, velocity.linear.y) > policy.task_a_stopped_linear_mps
+                    or abs(velocity.angular.z) > policy.task_a_stopped_angular_rps):
+                return 'A退出後の再開準備は、車輪の停止を確認してから行ってください。'
+            if require_output_stop and (
+                    abs(drive.output_linear_x) > policy.task_a_stopped_linear_mps
+                    or abs(drive.output_angular_z) > policy.task_a_stopped_angular_rps):
+                return 'A退出後の再開準備は、速度指令の停止を確認してから行ってください。'
+            pos = self._samples['pose'][1].pose.pose.position
+            wp = route.waypoints[index]
+            if math.hypot(wp.pose.x - pos.x, wp.pose.y - pos.y) > policy.task_a_max_exit_distance_m:
+                return f'Aの外へ移動し、退出後の再開点から{policy.task_a_max_exit_distance_m:g} m以内で停止してください。'
+            return ''
+
+    def prepare_task_a_exit(self, route, index):
+        """非常停止中でも残る自律指令は、手動開始待ち経路の反映後に検査する。"""
+        with self._lock:
+            reason = self.check_task_a_exit(route, index, require_output_stop=False)
+            if not reason:
+                self._task_a_prepare_sequence = self._receive_sequence
+            return reason
+
+    def confirm_task_a_exit(self, route, index):
+        """新しい経路が追従側へ反映され、走行目標と出力が破棄されたことを確認する。"""
+        with self._lock:
+            if (self._task_a_prepare_sequence is None or any(
+                    self._sample_sequences.get(name, 0) <= self._task_a_prepare_sequence
+                    for name in ('drive', 'odom'))):
+                return '準備操作後の速度指令と車輪速度の更新を待っています。'
+            reason = self.check_task_a_exit(route, index)
+            if reason:
+                return reason
+            follower = self._samples['follower'][1]
+            if (getattr(follower, 'state', '') != 'IDLE'
+                    or getattr(follower, 'target_valid', True)
+                    or getattr(follower, 'active_waypoint_index', -1) != index):
+                return '退出後の開始点の反映と、追従目標の破棄を待っています。'
             return ''

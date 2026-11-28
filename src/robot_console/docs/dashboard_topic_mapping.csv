@@ -24,6 +24,8 @@ GNSS・基地局,融合状態,/fusion/status,tc_geo_msgs/msg/FusionState.msg,mod
 走行操作,ICP開始条件,/localization/icp_status,std_msgs/msg/String.msg,data,診断JSONの受信鮮度・現在位置の有無・推定状態別の更新齢（ICP地図補正／RTK）で通常開始と近傍再開を確認
 近傍再開,ENU自己位置,/localization/pose_enu,geometry_msgs/msg/PoseWithCovarianceStamped.msg,pose,ENU専用の受信鮮度と同じmap座標系を確認
 近傍再開,開始点設定,/select_route_start,tc_route_msgs/srv/SelectRouteStart.srv,expected_route_version / waypoint_index,成功応答と同世代follower IDLEの受信後に走行開始を有効化
+A退出後再開,操作状態,/task_a_recovery,tc_route_msgs/msg/TaskARecovery.msg,route_version / exit_index / outcome / recovery_state,型付きラッチ状態。停止未確認中は開始を許可しない
+A退出後再開,出口設定,/resume_task_a_exit,tc_route_msgs/srv/SelectRouteStart.srv,expected_route_version / waypoint_index,出口は自動選択。新経路と目標解除・速度停止を確認してから明示開始を待つ
 ログ記録,ルート採取,/route_survey/status・/route_survey/command,std_msgs/msg/String.msg,data,JSON状態と開始・終了保存のコマンド。3秒途絶で未接続
 ログ記録,ROSBAG保存,ROSトピック操作なし,core/bag_recorder.py,start / stop,記録用子プロセスと保存完了を管理
 音声案内,状態・テスト・番号設定,/robot_voice/status・/robot_voice/command,std_msgs/msg/String.msg,data,JSON状態と音声テスト・番号ON/OFF。3秒途絶で未接続

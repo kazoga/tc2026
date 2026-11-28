@@ -192,6 +192,9 @@ class LaunchSettingsTab(QtWidgets.QWidget):
             for key, value in entry.overrides.items():
                 state.override_inputs[key] = value
                 self.argument_changed.emit(entry.profile_id, key, value)
+            if entry.profile_id == 'icart_icp_route' and state.override_inputs.get('rtk_primary') != 'true':
+                state.override_inputs['task_a_enabled'] = 'false'
+                self.argument_changed.emit(entry.profile_id, 'task_a_enabled', 'false')
 
         self._sync_tree_checkboxes_with_plan()
         self._refresh_plan_table()
@@ -496,6 +499,7 @@ class LaunchSettingsTab(QtWidgets.QWidget):
             self._argument_widgets[argument_name] = widget
             label = {'master_height_ground_m': '主アンテナの地面からの高さ［m］', 'record_bag': '起動側の自動bag記録', 'site': '場所', 'station': 'RTK補正局', 'ntrip_config': '独自局の設定ファイル', 'route_directory': '記録ルート', 'rtk_primary': 'RTK優先（非FIX時はICP補完）',
                      'master_forward_m': '主アンテナ前後位置［m］（後方−）',
+                     'task_a_enabled': '選択課題A',
                      'master_height_ground_m': '地面から主アンテナまでの高さ［m］',
                      'icp_map_manifest': '走行に使うICP地図',
                      'reference_map_manifest': '参照地図（任意・GNSSの位置補正には使いません）',
@@ -509,6 +513,22 @@ class LaunchSettingsTab(QtWidgets.QWidget):
     def _build_argument_widget(
         self, profile_id: str, state: LaunchProfileState, argument_name: str
     ) -> QtWidgets.QWidget:
+        if argument_name == 'task_a_enabled':
+            from icart_bringup.recorded_route import inspect_recorded_route
+            try:
+                info = inspect_recorded_route(state.override_inputs.get('route_directory', ''))
+                available = bool(info.get('task_a_available'))
+            except (ValueError, OSError, KeyError):
+                available = False
+            rtk_enabled = profile_id == 'icart_icp_route' and state.override_inputs.get('rtk_primary') == 'true'
+            widget = QtWidgets.QComboBox()
+            widget.addItem('Aなし：通常コース', 'false')
+            widget.addItem('Aあり：進入・CP通過・帰還', 'true')
+            widget.model().item(1).setEnabled(available and rtk_enabled)
+            widget.setCurrentIndex(1 if state.override_inputs.get(argument_name) == 'true' else 0)
+            widget.setToolTip('Aありには、A経路を含む記録ルートと「ICP＋RTK自動切替」が必要です。')
+            widget.currentIndexChanged.connect(lambda _: self._on_argument_changed(profile_id, argument_name, widget.currentData()))
+            return widget
         if argument_name in ('icp_map_manifest', 'reference_map_manifest'):
             from .widgets.saved_map_picker import SavedMapPicker
             widget = SavedMapPicker(state.override_inputs.get(argument_name, ''))
@@ -629,6 +649,8 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         if profile_id in ('icart_icp_route', 'icart_recorded_route') and argument_name == 'route_directory':
             state.override_inputs['output_root'] = 'auto'
             self.argument_changed.emit(profile_id, 'output_root', 'auto')
+            state.override_inputs['task_a_enabled'] = 'false'
+            self.argument_changed.emit(profile_id, 'task_a_enabled', 'false')
         if profile_id == 'icart_real_survey' and argument_name == 'site':
             state.override_inputs['output_root'] = 'auto'
             self.argument_changed.emit(profile_id, 'output_root', 'auto')

@@ -315,6 +315,8 @@ class ConsoleSnapshot:
     icp_status: dict = field(default_factory=dict)
     voice_state: dict = field(default_factory=dict)
     route_resume: dict = field(default_factory=dict)
+    task_a_recovery: dict = field(default_factory=dict)
+    task_a_resume: dict = field(default_factory=dict)
     operation_state: OperationStateView = field(default_factory=OperationStateView)
     gps_state: GpsStateView = field(default_factory=GpsStateView)
     ntrip_state: NtripStateView = field(default_factory=NtripStateView)

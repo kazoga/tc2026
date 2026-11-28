@@ -190,6 +190,7 @@ class DashboardTab(QtWidgets.QWidget):
         self.manual_ops_card.update_snapshot(snapshot.manual_controls)
         self.manual_input_card.update_snapshot(snapshot.manual_controls)
         self.manual_ops_card.update_localization_check(snapshot)
+        self.manual_ops_card.update_task_a_recovery(snapshot)
         self.node_health_card.update_snapshot(snapshot.health)
 
     def _update_metrics(self, snapshot):

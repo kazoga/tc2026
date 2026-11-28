@@ -35,6 +35,7 @@ from tc_route_msgs.msg import (
     ObstacleAvoidanceHint,
     Route,
     RouteState,
+    TaskARecovery,
 )
 
 from ..core.camera_overlay import OverlayDetectionView, PerceptionOverlayView
@@ -151,6 +152,11 @@ class RobotConsoleNode(Node):
         self._select_start_future = None
         core.select_route_start_client = self._select_route_start
         self.create_timer(0.2, self._check_select_start)
+        self._task_a_exit_client = self.create_client(SelectRouteStart, 'resume_task_a_exit')
+        self._task_a_exit_future = None
+        core.resume_task_a_exit_client = self._resume_task_a_exit
+        self.create_timer(0.2, self._check_task_a_exit)
+        self.create_subscription(TaskARecovery, 'task_a_recovery', core.update_task_a_recovery, _QOS_ACTIVE_ROUTE)
         core.survey_conflict_check = lambda: set(self.get_node_names()) & {
             'ypspur_node', 'drive_cmd_mux_node', 'manual_teleop_node',
             'fastlio_mapping', 'gnss_lio_fusion', 'route_survey', 'rtk_gps_um982_node',
@@ -314,6 +320,30 @@ class RobotConsoleNode(Node):
             self._select_start_future = None
             future.cancel()
             self._core.complete_route_start(False, '応答がありません。現在の目標点を確認して再選択してください。', 0)
+
+    def _resume_task_a_exit(self, version, index):
+        if not self._task_a_exit_client.service_is_ready():
+            self._core.complete_task_a_exit(False, 'route_manager のA出口復帰サービスが未起動です。', 0)
+            return
+        request = SelectRouteStart.Request(expected_route_version=version, waypoint_index=index)
+        self._task_a_exit_deadline = time.monotonic() + 4.0
+        self._task_a_exit_future = self._task_a_exit_client.call_async(request)
+
+    def _check_task_a_exit(self):
+        future = self._task_a_exit_future
+        if future is None:
+            return
+        if future.done():
+            self._task_a_exit_future = None
+            try:
+                response = future.result()
+                self._core.complete_task_a_exit(response.success, response.message, response.route_version)
+            except Exception as error:
+                self._core.complete_task_a_exit(False, str(error), 0, uncertain=True)
+        elif time.monotonic() > self._task_a_exit_deadline:
+            self._task_a_exit_future = None
+            future.cancel()
+            self._core.complete_task_a_exit(False, '応答がありません。停止を維持してください。出口設定の受領確認まで開始できません。', 0, uncertain=True)
 
     def _subscribe_health_topics(self, core: ConsoleCore) -> None:
         """`health_topics` を健全性判定専用に購読する。

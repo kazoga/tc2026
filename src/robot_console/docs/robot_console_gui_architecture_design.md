@@ -202,6 +202,14 @@ BEST_EFFORT・depth 1 であり、コストよりも判定の確実性を優先�
 配列番号とルート世代を指定し、採用応答と同じ世代・番号のfollowerがIDLEになった後、
 別の開始操作で `manual_start=true` を配信する。サービス成功だけで開始しない。
 
+A出口復帰は `/task_a_recovery`（`tc_route_msgs/TaskARecovery`）のラッチ状態を
+RELIABLE / TRANSIENT_LOCALで購読し、`/resume_task_a_exit`（`tc_route_msgs/SelectRouteStart`）
+を呼ぶ。状態の`route_version`、`exit_index`、`exit_label`を現在の配信経路と照合し、
+利用者による番号入力を使わない。ラッチ状態に定期受信の条件を課さず、位置とfollowerの
+鮮度、座標系、経路版を検査する。サービス応答は4秒で待機を打ち切り、応答不明時は開始を
+禁止する。成功または遅延成立後は、A失敗状態・新経路・出口位置のIDLEを同時に確認して
+別の開始操作を許可する。開始操作には既存の自己位置成立条件も適用する。
+
 ## 8. Snapshot / ViewModel 設計
 
 `ConsoleSnapshot` 1 個に表示用データをすべて載せ、Qt と HTML が同じものを参照する。

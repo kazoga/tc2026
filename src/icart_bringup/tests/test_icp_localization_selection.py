@@ -88,7 +88,8 @@ def test_gui_and_launch_defaults_select_the_same_map_route_and_backend():
 
 
 @pytest.mark.parametrize('rtk_primary', ['false', 'true'])
-def test_both_icp_modes_include_signal_detection_and_preserve_selected_flag(rtk_primary):
+@pytest.mark.parametrize('task_a_enabled', ['false', 'true'])
+def test_both_icp_modes_include_signal_detection_and_preserve_selected_flag(rtk_primary, task_a_enabled):
     from launch import LaunchContext
     from launch.actions import IncludeLaunchDescription
     from launch.utilities import perform_substitutions
@@ -98,6 +99,7 @@ def test_both_icp_modes_include_signal_detection_and_preserve_selected_flag(rtk_
     spec.loader.exec_module(m)
     context = LaunchContext()
     context.launch_configurations['rtk_primary'] = rtk_primary
+    context.launch_configurations['task_a_enabled'] = task_a_enabled
     includes = [action for action in m.generate_launch_description().entities
                 if isinstance(action, IncludeLaunchDescription)]
     for action in includes:
@@ -107,3 +109,4 @@ def test_both_icp_modes_include_signal_detection_and_preserve_selected_flag(rtk_
     route = next(action for action, path in zip(includes, paths)
                  if path.endswith('recorded_route.launch.py'))
     assert dict(route.launch_arguments)['rtk_primary'].perform(context) == rtk_primary
+    assert dict(route.launch_arguments)['task_a_enabled'].perform(context) == task_a_enabled

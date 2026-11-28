@@ -87,6 +87,28 @@ domainとLOCALHOSTだけでは同じPCの同domainにあるノードから分離
 通常install版で実行するときはその実行先にも導入する。`node_modules` は配布・Git管理の対象にしない。
 自動テストは現地での停止距離・測位精度・長時間保存の検証と区別する。
 
+## 課題Aの経路接続シミュレーション
+
+`tools/evaluate_task_a_simulation.py` は実経路のE04から、Aの往復と退出後のWP0753までを
+planner・manager・follower・navigator・走行指令mux・差動二輪シミュレータで確認する。
+GUIと共通のConsoleCoreを介して開始・出口復帰サービスを操作し、実機ドライバは起動しない。
+対象パッケージをビルドした環境で、未使用の出力ディレクトリを指定する。
+
+```bash
+unshare -Urn bash -c 'ip link set lo up; exec python tools/evaluate_task_a_simulation.py --case normal --domain 198 --output log/codex/task_a_normal'
+unshare -Urn bash -c 'ip link set lo up; exec python tools/evaluate_task_a_simulation.py --case exit_recovery --domain 199 --output log/codex/task_a_exit'
+```
+
+`normal` はE04で待機・明示再開し、G→O2→O11→O2→G→WP0739の順に進むことを検査する。
+`exit_recovery` はG付近で車体への指令をゼロに固定し、出口復帰で旧目標が解除されること、
+再開前の3秒間の指令がゼロであること、明示再開後に固定後半だけを走ることを検査する。
+制限時間は既定700秒。結果は`result.json`、状態遷移は`telemetry.jsonl`、速度・目標との偏差は
+`navigation.csv`、各ノードの出力は同じディレクトリに保存する。
+
+自己位置は理想値で障害物は配置しない。実際の非常停止回路、A内部からの手動搬出、
+地図外測位、駐車車両との離隔、車体全体のチェックポイント通過は評価範囲外である。
+現地走行ログは通常経路との接続の根拠に使い、事前走行できないA内部の検証済み実績とは扱わない。
+
 ## 文書と成果物
 
 入口は[ドキュメント案内](README.md)。現行仕様は本文を更新し、変更履歴はGitで管理する。

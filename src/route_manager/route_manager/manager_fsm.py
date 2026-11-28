@@ -24,6 +24,7 @@ Node層からは以下のコールバックを注入する:
 from __future__ import annotations
 
 import asyncio
+import inspect
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional, Protocol
 
@@ -136,6 +137,8 @@ class RouteManagerFSM:
             return SimpleServiceResult(False, "経路更新中です。完了後に再選択してください。")
         async with self._lock:
             result = apply()
+            if inspect.isawaitable(result):
+                result = await result
             if result.success:
                 await self._transition(self.S_ACTIVE)
             return result

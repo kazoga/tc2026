@@ -21,7 +21,8 @@ def setup(context):
         localization_mode=context.launch_configurations.get('localization_mode', 'gnss'),
         icp_map_manifest=context.launch_configurations.get('icp_map_manifest', '').strip(),
         icp_backend_python_path=context.launch_configurations.get('icp_backend_python_path', '').strip(),
-        rtk_primary=context.launch_configurations.get('rtk_primary', 'false'))
+        rtk_primary=context.launch_configurations.get('rtk_primary', 'false'),
+        task_a_enabled=context.launch_configurations.get('task_a_enabled', 'false'))
     return [IncludeLaunchDescription(
         PythonLaunchDescriptionSource(str(shares[0]/'launch/bringup.launch.py')),
         launch_arguments={'environment': 'real', 'session': str(session),
@@ -41,6 +42,8 @@ def generate_launch_description():
         DeclareLaunchArgument('icp_backend_python_path', default_value=''),
         DeclareLaunchArgument('rtk_primary', default_value='false', choices=['true', 'false'],
                               description='ICP走行でRTK良質時はRTKを主自己位置とし、非FIX時はICPで補完する'),
+        DeclareLaunchArgument('task_a_enabled', default_value='false', choices=['true', 'false'],
+                              description='保存経路の課題Aグラフを通り、同じ入口から記録経路へ戻る'),
         DeclareLaunchArgument('master_forward_m', default_value='', description='車輪中心からの主アンテナ前後位置m。後方は負。空欄は採取時の位置を継承'),
         DeclareLaunchArgument('output_root', default_value='auto'),
         DeclareLaunchArgument('record_bag', default_value='true', choices=['true', 'false'],

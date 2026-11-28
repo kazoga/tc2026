@@ -114,6 +114,48 @@ def test_active_route_subscription_uses_transient_local_durability():
         node.destroy_node()
 
 
+def test_task_a_typed_state_is_replayed_to_late_console(monkeypatch):
+    import time
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+    from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+    from tc_route_msgs.msg import TaskARecovery
+
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+    rclpy.init(domain_id=195)
+    producer = Node('test_task_a_state_producer')
+    qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                     durability=DurabilityPolicy.TRANSIENT_LOCAL)
+    publisher = producer.create_publisher(TaskARecovery, '/task_a_recovery', qos)
+    publisher.publish(TaskARecovery(enabled=True, available=True, route_version=12,
+        entry_label='E04', exit_index=123, exit_label='TASK_A_EXIT', outcome='failed',
+        recovery_state='unconfirmed', entered=True, past_exit=True, reason='停止未確認'))
+    core = _make_core()
+    consumer = RobotConsoleNode(core, node_name='test_task_a_late_console')
+    executor = SingleThreadedExecutor()
+    executor.add_node(producer)
+    executor.add_node(consumer)
+    try:
+        deadline = time.monotonic() + 5.
+        while time.monotonic() < deadline:
+            executor.spin_once(timeout_sec=.02)
+            state = core.build_snapshot().task_a_recovery
+            if state.get('route_version') == 12:
+                break
+        assert state == dict(enabled=True, available=True, route_version=12,
+            entry_label='E04', exit_index=123, exit_label='TASK_A_EXIT', outcome='failed',
+            recovery_state='unconfirmed', entered=True, past_exit=True, reason='停止未確認')
+        infos = consumer.get_subscriptions_info_by_topic('task_a_recovery')
+        assert len(infos) == 1 and infos[0].topic_type == 'tc_route_msgs/msg/TaskARecovery'
+        assert infos[0].qos_profile.durability == DurabilityPolicy.TRANSIENT_LOCAL
+        assert infos[0].qos_profile.reliability == ReliabilityPolicy.RELIABLE
+    finally:
+        executor.shutdown()
+        consumer.destroy_node()
+        producer.destroy_node()
+        rclpy.shutdown()
+
+
 def test_obstacle_hint_subscription_uses_best_effort_reliability():
     """obstacle_monitorは obstacle_avoidance_hint を BEST_EFFORT で配信するため、
 
