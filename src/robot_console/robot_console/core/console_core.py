@@ -414,7 +414,8 @@ class ConsoleCore:
         survey_id = 'icart_real_survey'
         integrated_ids = {survey_id, 'icart_recorded_route', 'icart_icp_route'}
         active = [pid for pid, value in self._launch_states.items()
-                  if value.status in (NodeLaunchStatus.RUNNING, NodeLaunchStatus.STARTING)]
+                  if value.status in (NodeLaunchStatus.RUNNING, NodeLaunchStatus.STARTING, NodeLaunchStatus.STOPPING)
+                  or value.process_id is not None or value.simulator_process_id is not None]
         if profile_id in integrated_ids and profile_id in active:
             return
         conflicts = [pid for pid in active if pid != profile_id
@@ -501,7 +502,12 @@ class ConsoleCore:
     def request_stop(self, profile_id: str) -> None:
         """指定profileの停止を要求する。"""
 
-        self.launch_manager.stop(profile_id)
+        self.launch_manager.request_stop(profile_id)
+
+    def shutdown(self) -> None:
+        """管理する起動群と記録を、ROS 接続を閉じる前に停止する。"""
+        self.launch_manager.shutdown()
+        self.bag_recorder.close()
 
     def update_business_mode(self, environment: str, drive_mode: str) -> None:
         """起動・設定タブで選択中の業務モード（実行環境・走行モード）を反映する。

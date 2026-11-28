@@ -103,7 +103,7 @@ def test_stop_all_requested_carries_ordered_profile_ids(qt_app):
     stop_all_button = [
         widget
         for widget in card.findChildren(QtWidgets.QPushButton)
-        if widget.text() == '起動予定ノードを一斉停止'
+        if widget.text() == '起動中のノードを一斉停止'
     ][0]
     stop_all_button.click()
 
@@ -166,3 +166,14 @@ def test_empty_plan_does_not_offer_batch_start_or_stop(qt_app):
                      ordered_profile_ids=[], profiles_by_id={})
     assert not card.launch_all_button.isEnabled()
     assert not card.stop_all_button.isEnabled()
+
+
+def test_stop_all_includes_active_profiles_removed_from_plan(qt_app):
+    card = LaunchControlCard()
+    received = []
+    card.stop_all_requested.connect(received.append)
+    card.update_plan(environment='実機', drive_mode='自律走行', ordered_profile_ids=[],
+                     profiles_by_id={}, active_profile_ids=['icart_icp_route'])
+    assert card.stop_all_button.isEnabled()
+    card.stop_all_button.click()
+    assert received == [['icart_icp_route']]

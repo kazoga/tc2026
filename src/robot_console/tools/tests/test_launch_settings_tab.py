@@ -313,3 +313,30 @@ def test_manual_localization_preset_changes_reach_launch_core(qt_app, monkeypatc
         tab.apply_preset(environment, 'ログ記録')
         assert tab.state_for('icart_real_survey').override_inputs['localization_mode'] == mode
         assert core._launch_states['icart_real_survey'].override_inputs['localization_mode'] == mode
+
+
+def test_icp_modes_set_explicit_launch_flag_and_reach_core(qt_app, monkeypatch):
+    from robot_console.core.console_core import ConsoleCore
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'question', lambda *a, **kw: QtWidgets.QMessageBox.Yes)
+    tab = _make_tab()
+    core = ConsoleCore()
+    tab.argument_changed.connect(core.update_launch_override)
+    for choice, expected in [('icp', 'false'), ('icp_rtk', 'true'), ('icp', 'false')]:
+        tab._localization_combo.setCurrentIndex(tab._localization_combo.findData(choice))
+        tab.apply_preset('実機', '自律走行')
+        assert tab.plan.ordered_profile_ids == ['icart_icp_route']
+        assert tab.state_for('icart_icp_route').override_inputs['rtk_primary'] == expected
+        assert core._launch_states['icart_icp_route'].override_inputs['rtk_primary'] == expected
+        assert f'rtk_primary:={expected}' in tab._preview_text.toPlainText()
+
+
+def test_antenna_spacing_is_not_an_editable_launch_argument(qt_app):
+    tab = _make_tab()
+    for profile_id in ('icart_icp_route', 'icart_recorded_route'):
+        tab._tree_items[profile_id].setCheckState(0, QtCore.Qt.Checked)
+        tab._select_plan_row_for(profile_id)
+        assert 'antenna_baseline_m' not in tab._argument_widgets
+        assert 'antenna_baseline_m' not in tab._preview_text.toPlainText()
+        profile = next(p for p in tab._profiles if p.profile_id == profile_id)
+        assert 'antenna_baseline_m' not in profile.user_arguments
+        assert 'antenna_baseline_m' not in profile.default_arguments

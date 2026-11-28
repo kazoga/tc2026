@@ -118,7 +118,9 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         self._drive_mode_combo.addItems(DRIVE_MODES)
         self._localization_combo = QtWidgets.QComboBox()
         self._localization_combo.addItem('GNSS・LIO融合', 'gnss')
-        self._localization_combo.addItem('ICP・保存済み地図照合', 'icp')
+        self._localization_combo.addItem('ICPのみ（保存済み地図照合）', 'icp')
+        self._localization_combo.addItem('ICP＋RTK自動切替', 'icp_rtk')
+        self._localization_combo.setToolTip('ICPのみ：地図照合で自己位置を推定。ICP＋RTK：良質なRTKを優先し、条件を満たさない間はICPを使用。選択後にプリセットを適用してください。')
         self._localization_combo.setEnabled(False)
         self._localization_combo.currentTextChanged.connect(self._on_business_mode_changed)
 
@@ -364,6 +366,8 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         self._environment_combo.setCurrentText(environment)
         self._drive_mode_combo.setCurrentText(mode)
         self._plan.apply_preset(get_preset(environment, mode, self._localization_combo.currentData()))
+        if profile_id == 'icart_icp_route':
+            overrides = dict(overrides, rtk_primary='false')
         self._states[profile_id].simulator_enabled = False
         self.simulator_toggled.emit(profile_id, False)
         for key, value in overrides.items():
@@ -480,6 +484,9 @@ class LaunchSettingsTab(QtWidgets.QWidget):
             self._config_form.addRow('', simulator_check)
 
         for argument_name in profile.user_arguments:
+            if profile_id == 'icart_icp_route' and argument_name == 'rtk_primary':
+                # 自己位置の選択欄から設定し、独立した編集欄は設けない。
+                continue
             if profile_id == 'icart_real_survey' and argument_name in ('localization_mode', 'icp_map_manifest', 'icp_backend_python_path'):
                 continue
             if (profile_id == 'icart_real_survey' and argument_name in ('icp_map_manifest', 'icp_backend_python_path')
@@ -487,7 +494,7 @@ class LaunchSettingsTab(QtWidgets.QWidget):
                 continue
             widget = self._build_argument_widget(profile_id, state, argument_name)
             self._argument_widgets[argument_name] = widget
-            label = {'master_height_ground_m': '主アンテナの地面からの高さ［m］', 'record_bag': '起動側の自動bag記録', 'site': '場所', 'station': 'RTK補正局', 'ntrip_config': '独自局の設定ファイル', 'route_directory': '記録ルート', 'antenna_baseline_m': '現在のアンテナ間隔［m］',
+            label = {'master_height_ground_m': '主アンテナの地面からの高さ［m］', 'record_bag': '起動側の自動bag記録', 'site': '場所', 'station': 'RTK補正局', 'ntrip_config': '独自局の設定ファイル', 'route_directory': '記録ルート', 'rtk_primary': 'RTK優先（非FIX時はICP補完）',
                      'master_forward_m': '主アンテナ前後位置［m］（後方−）',
                      'master_height_ground_m': '地面から主アンテナまでの高さ［m］',
                      'icp_map_manifest': '走行に使うICP地図',

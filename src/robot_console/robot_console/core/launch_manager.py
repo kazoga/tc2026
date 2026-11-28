@@ -11,6 +11,7 @@ import platform
 import signal
 import subprocess
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Union
@@ -42,6 +43,11 @@ class LaunchManager:
         self._processes: Dict[str, subprocess.Popen[str]] = {}
         self._sim_processes: Dict[str, subprocess.Popen[str]] = {}
         self._threads: List[threading.Thread] = []
+        self._stop_threads: Dict[str, threading.Thread] = {}
+        self._stop_targets: Dict[str, tuple] = {}
+        self._termination_locks: Dict[int, threading.Lock] = {}
+        self._requested_stops: set[int] = set()
+        self._closing = False
         self._log_meta_lock = threading.Lock()
         self._log_paths: Dict[str, Path] = {}
         self._log_locks: Dict[str, threading.Lock] = {}
@@ -64,6 +70,8 @@ class LaunchManager:
         """指定profileのノードを起動する。既に起動中の場合は一度停止してから起動する。"""
 
         with self._lock:
+            if self._closing:
+                raise RuntimeError('終了処理中のため起動できません')
             self._cleanup_finished_process_locked()
             already_running = profile.profile_id in self._processes
         if already_running:
@@ -71,6 +79,8 @@ class LaunchManager:
 
         with self._lock:
             self._cleanup_finished_process_locked()
+            if self._closing:
+                raise RuntimeError('終了処理中のため起動できません')
             if profile.profile_id in self._processes:
                 raise RuntimeError(f"{profile.profile_id} の停止完了を待っています")
             self._status_callback(profile.profile_id, NodeLaunchStatus.STARTING, None, None)
@@ -115,30 +125,26 @@ class LaunchManager:
 
         sim_args = build_simulator_launch_args(profile, overrides)
 
-        sim_process = subprocess.Popen(
-            sim_args,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            env=self._build_subprocess_env(),
-            **self._build_popen_options(),
-        )
         with self._lock:
+            parent = self._processes.get(profile.profile_id)
+            if self._closing or parent is None or id(parent) in self._requested_stops:
+                return
+            sim_process = subprocess.Popen(
+                sim_args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, bufsize=1, env=self._build_subprocess_env(),
+                **self._build_popen_options(),
+            )
             self._sim_processes[profile.profile_id] = sim_process
-        self._start_monitor_thread(
-            dict_key=profile.profile_id,
-            status_id=f"{profile.profile_id}:sim",
-            process=sim_process,
-            is_simulator=True,
-        )
-        self._start_reader_threads(f"{profile.profile_id}:sim", sim_process)
-        self._status_callback(
-            f"{profile.profile_id}:sim",
-            NodeLaunchStatus.RUNNING,
-            sim_process.pid,
-            None,
-        )
+            self._status_callback(
+                f"{profile.profile_id}:sim", NodeLaunchStatus.RUNNING, sim_process.pid, None,
+            )
+            self._start_monitor_thread(
+                dict_key=profile.profile_id,
+                status_id=f"{profile.profile_id}:sim",
+                process=sim_process,
+                is_simulator=True,
+            )
+            self._start_reader_threads(f"{profile.profile_id}:sim", sim_process)
 
     def stop(self, profile_id: str) -> None:
         """ノードを停止する。"""
@@ -146,25 +152,62 @@ class LaunchManager:
         with self._lock:
             process = self._processes.get(profile_id)
             sim_process = self._sim_processes.get(profile_id)
+            for suffix, owned in (('', process), (':sim', sim_process)):
+                if owned is not None:
+                    self._requested_stops.add(id(owned))
+                    self._status_callback(profile_id + suffix, NodeLaunchStatus.STOPPING,
+                                          owned.pid, None)
+        self._stop_owned(profile_id, process, sim_process)
 
+    def _stop_owned(self, profile_id: str, process, sim_process) -> None:
+        """停止要求時に取得した起動群だけを停止する。"""
         if process is not None:
-            self._status_callback(profile_id, NodeLaunchStatus.STOPPING, process.pid, None)
             self._terminate_process(process)
-        else:
-            self._status_callback(profile_id, NodeLaunchStatus.STOPPED, None, None)
 
         if sim_process is not None:
-            self._status_callback(
-                f"{profile_id}:sim",
-                NodeLaunchStatus.STOPPING,
-                sim_process.pid,
-                None,
-            )
             self._terminate_process(sim_process)
-        else:
-            self._status_callback(f"{profile_id}:sim", NodeLaunchStatus.STOPPED, None, None)
         with self._lock:
             self._cleanup_finished_process_locked()
+            for suffix, remaining, target in (('', process, self._processes),
+                                               (':sim', sim_process, self._sim_processes)):
+                if remaining is None and profile_id not in target:
+                    self._status_callback(profile_id + suffix, NodeLaunchStatus.STOPPED, None, None)
+                elif (remaining is not None and target.get(profile_id) is remaining
+                      and (remaining.poll() is None or self._group_alive(remaining))):
+                    self._status_callback(profile_id + suffix, NodeLaunchStatus.ERROR,
+                                          remaining.pid, '停止期限を超過しました。プロセスが残っています')
+
+    def request_stop(self, profile_id: str) -> None:
+        """GUI のイベントループを止めずに停止し、重複要求をまとめる。"""
+        with self._lock:
+            previous = self._stop_threads.get(profile_id)
+            targets = (self._processes.get(profile_id), self._sim_processes.get(profile_id))
+            if (previous is not None and previous.is_alive()
+                    and self._stop_targets.get(profile_id) == targets):
+                return
+            for suffix, process in (('', self._processes.get(profile_id)),
+                                    (':sim', self._sim_processes.get(profile_id))):
+                if process is not None:
+                    self._requested_stops.add(id(process))
+                    self._status_callback(profile_id + suffix, NodeLaunchStatus.STOPPING,
+                                          process.pid, None)
+            thread = threading.Thread(target=self._stop_owned, args=(profile_id, *targets), daemon=True)
+            self._stop_threads[profile_id] = thread
+            self._stop_targets[profile_id] = targets
+            self._threads.append(thread)
+            thread.start()
+
+    def shutdown(self) -> None:
+        """起動を閉じ、プランから外された項目も含め全起動群の停止を待つ。"""
+        with self._lock:
+            self._closing = True
+            profile_ids = list(dict.fromkeys([*self._processes, *self._sim_processes]))
+        for profile_id in reversed(profile_ids):
+            self.request_stop(profile_id)
+        for thread in list(self._stop_threads.values()):
+            thread.join()
+        for thread in self._threads:
+            thread.join(timeout=1.0)
 
     def is_running(self, profile_id: str) -> bool:
         """指定ノードが稼働中かどうかを判定する。"""
@@ -185,12 +228,19 @@ class LaunchManager:
     def _terminate_process(self, process: subprocess.Popen[str]) -> None:
         """プロセスに対し SIGINT → SIGTERM → SIGKILL の順で停止要求を行う。"""
 
-        if process.poll() is not None:
+        with self._lock:
+            termination_lock = self._termination_locks.setdefault(id(process), threading.Lock())
+        with termination_lock:
+            self._terminate_group(process)
+
+    def _terminate_group(self, process: subprocess.Popen[str]) -> None:
+        if process.poll() is not None and not self._group_alive(process):
             return
         # ros2 launch自身に終了を委譲する。子にも同時送信するとSIGINTが二重になる。
         args = getattr(process, 'args', ())
         if (isinstance(args, (list, tuple)) and len(args) > 1
-                and Path(str(args[0])).name == 'ros2' and args[1] == 'launch'):
+                and Path(str(args[0])).name == 'ros2' and args[1] == 'launch'
+                and process.poll() is None):
             try:
                 process.send_signal(signal.SIGINT)
             except (ProcessLookupError, PermissionError, OSError):
@@ -213,7 +263,7 @@ class LaunchManager:
         if os.name == 'nt':
             options['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
-            options['preexec_fn'] = os.setsid
+            options['start_new_session'] = True
         return options
 
     @staticmethod
@@ -250,35 +300,64 @@ class LaunchManager:
     def _send_signal(self, process: subprocess.Popen[str], sig: signal.Signals) -> None:
         """プロセスグループにシグナルを送信し、失敗時は個別プロセスに送る。"""
 
-        if process.poll() is not None:
-            return
         if os.name != 'nt':
             try:
-                os.killpg(os.getpgid(process.pid), sig)
+                # 専用セッションの PGID は起動時 PID。親の終了後も子へ送れる。
+                os.killpg(process.pid, sig)
                 return
             except (ProcessLookupError, PermissionError, AttributeError, OSError):
                 pass
+        if process.poll() is not None:
+            return
         try:
             process.send_signal(sig)
-        except (ProcessLookupError, AttributeError, ValueError):
+        except (ProcessLookupError, PermissionError, AttributeError, ValueError):
             try:
                 process.terminate()
             except (ProcessLookupError, AttributeError, ValueError):
                 return
 
     @staticmethod
-    def _wait_process(
-        process: subprocess.Popen[str], timeout: float, suppress_timeout: bool = False
-    ) -> bool:
-        """指定時間でプロセス終了を待ち、終了したら True を返す。"""
-
-        try:
-            process.wait(timeout=timeout)
-            return True
-        except subprocess.TimeoutExpired:
-            if suppress_timeout:
-                return False
+    def _group_alive(process: subprocess.Popen[str]) -> bool:
+        """Linux の専用プロセスグループに実行中の子が残っているか確認する。"""
+        if os.name == 'nt':
+            return process.poll() is None
+        proc = Path('/proc')
+        if proc.is_dir():
+            for entry in proc.iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    fields = (entry / 'stat').read_text().rsplit(')', 1)[1].split()
+                    if int(fields[2]) == process.pid and fields[0] not in ('Z', 'X'):
+                        return True
+                except (OSError, ValueError, IndexError):
+                    continue
             return False
+        try:
+            os.killpg(process.pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def _wait_process(
+        self, process: subprocess.Popen[str], timeout: float, suppress_timeout: bool = False
+    ) -> bool:
+        """親と同一グループの子がすべて終了するまで期限内で待つ。"""
+        deadline = time.monotonic() + timeout
+        while True:
+            if process.poll() is not None and not self._group_alive(process):
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                process.wait(timeout=min(0.05, remaining))
+            except subprocess.TimeoutExpired:
+                continue
+            time.sleep(min(0.05, remaining))
 
     def _start_reader_threads(self, profile_id: str, process: subprocess.Popen[str]) -> None:
         """stdout/stderr を読み取るスレッドを起動する。"""
@@ -313,7 +392,7 @@ class LaunchManager:
         for is_simulator, target in ((False, self._processes), (True, self._sim_processes)):
             for key, process in list(target.items()):
                 return_code = process.poll()
-                if return_code is not None:
+                if return_code is not None and not self._group_alive(process):
                     status_id = f"{key}:sim" if is_simulator else key
                     self._report_exit_locked(target, key, status_id, process, return_code)
 
@@ -332,7 +411,10 @@ class LaunchManager:
         target.pop(dict_key)
         status = NodeLaunchStatus.STOPPED
         message = None
-        if return_code != 0:
+        requested = id(process) in self._requested_stops
+        self._requested_stops.discard(id(process))
+        self._termination_locks.pop(id(process), None)
+        if return_code != 0 and not requested:
             status = NodeLaunchStatus.ERROR
             message = f"プロセスが異常終了しました (return code={return_code})"
         # 再起動時の RUNNING 通知より後に旧プロセスの終了を通知しない。
@@ -408,7 +490,13 @@ class LaunchManager:
 
         def _monitor() -> None:
             return_code = process.wait()
+            if self._group_alive(process):
+                self._terminate_process(process)
             with self._lock:
+                if self._group_alive(process):
+                    self._status_callback(status_id, NodeLaunchStatus.ERROR, process.pid,
+                                          '子プロセスの停止が完了していません')
+                    return
                 target = self._sim_processes if is_simulator else self._processes
                 self._report_exit_locked(target, dict_key, status_id, process, return_code)
 

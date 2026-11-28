@@ -19,6 +19,10 @@ from rtk_gps_um982.time_sync_core import RmcClockRelay
 from rtk_gps_um982.time_sync_client import ClockRelayClient
 
 
+# GGAとHEADINGAのGNSS観測時刻で判定する（既定10 Hzの2周期）。
+MAX_HEADING_SKEW_S = 0.2
+
+
 class Um982DriverNode(Node):
 
     def __init__(self) -> None:
@@ -182,6 +186,11 @@ class Um982DriverNode(Node):
             return
         if not converters.passes_fix_filter(pos.rtk_state, self._min_fix):
             return
+
+        if (pos.heading_timestamp is None
+                or not pos.timestamp - MAX_HEADING_SKEW_S <= pos.heading_timestamp <= pos.timestamp + MAX_HEADING_SKEW_S):
+            pos = replace(pos, heading=None, pitch=None, baseline_m=None,
+                          heading_stddev=None, pitch_stddev=None)
 
         stamp = converters.make_stamp(
             self._stamp_source,

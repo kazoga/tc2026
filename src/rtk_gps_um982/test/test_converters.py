@@ -123,3 +123,34 @@ def test_make_stamp_gnss_utc_applies_transport_delay():
     # -10ms オフセット (float の往復誤差を許容: ±100 ns)
     assert sec == 1_714_999_999
     assert abs(nsec - int(0.99 * 1e9)) < 100
+
+
+@pytest.mark.parametrize('offset, usable', [
+    (-100., False), (-.201, False), (-.2, True), (0., True),
+    (.2, True), (.201, False), (None, False), (math.nan, False),
+])
+def test_driver_checks_heading_epoch_after_gga_date_correction(offset, usable):
+    from types import SimpleNamespace
+    from um982.types import PositionData
+    from rtk_gps_um982.driver_node import Um982DriverNode
+
+    dated = 1_715_000_000.
+    pos = PositionData(**vars(FakePos(timestamp=dated - 86400, heading=90.)),
+                       heading_timestamp=None if offset is None else dated + offset)
+    fixes, imus, statuses = [], [], []
+    driver = SimpleNamespace(
+        _relay=SimpleNamespace(date_gga=lambda stamp, now: dated),
+        _min_fix='fix', _stamp_source='gnss_utc', _transport_delay_ms=0,
+        _frame_id='gps_link', _hdop_sigma=1., get_clock=lambda: None,
+        _client=SimpleNamespace(get_rtcm_bytes=lambda: 0),
+        _pub_fix=SimpleNamespace(publish=fixes.append),
+        _pub_imu=SimpleNamespace(publish=imus.append),
+        _pub_status=SimpleNamespace(publish=statuses.append))
+    Um982DriverNode._on_position(driver, pos)
+    fix, imu, status = fixes[0], imus[0], statuses[0]
+    assert fix.latitude == pos.lat and fix.header.stamp.sec == dated
+    assert status.rtk_state == RtkStatus.STATE_RTK_FIX and status.header.stamp == fix.header.stamp
+    assert (imu.orientation_covariance[0] >= 0) == usable
+    assert status.heading_deg == (90. if usable else 0.)
+    assert status.heading_stddev_deg == pytest.approx(pos.heading_stddev if usable else 0.)
+    assert status.baseline_length_m == (pos.baseline_m if usable else 0.)

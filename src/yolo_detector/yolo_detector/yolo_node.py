@@ -11,10 +11,11 @@ import numpy as np
 from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
 from ultralytics import YOLO
+from yolo_detector.yolo_inference_core import configure_cpu_threads, predict_native_640x480
 
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.executors import MultiThreadedExecutor
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_msgs.msg import Header, Int32
@@ -38,6 +39,8 @@ class YoloDetectorNode(Node):
         self.declare_parameter('image_topic', '/usb_cam/image_raw')
         self.declare_parameter('detection_interval', 0.5)
         self.declare_parameter('image_size', 320)
+        self.declare_parameter('native_resolution', False)
+        self.declare_parameter('cpu_threads', 0)
         self.declare_parameter('confidence_threshold', 0.5)
         self.declare_parameter('detections_topic', 'yolo_detector/detections')
         self.declare_parameter('annotated_image_topic', 'yolo_detector/detection_image')
@@ -58,6 +61,10 @@ class YoloDetectorNode(Node):
             self.get_parameter('detection_interval').get_parameter_value().double_value
         )
         self.image_size = self.get_parameter('image_size').get_parameter_value().integer_value
+        self.native_resolution = self.get_parameter('native_resolution').value
+        cpu_threads = self.get_parameter('cpu_threads').value
+        if cpu_threads < 0:
+            raise ValueError('cpu_threads must be zero or positive')
         self.confidence_threshold = (
             self.get_parameter('confidence_threshold').get_parameter_value().double_value
         )
@@ -66,6 +73,8 @@ class YoloDetectorNode(Node):
 
         model_path = self._resolve_model_path(model_path)
         self.model = self._load_model(model_path)
+        if cpu_threads:
+            configure_cpu_threads(self.model, cpu_threads)
 
         self.bridge = CvBridge()
 
@@ -73,6 +82,7 @@ class YoloDetectorNode(Node):
         self.latest_header: Optional[Header] = None
         self.image_lock = threading.Lock()
         self.timer_lock = threading.Lock()
+        self.enabled_generation = 0
 
         self.create_subscription(
             Image,
@@ -109,7 +119,8 @@ class YoloDetectorNode(Node):
 
         self.get_logger().info(f'YoloDetectorNode started. Subscribing to {image_topic}')
         self.get_logger().info(f'Detection interval: {self.detection_interval} seconds')
-        self.get_logger().info(f'Image size for inference: {self.image_size}')
+        input_size = '640x480 (native)' if self.native_resolution else str(self.image_size)
+        self.get_logger().info(f'Image size for inference: {input_size}')
         self.get_logger().info(f'Confidence threshold: {self.confidence_threshold}')
         self.get_logger().info(f'Detections topic: {detections_topic}')
         self.get_logger().info(f'Annotated image topic: {annotated_image_topic}')
@@ -156,12 +167,20 @@ class YoloDetectorNode(Node):
             return
 
         with self.image_lock:
+            if not self.enabled:
+                return
             self.latest_image = cv_image
             self.latest_header = header_copy
 
     def enabled_callback(self, msg: Int32) -> None:
         """推論有効化フラグを更新する。"""
-        self.enabled = int(msg.data) == int(self.enabled_value)
+        next_enabled = int(msg.data) == int(self.enabled_value)
+        with self.image_lock:
+            if self.enabled != next_enabled:
+                self.enabled_generation += 1
+                self.latest_image = None
+                self.latest_header = None
+            self.enabled = next_enabled
 
     def timer_callback(self) -> None:
         """推論タイマーのコールバック.
@@ -174,41 +193,47 @@ class YoloDetectorNode(Node):
             return
 
         try:
-            image_copy, header_copy = self._copy_latest_image()
+            image_copy, header_copy, generation = self._copy_latest_image()
             if image_copy is None or header_copy is None:
                 return
 
             results, inference_time = self._perform_inference(image_copy)
             annotated_image, detection_array = self._create_outputs(results, header_copy)
 
-            self.detection_publisher.publish(detection_array)
-
             annotated_msg = self.bridge.cv2_to_imgmsg(annotated_image, encoding='bgr8')
             annotated_msg.header = header_copy
-            self.detection_image_publisher.publish(annotated_msg)
+            with self.image_lock:
+                if not self.enabled or generation != self.enabled_generation:
+                    return
+                self.detection_publisher.publish(detection_array)
+                self.detection_image_publisher.publish(annotated_msg)
 
             self._log_detection_results(results, inference_time)
         finally:
             self.timer_lock.release()
 
-    def _copy_latest_image(self) -> Tuple[Optional[np.ndarray], Optional[Header]]:
-        """最新画像とヘッダをディープコピーして返す。"""
+    def _copy_latest_image(self) -> Tuple[Optional[np.ndarray], Optional[Header], int]:
+        """未処理の最新画像を取り出す。同じ受信画像は一度だけ推論する。"""
         with self.image_lock:
             if self.latest_image is None or self.latest_header is None:
-                return None, None
+                return None, None, self.enabled_generation
 
-            return copy.deepcopy(self.latest_image), copy.deepcopy(self.latest_header)
+            image = copy.deepcopy(self.latest_image)
+            header = copy.deepcopy(self.latest_header)
+            self.latest_image = None
+            self.latest_header = None
+            return image, header, self.enabled_generation
 
     def _perform_inference(self, image: np.ndarray) -> Tuple[List, float]:
         """YOLOで推論を実行する。"""
         start_time = time.time()
-        results = self.model(
-            image,
-            device='cpu',
-            verbose=False,
-            imgsz=self.image_size,
-            conf=self.confidence_threshold,
-        )
+        if self.native_resolution:
+            results = predict_native_640x480(self.model, image, self.confidence_threshold)
+        else:
+            results = self.model(
+                image, device='cpu', verbose=False,
+                imgsz=self.image_size, conf=self.confidence_threshold,
+            )
         inference_time = time.time() - start_time
         return results, inference_time
 
@@ -341,12 +366,13 @@ def main(args: Optional[Sequence[str]] = None) -> None:
 
     try:
         executor.spin()
-    except KeyboardInterrupt:
-        node.get_logger().info('Shutting down yolo_detector_node.')
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
     finally:
         executor.shutdown()
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

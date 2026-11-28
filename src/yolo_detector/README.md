@@ -11,6 +11,8 @@ tc2026 では本パッケージを YOLO 推論層に限定し、経路封鎖や�
 - PyTorch `.pt` モデル用の `yolo_node` と、NCNN モデル用の `yolo_ncnn_node` を提供。
 - `detections_topic` と `annotated_image_topic` を launch 引数で切り替え可能。
 - `enabled_topic` による推論有効化制御に対応。信号認識では `/recog_flag==1` の間だけ推論できます。
+- PyTorch 版は受信画像を一度だけ推論します。入力中断後は未処理画像の処理を終えると配信が止まり、再開後の新しい画像で復旧します。
+- PyTorch 版は認識の有効状態を切り替える際に保持画像を破棄し、切替前に開始した推論結果も破棄します。
 - 静止画を `/usb_cam/image_raw` へ publish する検証補助ノード `camera_simulator_node` を提供。
 
 ## ノード構成
@@ -19,6 +21,13 @@ tc2026 では本パッケージを YOLO 推論層に限定し、経路封鎖や�
 | `yolo_node` | PyTorch `.pt` モデルを使用する YOLO 推論ノード。 |
 | `yolo_ncnn_node` | NCNN 形式モデルを使用する YOLO 推論ノード。CPU 推論の軽量化用途を想定します。 |
 | `camera_simulator_node` | 指定した静止画を `/usb_cam/image_raw` へ周期 publish する補助ノード。 |
+
+## YOLOv8 5 Hz サンプル
+
+付属の信号認識モデルを CPU で実行するソース起動用のサンプルを
+`yolo_detector/yolov8_5hz_sample_node.py` に配置しています。
+同じ階層に仮想環境、起動スクリプト、[サンプルの説明](yolo_detector/README.md)があります。
+既存の launch はサンプルを起動しません。
 
 ## 起動方法
 ### PyTorch 版 YOLO
@@ -157,7 +166,9 @@ ros2 launch traffic_signal_recognizer traffic_signal_perception.launch.py
 | `enabled_topic` | 空文字 | 共通 | 推論有効化フラグの入力 topic。空文字なら常時有効。 |
 | `enabled_value` | `1` | 共通 | 推論を有効化する `Int32` 値。 |
 | `start_enabled` | `true` | 共通 | 起動直後に推論を有効にするか。 |
-| `image_size` | `320` | PyTorch | 推論時の入力画像サイズ。 |
+| `image_size` | `320` | PyTorch | 通常モードの推論入力サイズ。 |
+| `cpu_threads` | `0` | PyTorch | 正数なら CPU 演算スレッド数を指定。0 はライブラリ既定。信号統合 launch は 4。 |
+| `native_resolution` | `false` | PyTorch | `true` は 640×480 固定で縮小・余白追加なし。信号統合 launch は `true`。この場合 `image_size` は使用しない。 |
 | `class_names` | `['item']` | NCNN | NCNN モデルの class id と対応する class name。 |
 
 ## モデル配置

@@ -27,3 +27,22 @@ def test_collect_markdown_skips_external_broken_and_installed_links(tmp_path):
     assert check_doc_links.collect_markdown_files(root, []) == [source]
     assert check_doc_links.collect_markdown_files(root, [installed]) == []
     assert check_doc_links.collect_markdown_files(root, [external]) == []
+
+
+def test_nested_virtual_environment_keeps_project_docs_in_scope(tmp_path):
+    """ノード隣の仮想環境を除外し、隣接する説明書は検査する。"""
+    import check_docs
+
+    sample = tmp_path / 'src' / 'detector' / 'detector'
+    dependency = sample / '.venv' / 'lib' / 'dependency'
+    dependency.mkdir(parents=True)
+    (dependency / 'README.md').write_text('[missing](absent.md)\n', encoding='utf-8')
+    (dependency / 'module.py').write_text('dependency = True\n', encoding='utf-8')
+    document = sample / 'README.md'
+    document.write_text('# Sample\n', encoding='utf-8')
+    source = sample / 'sample_node.py'
+    source.write_text('sample = True\n', encoding='utf-8')
+
+    assert check_doc_links.collect_markdown_files(tmp_path, []) == [document]
+    assert check_docs.iter_docs(tmp_path) == [document]
+    assert check_docs.iter_sources(tmp_path) == [source]

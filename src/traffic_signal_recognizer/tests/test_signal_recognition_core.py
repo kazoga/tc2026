@@ -56,3 +56,28 @@ def test_hold_go_keeps_go_after_first_green_decision() -> None:
     assert core.update(green).status == 2
     assert core.update(green).status == 1
     assert core.update(red).status == 1
+
+
+def test_mid_stops_and_requires_three_new_greens() -> None:
+    core = TrafficSignalRecognitionCore()
+    green = [DetectionCandidate(1, 'green', 0.95)]
+    for _ in range(3):
+        decision = core.update(green)
+    assert decision.status == 1
+    off = core.update([DetectionCandidate(2, 'mid', 0.9)])
+    assert off.status == 2 and not off.is_green
+    assert off.selected_class_id == 2 and off.selected_class_name == 'mid'
+    assert core.update(green).status == 2
+    assert core.update(green).status == 2
+    assert core.update(green).status == 1
+    assert core.update([]).selected_class_name == 'unknown'
+
+
+def test_highest_confidence_mid_is_known_and_low_confidence_is_unknown() -> None:
+    core = TrafficSignalRecognitionCore(judge_count=1)
+    decision = core.update([
+        DetectionCandidate(1, 'green', 0.9), DetectionCandidate(2, 'mid', 0.95),
+    ])
+    assert decision.status == 2 and decision.selected_class_name == 'mid'
+    decision = core.update([DetectionCandidate(2, 'mid', 0.79)])
+    assert decision.status == 2 and decision.selected_class_name == 'unknown'

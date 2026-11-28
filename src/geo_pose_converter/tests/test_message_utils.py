@@ -205,3 +205,11 @@ def test_converter_accepts_ros_array_covariance_without_boolean_conversion() -> 
     assert output[-1].pose.covariance[0] == .01
     assert output[-1].pose.covariance[7] == .02
     assert output[-1].pose.covariance[14] == .03
+    assert not output[0].pose.has_heading
+    state.heading_deg = 0.
+    state.heading_stddev_deg = 1.
+    GeoPoseConverterNode._on_fix(node, fix)
+    assert output[-2].pose.has_heading
+    fix.header.stamp.sec = 1
+    GeoPoseConverterNode._on_fix(node, fix)
+    assert not output[-2].pose.has_heading

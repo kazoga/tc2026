@@ -139,6 +139,23 @@ def test_launch_settings_plan_changes_propagate_to_dashboard_launch_control_card
     assert card._node_combo.count() == len(window.launch_settings_tab.plan.ordered_profile_ids)
 
 
+@pytest.mark.parametrize('simulator', [False, True])
+def test_failed_stop_with_remaining_pid_stays_in_stop_all(qt_app, simulator):
+    window = MainWindow()
+    state = LaunchProfileState('icart_icp_route', status=NodeLaunchStatus.ERROR)
+    if simulator:
+        state.simulator_process_id = 123
+    else:
+        state.process_id = 123
+    window.update_snapshot(ConsoleSnapshot(launch_profiles={'icart_icp_route': state}))
+    card = window.dashboard_tab.launch_control_card
+    received = []
+    card.stop_all_requested.connect(received.append)
+    card.stop_all_button.click()
+    assert 'icart_icp_route' in received[0]
+    window.close()
+
+
 def test_update_snapshot_fans_out_to_dashboard_and_localization_and_log_tabs(qt_app):
     window = MainWindow()
     snapshot = ConsoleSnapshot(

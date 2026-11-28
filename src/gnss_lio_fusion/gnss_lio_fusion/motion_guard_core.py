@@ -15,6 +15,7 @@ class MotionGuard:
         self.wheel = None
         self.pose = None
         self.stamp = None
+        self.input_stamp = None
         self.hold_until = 0.
         self.source = 'initializing'
         self.fallback_count = 0
@@ -39,18 +40,26 @@ class MotionGuard:
 
     def select(self, stamp: float, lio, wheel) -> np.ndarray | None:
         """真値を使わず選択する。再採用時にも絶対odom原点へ飛ばさない."""
-        if not math.isfinite(stamp) or (self.stamp is not None and stamp <= self.stamp):
+        previous_input = self.input_stamp
+        if not math.isfinite(stamp) or (previous_input is not None and stamp <= previous_input):
             return None
+        lio = lio if lio is not None and np.isfinite(lio).all() else None
+        wheel = wheel if wheel is not None and np.isfinite(wheel).all() else None
+        if lio is None and wheel is None:
+            self.source = 'NO_MOTION'
+            self.rejected_count += 1
+            return None
+        self.input_stamp = stamp
         step_lio = (self.relative(self.lio, stamp, lio) if self.lio is not None
-                    and self.lio[0] == self.stamp else None)
+                    and self.lio[0] == previous_input else None)
         step_wheel = (self.relative(self.wheel, stamp, wheel) if self.wheel is not None
-                      and self.wheel[0] == self.stamp else None)
-        if lio is not None and np.isfinite(lio).all():
+                      and self.wheel[0] == previous_input else None)
+        if lio is not None:
             self.lio = (stamp, np.array(lio, dtype=float))
-        if wheel is not None and np.isfinite(wheel).all():
+        if wheel is not None:
             self.wheel = (stamp, np.array(wheel, dtype=float))
         window_disagreement = False
-        if lio is not None and wheel is not None and np.isfinite([lio, wheel]).all():
+        if lio is not None and wheel is not None:
             self.pairs.append((stamp, np.array(lio), np.array(wheel)))
             while self.pairs and stamp-self.pairs[0][0] > 1.5:
                 self.pairs.popleft()
@@ -67,12 +76,10 @@ class MotionGuard:
         self.window_rejections += int(window_disagreement)
         if self.pose is None:
             first = lio if lio is not None else wheel
-            if first is None or not np.isfinite(first).all():
-                return None
             self.pose = np.array(first, dtype=float)
             self.stamp = stamp
             return self.pose.copy()
-        dt = stamp-self.stamp
+        dt = stamp-previous_input
         disagreement = (step_lio is not None and step_wheel is not None and
                         (np.linalg.norm(step_lio[:2]-step_wheel[:2]) > .08+.6*dt or
                          abs(angle_difference(step_lio[2]-step_wheel[2])) > .08+.3*dt))
@@ -81,6 +88,7 @@ class MotionGuard:
         use_wheel = step_wheel is not None and (step_lio is None or stamp < self.hold_until)
         step = step_wheel if use_wheel else step_lio
         if step is None:
+            self.pairs.clear()
             self.rejected_count += 1
             self.source = 'NO_MOTION'
             return None

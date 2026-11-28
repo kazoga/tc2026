@@ -18,8 +18,8 @@ SHARE = ROOT/'src/icart_bringup'
 def test_geometry_uses_vertical_antenna_offset_not_tilted_sensor_z():
     config = read_yaml(SHARE/'params/hardware.yaml')
     geo = geometry(config)
-    assert np.array(geo['master'])-geo['lidar'] == pytest.approx([-.3, 0., .15])
-    assert np.array(geo['slave'])-geo['master'] == pytest.approx([-.15, 0., 0.])
+    assert np.array(geo['master'])-geo['lidar'] == pytest.approx([-.044, 0., .15])
+    assert np.array(geo['slave'])-geo['master'] == pytest.approx([-.248, 0., 0.])
     assert np.array(geo['imu']) + Rotation.from_euler('xyz', [-.6, 26.9, 0.], degrees=True).apply(
         config['mid360']['lidar_in_imu_xyz']) == pytest.approx(geo['lidar'])
 
@@ -193,9 +193,9 @@ def test_main_antenna_forward_offset_is_absolute_and_legacy_is_preserved():
     config = read_yaml(SHARE/'params/hardware.yaml')
     config['mid360']['xyz'][0] = .1
     geo = geometry(config)
-    assert geo['master'][0] == pytest.approx(-.3)
-    assert geo['slave'][0] == pytest.approx(-.45)
-    assert geo['baseline_m'] == pytest.approx(.15)
+    assert geo['master'][0] == pytest.approx(-.044)
+    assert geo['slave'][0] == pytest.approx(-.292)
+    assert geo['baseline_m'] == pytest.approx(.248)
     del config['gnss']['master_forward_m']
     assert geometry(config)['master'][0] == pytest.approx(.1)
     config['gnss']['master_forward_m'] = float('nan')

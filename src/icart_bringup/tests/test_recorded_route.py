@@ -51,7 +51,7 @@ def test_launch_preserves_selected_route_and_waits_for_start(recorded, tmp_path,
     monkeypatch.setenv('ROS_DOMAIN_ID','0')
     from icart_bringup import record_paths
     monkeypatch.setattr(record_paths,'site_record_root',lambda site:tmp_path/'maps/inagi')
-    context=LaunchContext();context.launch_configurations.update(route_directory=str(recorded),output_root='auto' if automatic else str(tmp_path/'runs'), antenna_baseline_m='0.15', master_forward_m='-0.30')
+    context=LaunchContext();context.launch_configurations.update(route_directory=str(recorded),output_root='auto' if automatic else str(tmp_path/'runs'), master_forward_m='-0.30')
     action=module.setup(context)[0]
     args=dict(action.launch_arguments)
     assert args['start_ui']=='false' and args['initial_drive_mode']=='autonomous'
@@ -69,19 +69,20 @@ def test_launch_preserves_selected_route_and_waits_for_start(recorded, tmp_path,
     assert len(route.waypoints)==3
     assert session['route_source']==str(recorded)
     params=yaml.safe_load(Path(session['fusion_params']).read_text())['gnss_lio_fusion']['ros__parameters']
-    assert params['baseline.initial_m']==pytest.approx(.15)
-    assert params['baseline.minimum_m']==pytest.approx(.105)
-    assert params['baseline.maximum_m']==pytest.approx(.195)
+    baseline = yaml.safe_load((recorded.parent/'session/hardware.yaml').read_text())['gnss']['slave_behind_master_m']
+    assert params['baseline.initial_m']==pytest.approx(baseline)
+    assert params['baseline.minimum_m']==pytest.approx(baseline * .7)
+    assert params['baseline.maximum_m']==pytest.approx(baseline * 1.3)
     assert params['master_forward_m']==pytest.approx(-.30)
     hardware=yaml.safe_load(Path(session['hardware_config']).read_text())
     from icart_bringup.hardware_core import geometry
-    assert geometry(hardware)['slave'][0]==pytest.approx(-.45)
+    assert geometry(hardware)['slave'][0]==pytest.approx(-.30 - baseline)
     from gnss_lio_fusion.baseline_core import BaselineConfig
     from gnss_lio_fusion.fusion_core import FusionFilter
     config=BaselineConfig(initial_m=params['baseline.initial_m'], minimum_m=params['baseline.minimum_m'], maximum_m=params['baseline.maximum_m'])
     fusion=FusionFilter(baseline=config)
     fusion.advance(0.,np.zeros(3))
-    assert fusion.observe_gps(0.,np.zeros(3),4,28,.1553,.02**2,.5)
+    assert fusion.observe_gps(0.,np.zeros(3),4,28,baseline + .0053,.02**2,.5)
     assert fusion.x is not None
     assert Path(session['projection_params']).read_text()==(recorded/'projection.yaml').read_text() or yaml.safe_load(Path(session['projection_params']).read_text())==yaml.safe_load((recorded/'projection.yaml').read_text())
 
@@ -98,7 +99,8 @@ def test_invalid_run_inputs_leave_no_generated_session(recorded, tmp_path, overr
     shares = [ROOT/'src'/name for name in ('icart_bringup', 'route_planner', 'FAST_LIO', 'livox_ros_driver2')]
     root = tmp_path/'runs'
     original = (recorded.parent/'session/hardware.yaml').read_bytes()
-    with pytest.raises((ValueError, FileNotFoundError)):
+    expected = TypeError if 'antenna_baseline_m' in overrides else (ValueError, FileNotFoundError)
+    with pytest.raises(expected):
         prepare_recorded_session(shares, route_directory=recorded, output_root=root, **overrides)
     assert not root.exists()
     assert (recorded.parent/'session/hardware.yaml').read_bytes() == original
@@ -128,9 +130,9 @@ def test_run_mount_overrides_do_not_change_recorded_hardware(recorded, tmp_path)
     source = recorded.parent/'session/hardware.yaml'
     original = source.read_bytes()
     session = prepare_recorded_session(shares, route_directory=recorded, output_root=tmp_path/'runs',
-                                      antenna_baseline_m='0.2', master_forward_m='-0.4')
+                                      master_forward_m='-0.4')
     hardware = read_yaml(session.parent/'hardware.yaml')
-    assert hardware['gnss']['slave_behind_master_m'] == .2
+    assert hardware['gnss']['slave_behind_master_m'] == read_yaml(source)['gnss']['slave_behind_master_m']
     assert hardware['gnss']['master_forward_m'] == -.4
     assert source.read_bytes() == original
 
@@ -149,7 +151,7 @@ def test_launch_passes_through_the_bag_destination(recorded, tmp_path, monkeypat
     context=LaunchContext()
     context.launch_configurations.update(route_directory=str(recorded),
                                          output_root=str(tmp_path/'runs'),
-                                         antenna_baseline_m='0', master_forward_m='',
+                                         master_forward_m='',
                                          record_bag='false',
                                          bag_directory=str(tmp_path/'media'))
 
@@ -157,3 +159,34 @@ def test_launch_passes_through_the_bag_destination(recorded, tmp_path, monkeypat
 
     assert args['record_bag']=='false'
     assert args['bag_directory']==str(tmp_path/'media')
+
+
+def test_icp_rtk_primary_and_measured_mount_propagate_to_localization_settings(recorded, tmp_path):
+    import hashlib
+    from icart_bringup.localization_config import localization_settings
+    from icart_bringup.record_sessions import prepare_recorded_session
+    map_dir = tmp_path/'map'
+    map_dir.mkdir()
+    np.save(map_dir/'points.npy', np.zeros((120, 3)))
+    np.save(map_dir/'anchors.npy', np.tile(np.eye(4), (2, 1, 1)))
+    proj = yaml.safe_load((recorded/'projection.yaml').read_text())['/**']['ros__parameters']
+    manifest = dict(schema=1, projection=proj)
+    for key, filename in [('points', 'points.npy'), ('base_anchors', 'anchors.npy')]:
+        manifest[key] = dict(path=filename, sha256=hashlib.sha256((map_dir/filename).read_bytes()).hexdigest())
+    manifest_path = map_dir/'map_manifest.json'
+    manifest_path.write_text(json.dumps(manifest))
+
+    shares = [ROOT/'src'/name for name in ('icart_bringup', 'route_planner', 'FAST_LIO', 'livox_ros_driver2')]
+    session_path = prepare_recorded_session(
+        shares, route_directory=recorded, output_root=tmp_path/'runs',
+        master_forward_m='-0.044',
+        localization_mode='icp', icp_map_manifest=str(manifest_path),
+        rtk_primary='true',
+    )
+    data = load_session(session_path, 'real')
+    assert data['icp_rtk_primary'] is True
+    mode, params = localization_settings(data)
+    assert mode == 'icp'
+    assert params['rtk_primary.enabled'] is True
+    assert 'rtk_primary.baseline_nominal_m' not in params
+    assert params['antenna_xyz'][0] == pytest.approx(-0.044)

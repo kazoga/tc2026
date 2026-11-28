@@ -88,7 +88,9 @@ YOLO自体の確認用detection_imageは別途配信される。
 | `red_class_ids` | `[0]` | red とみなす class id。 |
 | `green_class_names` | `['green']` | green とみなす class name。 |
 | `red_class_names` | `['red']` | red とみなす class name。 |
-| `class_names` | `['red', 'green']` | `Detection2D.results[].hypothesis.class_id` から class name を復元するための対応表。 |
+| `off_class_ids` | `[2]` | 赤・青とも消灯とみなす class id。 |
+| `off_class_names` | `['mid']` | 消灯とみなす class name。 |
+| `class_names` | `['red', 'green', 'mid']` | `Detection2D.results[].hypothesis.class_id` から class name を復元するための対応表。 |
 | `hold_go` | `false` | 一度 GO 判定した後に GO を保持するか。 |
 | `publish_stop_when_disabled` | `false` | 無効化時に STOP を publish するか。 |
 | `overlay_topic` | `/perception/traffic_signal/overlay` | 認識結果の出力 topic。 |
@@ -97,12 +99,20 @@ YOLO自体の確認用detection_imageは別途配信される。
 
 1. `Detection2DArray` 内の各 `Detection2D` から、最も score が高い `results` を取り出す。
 2. `confidence_threshold` 未満の候補は破棄する。
-3. `green_class_ids` / `green_class_names` または `red_class_ids` / `red_class_names` に一致する候補だけを既知信号として扱う。
+3. `green_class_ids` / `green_class_names` 、`red_class_ids` / `red_class_names`、`off_class_ids` / `off_class_names` に一致する候補だけを既知信号として扱う。
 4. 1 フレーム内の既知信号候補のうち、最も score が高い候補を採用する。
-5. 採用候補が green の場合は `True`、red または未検出の場合は `False` を履歴へ追加する。
+5. 採用候補が green の場合は `True`、red、mid または未検出の場合は `False` を履歴へ追加する。
 6. 直近 `judge_count` 回がすべて green の場合に `go_status` を publish する。
 7. それ以外は `stop_status` を publish する。
 
+
+
+信号待ちでは `hold_go=false` とし、`mid`（赤・青とも消灯）は STOP として green の連続判定を
+途切れさせる。GO に戻るには green が 3 回連続で必要である。未検出の `unknown` と消灯の
+`mid` は区別し、重畳データの `status_note` に「消灯 (mid)」を載せる。
+点滅の消灯区間もこの状態に含まれ得るため、mid だけでは点滅や故障を断定しない。
+本判定は信号待ちからの発進許可に用い、横断開始後の状態管理は上位の走行制御が担当する。
+`hold_go=true` は一度出した GO を保持する設定であり、信号待ちの既定運用では使用しない。
 
 ## 7. 認識結果の出力
 
@@ -130,6 +140,9 @@ YOLO自体の確認用detection_imageは別途配信される。
 `traffic_signal_perception.launch.py` では、信号用 `yolo_detector` も `/recog_flag` を購読し、
 `/recog_flag==1` の間だけ推論を行う。これにより、信号停止地点以外で不要な推論を走らせない。
 
+統合 launch のモデルは `tc2026_best_yolov8.pt`、入力は幅 640×高さ 480 固定であり、
+縮小・切り出し・余白追加を行わない。
+
 ## 9. road_blockage_detector との対応関係
 `traffic_signal_recognizer` と `road_blockage_detector` は、YOLO 推論層の後段で意味判定を行う対になるパッケージとして扱う。
 
@@ -149,9 +162,11 @@ YOLO自体の確認用detection_imageは別途配信される。
 ROS 非依存の `TrafficSignalRecognitionCore` を pytest で優先的に確認する。
 
 - green が `judge_count` 回連続した場合に GO となること。
-- red または未検出では STOP を維持すること。
+- red、mid または未検出では STOP を維持すること。
+- mid を既知の消灯として保持し、青の連続判定を中断すること。
 - confidence 閾値未満の候補を無視すること。
 - `hold_go=true` の場合、一度 GO になった後に GO を保持すること。
 
-ROS 通信、画像描画、実モデル推論は実機・rosbag・GUI に依存するため、通常の自動確認では
-`colcon build` と core test までを対象とする。
+`tests/test_mid_ros.py` は隔離した ROS プロセスで、green 3 回、mid、green 3 回の
+判定出力と、消灯の重畳データ・元画像 header を確認する。
+実画像の推論精度と画像描画は実機・rosbag・GUI で別途確認する。

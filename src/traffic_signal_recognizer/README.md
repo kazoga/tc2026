@@ -8,7 +8,7 @@ ROS 2 パッケージです。YOLO モデルのロードと画像推論は行わ
 
 ## 主な機能
 - `/recog_flag==1` の間だけ信号判定を有効化。
-- YOLO の red / green 検出結果から、既定では 3 回連続 green で GO と判定。
+- YOLO の red / green / mid 検出結果から、既定では 3 回連続 green で GO と判定。
 - `/sig_recog` に `1=GO`, `2=STOP` を publish。
 - `/perception/traffic_signal/overlay` に検出矩形と判定結果を `PerceptionOverlay` で publish。
 - `traffic_signal_perception.launch.py` により、信号用 `yolo_detector` と判定ノードをまとめて起動可能。
@@ -35,6 +35,22 @@ ros2 launch traffic_signal_recognizer traffic_signal_recognizer.launch.py
 ros2 launch traffic_signal_recognizer traffic_signal_perception.launch.py \
   image_topic:=/usb_cam/image_raw
 ```
+
+この PC の隣接仮想環境と ROS オーバーレイを使う場合は、ワークスペース直下で次を実行します。
+事前に `yolo_detector` と `traffic_signal_recognizer` をビルドしてください。
+
+```bash
+bash src/yolo_detector/yolo_detector/run_traffic_signal_perception.sh
+```
+
+このスクリプトは ROS と install/setup.bash、隣接する `.venv` を読み込み、
+YOLO の Python を `python_executable` 引数で指定します。カメラは別途起動し、
+終了は `Ctrl+C` です。依存や install が無い場合は起動できません。
+通常の launch も、ワークスペース内の `src/yolo_detector/yolo_detector/.venv/bin/python`
+があれば使用し、無ければ起動元のPythonを使います。隣接するvision_msgs overlayは
+信号用の子ノードへ渡します。`python_executable` を明示すればその環境を使用します。
+ICPのみ・ICP＋RTK自動切替の自律走行launchには本launchが含まれます。
+`cpu_threads` は既定 4、画像は幅 640×高さ 480 固定です。
 
 `traffic_signal_perception.launch.py` では、YOLO 推論と判定ノードの両方が `/recog_flag` を参照します。
 動作確認時は別ターミナルで以下を publish し、認識を有効化します。
@@ -64,8 +80,9 @@ ros2 launch traffic_signal_recognizer traffic_signal_perception.launch.py \
 ```
 
 `traffic_signal_perception.launch.py` の既定 `model_path` は
-`share/yolo_detector/models/traffic_signal_best.pt` です。付属モデルを使う場合は
-`model_path` の指定を省略できます。別モデルを指定する場合、相対パスは実行時の
+`share/yolo_detector/models/tc2026_best_yolov8.pt` です。付属モデルを使う場合は
+`model_path` の指定を省略できます。YOLOv8 の 3 クラスモデルを使用し、
+入力は幅 640×高さ 480 固定、空間的なリサイズや余白追加は行いません。別モデルを指定する場合、相対パスは実行時の
 カレントディレクトリ基準で解釈されます。
 
 3. 別ターミナルで `/recog_flag` を有効化します。
@@ -116,8 +133,18 @@ GO/STOP 判定後の重畳表示は `robot_console` が `/usb_cam/image_raw` へ
 | `red_class_ids` | `[0]` | red とみなす class id。 |
 | `green_class_names` | `['green']` | green とみなす class name。 |
 | `red_class_names` | `['red']` | red とみなす class name。 |
+| `off_class_ids` | `[2]` | 赤・青とも消灯とみなす class id。 |
+| `off_class_names` | `['mid']` | 消灯とみなす class name。 |
 | `hold_go` | `false` | 一度 GO 判定した後に GO を保持するか。 |
 | `publish_stop_when_disabled` | `false` | 無効化時に STOP を publish するか。 |
+
+
+信号待ちでは `hold_go=false` とし、`mid`（赤・青とも消灯）は STOP として green の連続判定を
+途切れさせる。GO に戻るには green が 3 回連続で必要である。未検出の `unknown` と消灯の
+`mid` は区別し、重畳データの `status_note` に「消灯 (mid)」を載せる。
+点滅の消灯区間もこの状態に含まれ得るため、mid だけでは点滅や故障を断定しない。
+本判定は信号待ちからの発進許可に用い、横断開始後の状態管理は上位の走行制御が担当する。
+`hold_go=true` は一度出した GO を保持する設定であり、信号待ちの既定運用では使用しない。
 
 ## 開発・テスト
 ROS 非依存ロジックは `tests/test_signal_recognition_core.py` で確認します。

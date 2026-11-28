@@ -13,5 +13,8 @@ traffic_signal_recognizer:
     red_class_ids: [0]
     green_class_names: ['green']
     red_class_names: ['red']
+    off_class_ids: [2]
+    off_class_names: ['mid']
+    class_names: ['red', 'green', 'mid']
     hold_go: false
     publish_stop_when_disabled: false

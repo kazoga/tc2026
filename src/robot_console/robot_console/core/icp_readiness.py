@@ -3,10 +3,16 @@ import math
 
 
 def icp_ready(status):
-    age = status.get('map_correction_age_s')
-    return (status.get('connected') is True and status.get('has_pose') is True
-            and status.get('state') == 'ICP_TRACKING'
-            and isinstance(age, (int, float)) and math.isfinite(age) and 0 <= age <= .5)
+    if status.get('connected') is not True or status.get('has_pose') is not True:
+        return False
+    state = status.get('state')
+    if state == 'ICP_TRACKING':
+        age = status.get('map_correction_age_s')
+        return isinstance(age, (int, float)) and math.isfinite(age) and 0 <= age <= .5
+    if state == 'RTK_TRACKING':
+        age = status.get('rtk_age_s')
+        return isinstance(age, (int, float)) and math.isfinite(age) and 0 <= age <= .5
+    return False
 
 
 def requires_icp(launch_profiles, status):

@@ -28,6 +28,8 @@ EXCLUDED_DIRS = {
     ".git",
     "node_modules",
     ".pytest_cache",
+    # 仮想環境内のライブラリ文書はリポジトリ管理外の依存に属する。
+    ".venv",
     "third_party",
     "FAST_LIO",
     "livox_ros_driver2",

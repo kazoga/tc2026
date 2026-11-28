@@ -295,6 +295,9 @@ class FusionNode(Node):
             self.predict_motion(t, raw, self.wheel_at(t))
             point = llh_to_enu(LlhPoint(msg.latitude, msg.longitude, msg.altitude), self.projection)
             yaw = wrap(math.radians(90-status.heading_deg+self.values['gnss_heading_offset_deg'])-self.projection.map_yaw_offset_rad)
+            # 方位未計測時は、車軸への水平レバー補正に予測方位を使う。
+            if not 0 < status.heading_stddev_deg and self.filter.x is not None:
+                yaw = self.filter.x[2]
             lever = [self.values['master_forward_m'], self.values['master_left_m'],
                      self.values['master_height_m']]
             offset = horizontal_lever(lever, roll, pitch, yaw)

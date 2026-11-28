@@ -60,22 +60,21 @@ profiles:
       - topic: /route_state
         type: tc_route_msgs/msg/RouteState
         rate_hz: 1.0
-    user_arguments: [route_directory, reference_map_manifest, antenna_baseline_m, master_forward_m, output_root]
+    user_arguments: [route_directory, reference_map_manifest, master_forward_m, output_root]
     default_arguments:
       route_directory: ''
-      antenna_baseline_m: '0.15'
-      master_forward_m: '-0.30'
+      master_forward_m: '-0.044'
       output_root: auto
 
   - profile_id: icart_icp_route
     category: real_robot_base
-    display_name: 実機・ICP地図照合走行
+    display_name: 実機・ICP走行（信号認識付き）
     package: icart_bringup
     launch_file: icp_route.launch.py
     param_argument: null
     launch_order: 10
     startup_group: real_robot_base
-    diagnostic_nodes: [icp_localization, rtk_gps_um982_node, route_manager, route_follower, drive_cmd_mux_node, obstacle_monitor, route_geo_projector]
+    diagnostic_nodes: [icp_localization, rtk_gps_um982_node, route_manager, route_follower, drive_cmd_mux_node, obstacle_monitor, route_geo_projector, traffic_signal_recognizer]
     health_topics:
       - topic: /localization/icp_status
         type: std_msgs/msg/String
@@ -86,14 +85,14 @@ profiles:
       - topic: /route_state
         type: tc_route_msgs/msg/RouteState
         rate_hz: 1.0
-    user_arguments: [route_directory, icp_map_manifest, icp_backend_python_path, antenna_baseline_m, master_forward_m, output_root]
+    user_arguments: [route_directory, icp_map_manifest, icp_backend_python_path, rtk_primary, master_forward_m, output_root]
     default_arguments:
       localization_mode: icp
       route_directory: /home/nkb/colcon_ws/maps/tsukuba2026_registered_5m/route
       icp_map_manifest: /home/nkb/colcon_ws/maps/tsukuba2026_base/map_manifest.json
       icp_backend_python_path: /home/nkb/colcon_ws_experiments/glim_runtime/python
-      antenna_baseline_m: '0'
-      master_forward_m: ''
+      rtk_primary: 'false'
+      master_forward_m: '-0.044'
       output_root: auto
 
   - profile_id: icart_real_survey

@@ -66,7 +66,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     app = QtWidgets.QApplication(raw_argv)
 
     core = ConsoleCore(log_directory=args.console_log_directory)
-    app.aboutToQuit.connect(core.bag_recorder.close)
+    app.aboutToQuit.connect(core.shutdown)
     ros_handle = start_ros_thread(core, node_name='robot_console_qt')
     app.aboutToQuit.connect(ros_handle.stop)
 

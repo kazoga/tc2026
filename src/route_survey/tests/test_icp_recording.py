@@ -139,3 +139,15 @@ def test_save_error_is_reported_and_finish_can_retry(recorder,monkeypatch):
     monkeypatch.setattr(recorder_node,'save',original)
     n.command(String(data='finish'));n.flush(wait=True)
     assert published[-1]['saved'] and not published[-1]['error']
+
+@pytest.mark.parametrize('age, delay, variance, uncertain', [
+    (.1, 0., .09, False), (.51, 0., .09, True), (.3, .3, .09, True),
+    (.1, .6, .09, True), (.1, 0., 100., True), (None, 0., .09, True),
+])
+def test_rtk_recording_quality(recorder, age, delay, variance, uncertain):
+    recorder.icp_health(String(data=json.dumps(dict(
+        state='RTK_TRACKING', has_pose=True, estimate_stamp_s=10.-delay, rtk_age_s=age))))
+    msg = pose(10.)
+    msg.pose.covariance[0] = variance
+    recorder.pose(msg)
+    assert recorder.pose_quality['uncertain'] is uncertain

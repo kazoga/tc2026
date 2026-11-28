@@ -12,6 +12,7 @@ from typing import Dict, List
 
 BOOL_ARGUMENTS = {
     'record_bag',
+    'rtk_primary',
     'announce_waypoints',
     'start_coordinator',
     'enable_pylons',
@@ -31,7 +32,6 @@ ENUM_ARGUMENTS: Dict[str, List[str]] = {
 
 NUMBER_ARGUMENTS = {
     'master_height_ground_m': float,
-    'antenna_baseline_m': float,
     'master_forward_m': float,
     'road_width': float,
     'pylon_seed': int,

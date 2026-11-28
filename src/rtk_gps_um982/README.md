@@ -16,6 +16,8 @@ launchの既定namespaceは `rtk_gps`、ノード名は `rtk_gps_um982_node`。
 トピックはノード名を含まず、実機・模擬とも `/rtk_gps/` 配下に公開する。
 `/rtk_gps/ntrip_status` は常時、`/rtk_gps/time_sync` は時刻配信有効時に、診断JSONを `std_msgs/String` で配信する。
 
+GGA位置とHEADINGA方位のGNSS観測時刻差は±0.2秒まで許容する。時刻リレー有効時はRMCで日付を補正した後に比較する。方位時刻の欠落・許容範囲外では位置FIXを配信し、IMUの orientation_covariance[0] を -1、状態の方位標準偏差・基線長を0とする。時刻の合う方位が届くと自動で方位配信を復帰する。
+
 ## 必要環境
 
 - Ubuntu 24.04

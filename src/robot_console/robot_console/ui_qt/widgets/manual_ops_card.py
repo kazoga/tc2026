@@ -91,7 +91,7 @@ class ManualOpsCard(QtWidgets.QGroupBox):
             self._icp_check_label.setStyleSheet('')
             return
         ready = icp_ready(data)
-        labels = {'WAIT_INITIAL_POSE':'初期位置待ち', 'INITIALIZING':'初期照合中', 'ICP_TRACKING':'ICP地図照合中', 'LIO_PREDICTION':'LIO予測中（ICP未確認）', 'NO_LIO':'LiDAR姿勢未受信'}
+        labels = {'WAIT_INITIAL_POSE':'初期位置待ち', 'INITIALIZING':'初期照合中', 'RTK_TRACKING':'RTK優先測位中（ICP待機）', 'ICP_TRACKING':'ICP地図照合中', 'LIO_PREDICTION':'LIO予測中（ICP未確認）', 'NO_LIO':'LiDAR姿勢未受信'}
         label = labels.get(data.get('state'), '状態未受信') if data.get('connected') else '状態未受信・情報途絶'
         text = ('自己位置推定：'+label+'\n'+('位置確認可。地図上の位置・向きを確認後、開始してください。' if ready else '走行開始は未受付です。成立後に改めて開始してください。'))
         metrics = data.get('metrics', {})

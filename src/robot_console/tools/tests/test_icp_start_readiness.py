@@ -66,3 +66,21 @@ def test_external_icp_staleness_blocks_every_start_without_queueing():
     assert not card._start_button.isEnabled()
     core.send_manual_start(False)
     assert sent == [True, False]
+
+
+def test_rtk_primary_tracking_enables_start_and_disables_when_stale():
+    rtk_ready = dict(state='RTK_TRACKING', connected=True, has_pose=True,
+                     rtk_age_s=0.1, map_correction_age_s=None, reason='rtk_ok')
+    assert icp_ready(rtk_ready)
+    assert not icp_ready(dict(rtk_ready, rtk_age_s=0.8))
+    assert not icp_ready(dict(rtk_ready, rtk_age_s=None))
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    card = ManualOpsCard()
+    core = ConsoleCore()
+    core._launch_states['icart_icp_route'] = replace(
+        core._launch_states['icart_icp_route'], status=NodeLaunchStatus.RUNNING)
+    snapshot = core.build_snapshot()
+    snapshot.icp_status = rtk_ready
+    card.update_localization_check(snapshot)
+    assert card._start_button.isEnabled()
+    assert 'RTK優先測位中' in card._icp_check_label.text()

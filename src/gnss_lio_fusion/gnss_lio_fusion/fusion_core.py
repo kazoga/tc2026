@@ -149,7 +149,7 @@ class FusionFilter:
             stamp, self.x[2], self.p[2, 2], z[2], heading_var, dt,
             c.correction_yaw_rate, c.max_lio_yaw_rate, heading_usable,
             recover_lio_fault=self.heading_recovery and good)
-        if abs(wrap(z[2]-self.x[2])) < math.radians(5) and good:
+        if heading_usable and abs(wrap(z[2]-self.x[2])) < math.radians(5) and good:
             self.heading_recovery = False
         if quality < .001:
             self.rejected_gps += 1

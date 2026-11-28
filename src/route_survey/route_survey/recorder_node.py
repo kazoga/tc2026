@@ -123,8 +123,17 @@ class Recorder(Node):
             fresh = (isinstance(estimate_stamp, (int, float))
                      and abs(stamp(message)-estimate_stamp) <= .5)
             mode = state.get('state', 'UNKNOWN') if fresh else 'UNKNOWN'
-            self.pose_quality.update(mode=mode, uncertain=(mode != 'ICP_TRACKING' or
-                variance > self.p['max_pose_variance']),
+            rtk_age = state.get('rtk_age_s') if fresh else None
+            if type(rtk_age) in (int, float) and math.isfinite(rtk_age) and rtk_age >= 0:
+                rtk_age += max(0., stamp(message) - estimate_stamp)
+            else:
+                rtk_age = None
+            rtk_tracking = (mode == 'RTK_TRACKING' and state.get('has_pose') is True
+                            and rtk_age is not None and rtk_age <= .5)
+            tracking = mode == 'ICP_TRACKING' or rtk_tracking
+            self.pose_quality.update(mode=mode, uncertain=(
+                not tracking or not 0 <= variance <= self.p['max_pose_variance']),
+                rtk_age_s=rtk_age,
                 reason=state.get('reason') if fresh else 'status_unavailable',
                 map_correction_age_s=state.get('map_correction_age_s') if fresh else None)
         self.traces.append('fused', dict(stamp=stamp(message), x=finite(p.x), y=finite(p.y),

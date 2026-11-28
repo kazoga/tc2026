@@ -38,14 +38,9 @@ def prepare_survey_session(shares, *, site, station='地域の既定局', output
     return _save(prepared, resolve_record_root(site, output_root))
 
 
-def with_run_mount(config, antenna_baseline_m='0', master_forward_m=''):
+def with_run_mount(config, master_forward_m=''):
     """今回の走行用取付値を検査し、採取原本を変更せずコピーへ反映する。"""
     hardware = deepcopy(config)
-    baseline = float(antenna_baseline_m)
-    if baseline != 0:
-        if not math.isfinite(baseline) or not .1 <= baseline <= 2.:
-            raise ValueError('アンテナ間隔は0.1〜2.0 mで指定してください')
-        hardware['gnss']['slave_behind_master_m'] = baseline
     if str(master_forward_m).strip():
         forward = float(master_forward_m)
         if not math.isfinite(forward):
@@ -56,8 +51,9 @@ def with_run_mount(config, antenna_baseline_m='0', master_forward_m=''):
 
 
 def prepare_recorded_session(shares, *, route_directory, output_root='auto',
-                             antenna_baseline_m='0', master_forward_m='',
-                             localization_mode='gnss', icp_map_manifest='', icp_backend_python_path=''):
+                             master_forward_m='',
+                             localization_mode='gnss', icp_map_manifest='', icp_backend_python_path='',
+                             rtk_primary=False):
     """保存経路・地図・取付の整合を確認して自律走行用sessionを保存する。"""
     if not str(route_directory).strip():
         raise ValueError('起動・設定で記録ルートを選択してください')
@@ -69,14 +65,17 @@ def prepare_recorded_session(shares, *, route_directory, output_root='auto',
     if route['station'] == 'custom':
         parameters = read_yaml(source/'um982.yaml')['/rtk_gps/rtk_gps_um982_node']['ros__parameters']
         custom = {key: parameters['ntrip.'+key] for key in ('host', 'port', 'mountpoint', 'user', 'password')}
-    hardware = with_run_mount(read_yaml(source/'hardware.yaml'), antenna_baseline_m, master_forward_m)
+    hardware = with_run_mount(read_yaml(source/'hardware.yaml'), master_forward_m)
     prepared = build_real_session(*shares, route['site'], hardware=hardware, station=route['station'],
                                   custom=custom, route_directory=Path(route['directory']))
     session = prepared.documents['session.yaml']
     session['localization_mode'] = localization_mode
     if localization_mode == 'icp':
-        parameters = icp_parameters(prepared.projection, hardware, icp_map_manifest, icp_backend_python_path)
+        use_rtk_primary = str(rtk_primary).lower() == 'true' if isinstance(rtk_primary, str) else bool(rtk_primary)
+        parameters = icp_parameters(prepared.projection, hardware, icp_map_manifest, icp_backend_python_path,
+                                    rtk_primary=use_rtk_primary)
         session['icp_map_manifest'] = parameters['map_manifest']
+        session['icp_rtk_primary'] = use_rtk_primary
         if icp_backend_python_path:
             session['icp_backend_python_path'] = str(Path(icp_backend_python_path).expanduser().resolve())
     return _save(prepared, resolve_record_root(route['site'], output_root, running=True))

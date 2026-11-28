@@ -38,6 +38,8 @@ class TrafficSignalRecognizerNode(Node):
             green_class_names=self.green_class_names,
             red_class_names=self.red_class_names,
             hold_go=self.hold_go,
+            off_class_ids=self.off_class_ids,
+            off_class_names=self.off_class_names,
         )
 
         self.enabled = False
@@ -86,7 +88,9 @@ class TrafficSignalRecognizerNode(Node):
         self.declare_parameter('red_class_ids', [0])
         self.declare_parameter('green_class_names', ['green'])
         self.declare_parameter('red_class_names', ['red'])
-        self.declare_parameter('class_names', ['red', 'green'])
+        self.declare_parameter('off_class_ids', [2])
+        self.declare_parameter('off_class_names', ['mid'])
+        self.declare_parameter('class_names', ['red', 'green', 'mid'])
         self.declare_parameter('hold_go', False)
         self.declare_parameter('publish_stop_when_disabled', False)
 
@@ -106,6 +110,8 @@ class TrafficSignalRecognizerNode(Node):
         self.red_class_ids = self._get_int_array_parameter('red_class_ids')
         self.green_class_names = self._get_string_array_parameter('green_class_names')
         self.red_class_names = self._get_string_array_parameter('red_class_names')
+        self.off_class_ids = self._get_int_array_parameter('off_class_ids')
+        self.off_class_names = self._get_string_array_parameter('off_class_names')
         self.class_names = self._get_string_array_parameter('class_names')
         self.hold_go = self._get_bool_parameter('hold_go')
         self.publish_stop_when_disabled = self._get_bool_parameter('publish_stop_when_disabled')
@@ -226,7 +232,12 @@ class TrafficSignalRecognizerNode(Node):
         ]
         overlay.decision = int(decision.status)
         overlay.decision_text = 'GO' if decision.status == self.go_status else 'STOP'
-        overlay.status_note = ''
+        overlay.status_note = (
+            '消灯 (mid)'
+            if decision.selected_class_id in self.off_class_ids
+            or decision.selected_class_name in self.off_class_names
+            else ''
+        )
         self.overlay_publisher.publish(overlay)
 
     def _to_overlay_detection(self, detection: Detection2D) -> OverlayDetection:

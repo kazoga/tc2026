@@ -98,3 +98,10 @@ def test_launch_plan_clear():
     plan = LaunchPlan(['a', 'b'])
     plan.clear()
     assert plan.ordered_profile_ids == []
+
+
+def test_icp_and_rtk_switch_modes_are_explicit():
+    for mode, flag in [('icp', 'false'), ('icp_rtk', 'true')]:
+        entry, = get_preset('実機', '自律走行', mode)
+        assert entry.profile_id == 'icart_icp_route'
+        assert entry.overrides['rtk_primary'] == flag

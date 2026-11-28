@@ -41,6 +41,8 @@ class TrafficSignalRecognitionCore:
         green_class_names: Optional[Sequence[str]] = None,
         red_class_names: Optional[Sequence[str]] = None,
         hold_go: bool = False,
+        off_class_ids: Optional[Sequence[int]] = None,
+        off_class_names: Optional[Sequence[str]] = None,
     ) -> None:
         """信号認識 core を初期化する.
 
@@ -55,6 +57,8 @@ class TrafficSignalRecognitionCore:
             green_class_names (Optional[Sequence[str]]): green とみなす class name.
             red_class_names (Optional[Sequence[str]]): red とみなす class name.
             hold_go (bool): 一度 GO 判定した後に GO を保持するか.
+            off_class_ids (Optional[Sequence[int]]): 両灯消灯とみなす class id.
+            off_class_names (Optional[Sequence[str]]): 両灯消灯とみなす class name.
         """
 
         self.confidence_threshold = float(confidence_threshold)
@@ -66,6 +70,10 @@ class TrafficSignalRecognitionCore:
         self.red_class_ids = set(red_class_ids or [0])
         self.green_class_names = self._normalize_names(green_class_names or ['green'])
         self.red_class_names = self._normalize_names(red_class_names or ['red'])
+        self.off_class_ids = set([2] if off_class_ids is None else off_class_ids)
+        self.off_class_names = self._normalize_names(
+            ['mid'] if off_class_names is None else off_class_names
+        )
         self.hold_go = bool(hold_go)
 
         self._green_history: Deque[bool] = deque(maxlen=self.judge_count)
@@ -137,7 +145,13 @@ class TrafficSignalRecognitionCore:
         return best
 
     def _is_known_signal(self, candidate: DetectionCandidate) -> bool:
-        return self._is_green(candidate) or self._is_red(candidate)
+        return self._is_green(candidate) or self._is_red(candidate) or self._is_off(candidate)
+
+    def _is_off(self, candidate: DetectionCandidate) -> bool:
+        return (
+            candidate.class_id in self.off_class_ids
+            or self._normalize_name(candidate.class_name) in self.off_class_names
+        )
 
     def _is_green(self, candidate: DetectionCandidate) -> bool:
         return (

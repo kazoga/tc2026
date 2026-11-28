@@ -43,7 +43,7 @@ prepare_sessionは`routes/fixed/waypoints.csv`をLLH正本（高度空欄）と�
 模擬車体用の取付設定を生成し、実機と共通の幾何変換でICPへ渡す。
 必要に応じて`icp_backend_python_path`へsmall_gicpのPythonディレクトリを指定する。
 地図は経路と同じ投影のmanifestを指定する。初期FIX・方位または`/initialpose`から
-ICP初期照合が成立するまでは自己位置を配信しない。
+初期照合した姿勢をICP出力に使う。RTK優先が無効な場合は初期照合の成立を待って配信を始める。
 全周の検証用正本は`route_planner/routes/tsukuba2026_digital_twin/`に配置した。
 本番経路としての現地確認は未実施である。
 
@@ -143,10 +143,18 @@ FIX条件にする。`session.yaml` の `gnss_start_fix_radius_m` で半径[m]�
 
 自己位置推定は共通launchの`localization_mode:=gnss|icp`で選択する。
 ICPでは固定地図にLIO点群を照合し、GNSS系と同じ`/localization/pose_enu`へ出力する。
-経路と走行制御は共通で、有効な推定姿勢がある間は地図照合とLIO予測を使う。
+`icp_route.launch.py` は `rtk_primary:=false` を既定とする。
+GUIの「ICPのみ」はfalse、「ICP＋RTK自動切替」はtrueを明示する。
+trueでは良質なRTKで水平位置と方位を更新しながら背景で地図照合を続ける。
+アンテナ間隔は起動後の安定したFIX観測から自動で確定し、ノード再起動まで基準を保持する。
+GUI・走行launchに間隔の入力項目はない。取得条件と未確定時の動作は[ICPの運用手順](../icp_localization/README.md)を参照する。
 推定姿勢が無効になった場合は、新鮮なFIXと有効な方位から自動で初期照合を行う。
-GUIの「実機／自律走行」で自己位置「ICP」を選択した構成は`icp_route.launch.py`を使う。
+GUIの「実機／自律走行」で自己位置「ICPのみ」または「ICP＋RTK自動切替」を選択した構成は`icp_route.launch.py`を使う。
 同じ記録ルートに加えて`icp_map_manifest`を指定する。
+両方式で `traffic_signal_perception.launch.py` を含め、YOLOv8信号検知とGO/STOP判定を起動する。
+信号用画像は `/usb_cam/image_raw` の640×480を使い、実機設定のカメラ有効化が必要である。
+推論と判定は `/recog_flag=1` の間だけ有効になる。信号処理の環境解決・設定は
+[信号認識README](../traffic_signal_recognizer/README.md)を参照する。
 通常版のICPプリセットには、つくば1,525点の間引きルートを採取session付きの形式へ配置した
 `maps/tsukuba2026_registered_5m/route/`・ワークスペース内のFIX拘束地図・既存の
 small_gicpライブラリを初期設定する。ICP本体・起動ファイル・GUIを通常の`install`へ
@@ -157,7 +165,7 @@ small_gicpライブラリを初期設定する。ICP本体・起動ファイル�
 [実機ハードウェア統合](docs/実機ハードウェア統合.md)に接続・操作・設定生成をまとめる。
 `prepare_real_session --site inagi|tsukuba --station <局> --output <新規出力先>`で準備する。
 同梱設定はMID-360のroll −0.6°・pitch +26.9°・車軸上0.414 m、
-主アンテナは車軸後方0.30 m、副アンテナは主アンテナ後方0.15 mとする。
+主アンテナは車軸後方0.044 m、副アンテナは主アンテナ後方0.248 mとする。
 設定の正本は `params/hardware.yaml` で、生成済みsessionは独立コピーである。
 
 GUIの「実機／自律走行」で自己位置「GNSS・LIO融合」を選んだ構成は `recorded_route.launch.py` を使う。

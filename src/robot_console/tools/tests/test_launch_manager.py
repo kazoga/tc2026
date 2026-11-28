@@ -284,7 +284,7 @@ def test_launch_stop_signals_parent_once_then_escalates_to_group(monkeypatch):
     parent_signals, group_signals = [], []
     process = SimpleNamespace(args=['ros2', 'launch', 'icart_bringup', 'bringup.launch.py'],
                               poll=lambda: None, send_signal=parent_signals.append)
-    manager = LaunchManager.__new__(LaunchManager)
+    manager = LaunchManager(lambda *args: None, lambda *args: None)
     waits = iter([False, True])
     monkeypatch.setattr(manager, '_wait_process', lambda *_args, **_kwargs: next(waits))
     monkeypatch.setattr(manager, '_send_signal', lambda _process, sig: group_signals.append(sig))

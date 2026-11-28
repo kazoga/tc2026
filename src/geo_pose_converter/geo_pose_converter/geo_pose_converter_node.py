@@ -105,10 +105,14 @@ class GeoPoseConverterNode(Node):
         header.stamp = msg.header.stamp
         header.frame_id = self.projection.earth_frame_id
 
-        # heading_deg=0.0 は真北を向く有効値なので、値そのものではなく
-        # RtkStatus の受信有無で heading の有効性を判断する。
-        has_heading = self.latest_status is not None
-        heading = float(self.latest_status.heading_deg) if self.latest_status is not None else 0.0
+        status = self.latest_status
+        has_heading = False
+        if status is not None:
+            delta_ns = ((msg.header.stamp.sec - status.header.stamp.sec) * 10**9
+                        + msg.header.stamp.nanosec - status.header.stamp.nanosec)
+            has_heading = (abs(delta_ns) <= 200_000_000 and status.heading_stddev_deg > 0
+                           and 0 <= status.heading_deg <= 360)
+        heading = float(status.heading_deg) if has_heading else 0.0
         geo_pose = make_geo_pose(
             header,
             point,

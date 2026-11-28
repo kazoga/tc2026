@@ -205,7 +205,7 @@ class MainWindow(QtWidgets.QMainWindow):
             config = json.loads((Path(manifest).parent/'job.json').read_text())
             self.launch_settings_tab.configure_recorded_workflow('icart_icp_route', dict(
                 route_directory=directory, icp_map_manifest=manifest,
-                icp_backend_python_path=config['backend'], antenna_baseline_m='0',
+                icp_backend_python_path=config['backend'],
                 master_forward_m='', output_root='auto'))
             self.tab_widget.setCurrentWidget(self.launch_settings_tab)
         except (ValueError, KeyError, OSError) as error:
@@ -268,7 +268,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.voice_card.update_state(snapshot.voice_state, snapshot.launch_profiles.get('robot_voice'))
         active = [pid for pid, state in snapshot.launch_profiles.items()
                   if state.status in (NodeLaunchStatus.RUNNING, NodeLaunchStatus.STARTING,
-                                      NodeLaunchStatus.STOPPING)]
+                                      NodeLaunchStatus.STOPPING)
+                  or state.process_id is not None or state.simulator_process_id is not None]
         if active != getattr(self, '_active_profile_ids', []):
             self._active_profile_ids = active
             self._on_launch_plan_changed()

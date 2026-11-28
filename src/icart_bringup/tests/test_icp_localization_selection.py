@@ -85,3 +85,25 @@ def test_gui_and_launch_defaults_select_the_same_map_route_and_backend():
                 for a in description.entities if isinstance(a, DeclareLaunchArgument)}
     for key in ('route_directory', 'icp_map_manifest', 'icp_backend_python_path', 'output_root'):
         assert values[key] == defaults[key] and values[key]
+
+
+@pytest.mark.parametrize('rtk_primary', ['false', 'true'])
+def test_both_icp_modes_include_signal_detection_and_preserve_selected_flag(rtk_primary):
+    from launch import LaunchContext
+    from launch.actions import IncludeLaunchDescription
+    from launch.utilities import perform_substitutions
+    filename = Path(__file__).parents[1]/'launch/icp_route.launch.py'
+    spec = importlib.util.spec_from_file_location('icp_signal_wiring', filename)
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    context = LaunchContext()
+    context.launch_configurations['rtk_primary'] = rtk_primary
+    includes = [action for action in m.generate_launch_description().entities
+                if isinstance(action, IncludeLaunchDescription)]
+    for action in includes:
+        action.launch_description_source.get_launch_description(context)
+    paths = [action.launch_description_source.location for action in includes]
+    assert sum(path.endswith('traffic_signal_perception.launch.py') for path in paths) == 1
+    route = next(action for action, path in zip(includes, paths)
+                 if path.endswith('recorded_route.launch.py'))
+    assert dict(route.launch_arguments)['rtk_primary'].perform(context) == rtk_primary

@@ -125,12 +125,12 @@ def test_manual_bag_destination_returns_after_automatic_mode(app):
 def test_icp_plan_contains_matching_pair_and_inherited_mount(app):
     settings=LaunchSettingsTab()
     settings.configure_recorded_workflow('icart_icp_route',dict(route_directory='/park/route',
-        icp_map_manifest='/park/map/map_manifest.json',antenna_baseline_m='0',master_forward_m=''))
+        icp_map_manifest='/park/map/map_manifest.json',master_forward_m=''))
     assert settings.plan.ordered_profile_ids==['icart_icp_route']
     state=settings.state_for('icart_icp_route').override_inputs
     assert state['route_directory']=='/park/route'
     assert state['icp_map_manifest']=='/park/map/map_manifest.json'
-    assert state['antenna_baseline_m']=='0'
+    assert 'antenna_baseline_m' not in state
 
 
 def test_survey_destination_tracks_site_and_is_read_only(app):

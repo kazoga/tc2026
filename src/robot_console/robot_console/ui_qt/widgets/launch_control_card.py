@@ -24,6 +24,7 @@ class LaunchControlCard(QtWidgets.QGroupBox):
         super().__init__('起動操作', parent)
 
         self._ordered_profile_ids: List[str] = []
+        self._stop_profile_ids: List[str] = []
 
         self._node_combo = QtWidgets.QComboBox()
         self._node_combo.setMinimumWidth(220)
@@ -32,9 +33,9 @@ class LaunchControlCard(QtWidgets.QGroupBox):
         launch_all_button.clicked.connect(
             lambda: self.launch_all_requested.emit(list(self._ordered_profile_ids))
         )
-        stop_all_button = self.stop_all_button = QtWidgets.QPushButton('起動予定ノードを一斉停止')
+        stop_all_button = self.stop_all_button = QtWidgets.QPushButton('起動中のノードを一斉停止')
         stop_all_button.clicked.connect(
-            lambda: self.stop_all_requested.emit(list(self._ordered_profile_ids))
+            lambda: self.stop_all_requested.emit(list(self._stop_profile_ids))
         )
         launch_one_button = QtWidgets.QPushButton('選択ノードを起動')
         launch_one_button.clicked.connect(self._on_launch_selected_clicked)
@@ -71,7 +72,8 @@ class LaunchControlCard(QtWidgets.QGroupBox):
         self._ordered_profile_ids = list(ordered_profile_ids)
         self._plan_summary.setText(f'{environment} / {drive_mode}　起動予定 {len(ordered_profile_ids)} グループ')
         self.launch_all_button.setEnabled(bool(ordered_profile_ids))
-        self.stop_all_button.setEnabled(bool(ordered_profile_ids))
+        self._stop_profile_ids = list(dict.fromkeys([*ordered_profile_ids, *(active_profile_ids or [])]))
+        self.stop_all_button.setEnabled(bool(self._stop_profile_ids))
 
         current = self._node_combo.currentData()
         self._node_combo.blockSignals(True)
