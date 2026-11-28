@@ -31,6 +31,11 @@ tc2026 では本パッケージを YOLO 推論層に限定し、経路封鎖や�
 
 ## 起動方法
 ### PyTorch 版 YOLO
+
+以下は看板用`best.pt`を既定とする単体起動です。信号モデルと640×480入力を使う場合は、
+[信号用の統合launch](../traffic_signal_recognizer/README.md)を使用します。
+単体launchは`native_resolution`と`cpu_threads`を引数として公開していません。
+
 ```bash
 ros2 launch yolo_detector yolo_node.launch.py \
   image_topic:=/usb_cam/image_raw \
@@ -163,7 +168,7 @@ ros2 launch traffic_signal_recognizer traffic_signal_perception.launch.py
 | `confidence_threshold` | `0.5` | 共通 | 検出 confidence の下限。 |
 | `detections_topic` | `yolo_detector/detections` | 共通 | `Detection2DArray` の出力 topic。 |
 | `annotated_image_topic` | `yolo_detector/detection_image` | 共通 | 検出重畳画像の出力 topic。 |
-| `enabled_topic` | 空文字 | 共通 | 推論有効化フラグの入力 topic。空文字なら常時有効。 |
+| `enabled_topic` | 空文字 | 共通 | 推論有効化フラグの入力 topic。空文字なら購読せず、`start_enabled`の状態を維持。 |
 | `enabled_value` | `1` | 共通 | 推論を有効化する `Int32` 値。 |
 | `start_enabled` | `true` | 共通 | 起動直後に推論を有効にするか。 |
 | `image_size` | `320` | PyTorch | 通常モードの推論入力サイズ。 |
@@ -187,8 +192,8 @@ launch 引数で `model_path` を上書きする場合、指定した文字列�
 
 `ros2 run` で `model_path` を与えずに起動した場合は launch の既定値が効かず、ノード内部の
 代替パスが使われます。`yolo_node` の代替は `models/yolo11n.pt` を指しますが同梱して
-いないため、モデル読み込みに失敗して起動しません。`ros2 run` で使う場合は `model_path` を
-明示してください。
+いません。ファイル取得・読込みはUltralyticsへ委譲されるため、`ros2 run`でも実在する用途別モデルを
+`model_path`で明示してください。
 
 NCNN 形式へ変換する場合は、`scripts/convert_to_ncnn.py` を使用します。
 

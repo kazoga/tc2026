@@ -65,7 +65,10 @@ def test_default_cards_build_thinned_route_with_stops_and_task_a(task_a):
     builder = RouteBuilder(str(package/params['config_yaml_path']), str(package/params['csv_base_dir']), projection=projection)
     builder.load()
     route = builder.build_route('', '', []).waypoints
-    assert sum(w.line_stop for w in route) == 16
+    assert sum(w.line_stop for w in route) == 14
+    assert [w.label for w in route if w.signal_stop] == ['E07', 'E11']
+    assert not any(w.line_stop and w.signal_stop for w in route)
+    assert all(w.line_stop for w in route if w.label in ('E06', 'E10'))
     assert len(route) < 1600
     labels = [w.label for w in route]
     assert labels[0] == 'WP0000' and labels[-1] == 'E17'

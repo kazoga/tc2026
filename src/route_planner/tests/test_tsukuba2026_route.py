@@ -103,8 +103,10 @@ def test_route_config_covers_whole_course_as_fixed(route_waypoints: list) -> Non
 def test_route_keeps_stop_attributes_and_spacing(route_waypoints: list) -> None:
     """停止属性と点間隔が生成時のまま保たれている."""
 
-    assert sum(1 for wp in route_waypoints if wp.line_stop) == 16
-    assert not any(wp.signal_stop for wp in route_waypoints)
+    assert sum(1 for wp in route_waypoints if wp.line_stop) == 14
+    assert [wp.label for wp in route_waypoints if wp.signal_stop] == ['E07', 'E11']
+    assert not any(wp.line_stop and wp.signal_stop for wp in route_waypoints)
+    assert all(wp.line_stop for wp in route_waypoints if wp.label in ('E06', 'E10'))
 
     spacing = [
         math.dist(

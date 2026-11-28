@@ -51,8 +51,11 @@ YOLO自体の確認用detection_imageは別途配信される。
 | `sig_recog_topic` | `/sig_recog` | `std_msgs/msg/Int32` | GO/STOP 判定結果。 |
 | `overlay_topic` | `/perception/traffic_signal/overlay` | `tc_perception_msgs/msg/PerceptionOverlay` | 検出矩形と判定結果。 |
 
-`/recog_flag != 1` の間は判定履歴を reset し、推論結果を受けても `/sig_recog` と
-`overlay_topic` のいずれも publish しない。表示側は鮮度低下により未受信として扱う。
+起動時は無効とし、`/recog_flag`による有効・無効の切替時に判定履歴を初期化する。
+同じ有効値の再受信では履歴を消さない。無効中の検出結果は無視する。
+既定では無効化時も`/sig_recog`と`overlay_topic`を配信しない。
+`publish_stop_when_disabled=true`の場合だけ、有効から無効へ切り替わる際にSTOPを1回配信する。
+重畳データは配信しないため、表示側は鮮度低下により未受信として扱う。
 
 `overlay_topic` は表示用であり取りこぼしを許容できるため BEST_EFFORT で配信し、
 `road_blockage_detector` 側と QoS を揃える。制御経路へ渡す `/sig_recog` は既定
@@ -67,8 +70,9 @@ YOLO自体の確認用detection_imageは別途配信される。
 とは限らない。表示側は直近の結果を保持して描画する前提で実装する（保持時間や
 同期判定の扱いは `robot_console` 側の責務）。
 
-`OverlayDetection.adopted` には、`confidence_threshold` 以上で判定に採用した検出かどうかを
-入れる。採用外の検出も残すことで、判定に使われなかった検出を表示側で描き分けられる。
+`OverlayDetection.adopted`は各矩形の最大スコアが`confidence_threshold`以上かを示す。
+既知クラスか、GO/STOPの代表候補に選ばれたかは表さない。
+検出配列に残っている閾値未満の矩形も重畳データへ転記する。
 
 ### 4.4 画像 topic の位置づけ
 - `/perception/traffic_signal/detection_image` は `yolo_detector_traffic_signal` が publish する YOLO 生検出の確認用画像である。
@@ -92,7 +96,7 @@ YOLO自体の確認用detection_imageは別途配信される。
 | `off_class_names` | `['mid']` | 消灯とみなす class name。 |
 | `class_names` | `['red', 'green', 'mid']` | `Detection2D.results[].hypothesis.class_id` から class name を復元するための対応表。 |
 | `hold_go` | `false` | 一度 GO 判定した後に GO を保持するか。 |
-| `publish_stop_when_disabled` | `false` | 無効化時に STOP を publish するか。 |
+| `publish_stop_when_disabled` | `false` | 有効から無効へ切り替わる際、STOPを1回配信するか。 |
 | `overlay_topic` | `/perception/traffic_signal/overlay` | 認識結果の出力 topic。 |
 
 ## 6. 判定仕様
@@ -105,6 +109,13 @@ YOLO自体の確認用detection_imageは別途配信される。
 6. 直近 `judge_count` 回がすべて green の場合に `go_status` を publish する。
 7. それ以外は `stop_status` を publish する。
 
+連続回数は検出メッセージの受信回数で数える。同一stampの重複検査、履歴の時間失効、
+画像途絶時のSTOP配信は行わない。空の検出メッセージは未検出として履歴を中断するが、
+メッセージが届かない場合は履歴と判定を更新しない。
+同梱PyTorch推論ノードは1回の画像受信を一度だけ処理するが、送信元が同じstampの画像を
+繰り返し配信した場合まで排除する契約ではない。
+複数の灯器を追跡・関連付けたり、進行方向に合う灯器を選んだりする処理はない。
+赤・青・消灯が同時に検出された場合も、既知候補の最大スコアで決める。
 
 
 信号待ちでは `hold_go=false` とし、`mid`（赤・青とも消灯）は STOP として green の連続判定を
@@ -120,7 +131,7 @@ YOLO自体の確認用detection_imageは別途配信される。
 
 - 検出矩形（中心座標と大きさ）。
 - class name と score。
-- `confidence_threshold` 以上で判定に採用したかを表す `adopted`。
+- 各矩形の最大スコアが`confidence_threshold`以上かを表す`adopted`。
 - `decision`（`sig_recog` と同じ値）と `decision_text`（`GO` / `STOP`）。
 
 描画内容の決定は表示側の責務とする。`robot_console` は採用した検出を太線、採用外を
@@ -141,7 +152,12 @@ YOLO自体の確認用detection_imageは別途配信される。
 `/recog_flag==1` の間だけ推論を行う。これにより、信号停止地点以外で不要な推論を走らせない。
 
 統合 launch のモデルは `tc2026_best_yolov8.pt`、入力は幅 640×高さ 480 固定であり、
-縮小・切り出し・余白追加を行わない。
+縮小・切り出し・余白追加を行わない。推論タイマーは既定0.2秒、CPU演算スレッド数は4である。
+5 Hzは設定上の上限であり、推論処理時間と画像受信周期によって出力頻度は低下する。
+無効中もモデルを保持し、画像受信のBGR変換と判定ノードの生存診断は続く。
+カメラや他の走行処理を`/recog_flag`で停止することはない。
+両子ノードは同じ`python_executable`を使用する。隣接仮想環境の自動探索とROS overlayの
+適用条件は[README](../README.md)に示す。
 
 ## 9. road_blockage_detector との対応関係
 `traffic_signal_recognizer` と `road_blockage_detector` は、YOLO 推論層の後段で意味判定を行う対になるパッケージとして扱う。
@@ -169,4 +185,5 @@ ROS 非依存の `TrafficSignalRecognitionCore` を pytest で優先的に確認
 
 `tests/test_mid_ros.py` は隔離した ROS プロセスで、green 3 回、mid、green 3 回の
 判定出力と、消灯の重畳データ・元画像 header を確認する。
-実画像の推論精度と画像描画は実機・rosbag・GUI で別途確認する。
+保存走行画像を用いる推論評価の範囲は[yolo_detector詳細設計書](../../yolo_detector/docs/yolo_detector_詳細設計書.md)9.3節に示す。
+認識から発進までの実機閉ループ走行は未確認である。

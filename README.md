@@ -79,7 +79,9 @@ ROSパッケージは `src/`、センサのメーカー資料は `docs/reference
   HTML UI（`robot_console_web`）も同じ `ConsoleCore` の状態を表示する。
 - 共通起動のGNSS/LIO方式では `gnss_lio_fusion`、ICP方式では `icp_localization` が
   `/localization/pose_enu` を配信する。同じトピックを両方式から同時に配信しない。
-  実機ICPプリセットは良質なRTKを主出力に使い、方位欠測・非FIX時は背景のICPへ切り替える。
+  GUIでは「ICPのみ」と「ICP＋RTK自動切替」を選べる。自動切替では良質なRTKを主出力に使い、
+  品質低下時は成立済みのICP/LIO推定へ切り替える。ICP未確定でRTKも使えない場合は姿勢を配信しない。
+  両ICPプリセットは信号認識も起動する。
   GNSS/LIO方式ではFAST-LIOの `/lio/odometry_raw` を重力方向に水平化し、`/lio/odometry` を融合・採取で共用する。
   GNSS単独の変換結果は `/gnss/pose_enu` に分離し、融合出力と競合させない。
   GNSS単独や真値poseを使う単体試験構成もあるため、共通起動と同時に起動しない。
@@ -197,7 +199,7 @@ GUIで実行環境「実機」、作業モード「ログ記録」または「�
 NTPの未同期・喪失・品質低下は状態表示だけに使用し、起動待ち・減速・停止の条件にしない。
 GNSS/LIO方式では `robot_navigator` の自律指令に融合側の速度制限を適用する。ICP方式は自律指令を直接muxへ接続する。両方式とも `drive_mode_manager` が自律／手動を切り替え、最終 `/cmd_vel` を車輪へ渡す。
 手動採取は手動モードを固定し、L1を押して操作する。R1はGNSS途絶模擬、ターボ割当は無効。
-GUIのログ記録はGNSS/LIO融合を使用し、既存地図を必要としない。自律走行はICPまたはGNSS/LIO融合を選ぶ。
+GUIのログ記録はGNSS/LIO融合を使用し、既存地図を必要としない。自律走行はICPのみ・ICP＋RTK自動切替・GNSS/LIO融合から選ぶ。
 個別の `survey.launch.py` ではICPを使う経路採取も選択できる。
 保存方式・初期化条件・RTKとの差と負荷の確認範囲は[経路採取](src/route_survey/README.md)を参照する。
 

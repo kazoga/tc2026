@@ -44,13 +44,16 @@ bash src/yolo_detector/yolo_detector/run_traffic_signal_perception.sh
 ```
 
 このスクリプトは ROS と install/setup.bash、隣接する `.venv` を読み込み、
-YOLO の Python を `python_executable` 引数で指定します。カメラは別途起動し、
+推論・判定の両子ノードのPythonを`python_executable`引数で指定します。カメラは別途起動し、
 終了は `Ctrl+C` です。依存や install が無い場合は起動できません。
 通常の launch も、ワークスペース内の `src/yolo_detector/yolo_detector/.venv/bin/python`
 があれば使用し、無ければ起動元のPythonを使います。隣接するvision_msgs overlayは
 信号用の子ノードへ渡します。`python_executable` を明示すればその環境を使用します。
 ICPのみ・ICP＋RTK自動切替の自律走行launchには本launchが含まれます。
-`cpu_threads` は既定 4、画像は幅 640×高さ 480 固定です。
+`cpu_threads`はPyTorchのCPU演算スレッド数で既定4、画像は幅640×高さ480固定です。
+`detection_interval`は既定0.2秒です。5 Hzはタイマー設定であり、実際の出力周期は
+処理時間と画像入力に依存します。GPU・NPUへ切り替える実装はありません。
+認識無効中もノードとモデルは保持され、カメラ配信や生存診断は継続します。
 
 `traffic_signal_perception.launch.py` では、YOLO 推論と判定ノードの両方が `/recog_flag` を参照します。
 動作確認時は別ターミナルで以下を publish し、認識を有効化します。
@@ -119,7 +122,9 @@ GO/STOP 判定後の重畳表示は `robot_console` が `/usb_cam/image_raw` へ
 `PerceptionOverlay.header` には判定根拠となった元画像フレームの `stamp` / `frame_id` を
 引き継ぎます。`yolo_detector` が `Detection2DArray.header` へ元画像の header を複製して
 いるため、本ノードはそれを転記するだけで紐付けが成立します。認識は `/recog_flag` が
-無効の間は配信しないため、表示側では鮮度が低下して未受信扱いになります。
+無効の間は重畳データを配信しないため、表示側では鮮度が低下して未受信扱いになります。
+`/sig_recog`は既定では無効中に配信しません。`publish_stop_when_disabled=true`なら
+有効から無効へ切り替わったときだけSTOPを1回配信します。
 
 ## パラメータ
 | 名称 | 既定値 | 説明 |
@@ -136,7 +141,8 @@ GO/STOP 判定後の重畳表示は `robot_console` が `/usb_cam/image_raw` へ
 | `off_class_ids` | `[2]` | 赤・青とも消灯とみなす class id。 |
 | `off_class_names` | `['mid']` | 消灯とみなす class name。 |
 | `hold_go` | `false` | 一度 GO 判定した後に GO を保持するか。 |
-| `publish_stop_when_disabled` | `false` | 無効化時に STOP を publish するか。 |
+| `publish_stop_when_disabled` | `false` | 有効から無効へ切り替わる際、STOPを1回配信するか。 |
+| `class_names` | `['red', 'green', 'mid']` | class idから表示名・判定用の名前を復元する表。 |
 
 
 信号待ちでは `hold_go=false` とし、`mid`（赤・青とも消灯）は STOP として green の連続判定を
@@ -145,6 +151,11 @@ GO/STOP 判定後の重畳表示は `robot_console` が `/usb_cam/image_raw` へ
 点滅の消灯区間もこの状態に含まれ得るため、mid だけでは点滅や故障を断定しない。
 本判定は信号待ちからの発進許可に用い、横断開始後の状態管理は上位の走行制御が担当する。
 `hold_go=true` は一度出した GO を保持する設定であり、信号待ちの既定運用では使用しない。
+
+画像や検出結果の配信が途絶した場合、判定履歴は時間で消えず、STOPも自動配信しない。
+新しい検出メッセージで更新し、有効・無効の切替で履歴を初期化する。
+複数の信号がある場合は最大スコアの既知候補で判定し、自車の進路に対応する灯器を選ぶ処理はない。
+詳細な判定と異常時の動作は[詳細設計書](docs/traffic_signal_recognizer_詳細設計書.md)を参照する。
 
 ## 開発・テスト
 ROS 非依存ロジックは `tests/test_signal_recognition_core.py` で確認します。
