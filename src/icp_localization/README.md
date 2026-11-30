@@ -81,8 +81,8 @@ GUIと`icp_route.launch.py`の初期値は共通である。ルート・地図�
 
 |設定|初期設定・配置先|
 |---|---|
-|記録ルート|`maps/tsukuba2026_registered_5m/route/`：つくば1,525点の間引きルートを採取session付きの形式へ配置したもの|
-|地図manifest|`maps/tsukuba2026_base/map_manifest.json`|
+|記録ルート|`maps/tsukuba2026_active/route/`：選択中の地図と対になる、実機設定付きの1,525点の経路|
+|地図manifest|`maps/tsukuba2026_active/map/map_manifest.json`|
 |small_gicpディレクトリ|`icp_backend_python_path`で指定する既存のPython拡張配置先。実行PythonのABIとの一致が必要|
 |走行設定の保存先|`auto`：ルートの場所に対応した `maps/inagi/runs/日時/session/` または `maps/tsukuba/runs/日時/session/`|
 
@@ -111,11 +111,16 @@ small_gicpを通常のPython環境に追加する必要はなく、隔離され�
 
 ## 地図manifest
 
-つくば2026のベース地図はワークスペース直下の `maps/tsukuba2026_base/` に置く。
-RTK FIX拘束付きの3,679,002点のENU点群で、ICPが読む `map_enu_xyz_intensity.npy`、
+つくば2026の既定地図は `maps/tsukuba2026_active/map/` に置く。
+標準の `current` は2026-11-29のRTK・ICP拘束付き3,587,435点のENU点群で、
+ホテル裏・固定障害物・平行コーン列・信号周辺を補正したr005経路と一組で使用する。
+同じ地図とホテル裏補正までの経路は `r000` として独立保存する。
+旧地図3,679,002点と旧経路は `previous` として独立保存する。
+[地図と経路の切替・復元](../icart_bringup/README.md#地図と経路の切替復元)で選択する。
+補正経路の実機走行と離隔は未検証である。ICPが読む `map_enu_xyz_intensity.npy`、
 閲覧用の `map_rtk_constrained_enu.pcd`・`.ply`、初期化用の `base_anchors.npy` を同梱する。
 `projection.yaml` は対応ルートと同じ投影、`hardware.yaml` は作図時の取付設定、
-`overview.png` は軽量な俯瞰図、`provenance.json` は入力元とファイルのSHA256を示す。
+`overview.png` は軽量な俯瞰図、セット直下の `bundle.json` は入力元とファイルのSHA256を示す。
 manifest内のファイル参照はこのフォルダを基準とする相対パスで、地図読み込みは実験フォルダに依存しない。
 GUIのICP自律走行とCLIの既定地図に使用する。
 ワークスペース直下の `maps/` はGit管理対象外で、`COLCON_IGNORE` によりビルド対象からも除外する。
