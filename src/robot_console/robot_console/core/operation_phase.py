@@ -63,7 +63,7 @@ _DRIVE_MODE_STATUS_LABELS = {
 }
 
 # route_follower（`follower_core.py` の `FollowerStatus`）のうち、走行中とみなす状態。
-_FOLLOWER_DRIVING_STATES = ('RUNNING', 'AVOIDING')
+_FOLLOWER_DRIVING_STATES = ('RUNNING', 'AVOIDING', 'ALIGNING_STOP')
 
 # route_follower のうち、一時停止として扱う状態と表示する停止理由。
 _FOLLOWER_PAUSE_REASONS = {

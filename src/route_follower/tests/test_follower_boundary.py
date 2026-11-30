@@ -38,19 +38,15 @@ def _core_at_waypoint(line_stop: bool) -> FollowerCore:
     return core
 
 
-def test_line_stop_waypoint_stops_outside_navigator_tolerance() -> None:
-    """line_stop 到達時、follower は navigator の位置許容より外側で停止判定する.
-
-    残距離 0.55 m で WAITING_STOP へ遷移する一方、navigator の既定 pos_tol は
-    0.5 m である。follower が停止を判断した時点でも navigator は目標未到達と
-    見なすため、両者の判定は一致しない。
-    """
+def test_line_stop_waypoint_stops_outside_navigator_tolerance(stop_clock) -> None:
+    """停止の位置到達は0.6mで判断し、登録方位と車輪停止を確認して待機する。"""
     core = _core_at_waypoint(line_stop=True)
+    stop_clock.settle(core)
     out = core.tick()
 
     assert core.status.name == 'WAITING_STOP'
-    # Coreは表示用の目標を保持する。publisherは非走行状態のtarget_validをfalseにする。
     assert out.target_pose is not None
+    assert (out.target_pose.x, out.target_pose.y) == (0.45, 0.0)
 
     params = yaml.safe_load(
         (Path(__file__).parents[2] / 'robot_navigator/params/default.yaml').read_text(

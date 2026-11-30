@@ -304,3 +304,27 @@ def test_stale_running_state_does_not_override_missing_manual_start():
                    follower=FollowerView(state='RUNNING'), manual_start=False,
                    route_freshness=FreshnessLevel.STALE, follower_freshness=FreshnessLevel.STALE)
     assert state.phase == '状態確認待ち'
+
+
+def test_late_ui_join_recognizes_stop_alignment_without_start_history():
+    state = _build(route=RouteView(state='running', total_waypoints=3),
+                   follower=FollowerView(state='ALIGNING_STOP'), manual_start=False,
+                   route_freshness=FreshnessLevel.OK, follower_freshness=FreshnessLevel.OK)
+    assert state.phase == PHASE_DRIVING
+    assert state.pause_reason == ''
+
+
+def test_stale_stop_alignment_is_not_displayed_as_active_motion():
+    state = _build(route=RouteView(state='running', total_waypoints=3),
+                   follower=FollowerView(state='ALIGNING_STOP'), manual_start=False,
+                   route_freshness=FreshnessLevel.STALE, follower_freshness=FreshnessLevel.STALE)
+    assert state.phase == '状態確認待ち'
+
+
+def test_manual_control_takes_precedence_over_stop_alignment():
+    state = _build(route=RouteView(state='running', total_waypoints=3),
+                   follower=FollowerView(state='ALIGNING_STOP'), manual_start=False,
+                   drive_mode=DriveModeStateView(mode='manual'),
+                   route_freshness=FreshnessLevel.OK, follower_freshness=FreshnessLevel.OK)
+    assert state.phase == PHASE_PAUSED
+    assert 'manual' in state.pause_reason

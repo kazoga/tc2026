@@ -15,12 +15,20 @@ def test_normal_targets_do_not_require_a_start_notification():
     (100, 'RUNNING'), (102, 'RUNNING'), (101, 'IDLE'), (101, 'AVOIDING'),
     (101, 'FINISHED'), (101, 'ERROR'),
 ])
-def test_only_running_for_the_selected_version_can_release_target(version, state):
+def test_only_start_capable_state_for_selected_version_can_release_target(version, state):
     gate = ResumeTargetGate()
     gate.hold(101, 10.0)
     gate.update_follower(version, state)
     assert not gate.accept_target(11.0)
     assert gate.pending_version == 101
+
+
+def test_selected_start_already_at_stop_can_begin_alignment():
+    gate = ResumeTargetGate()
+    gate.hold(101, 10.0)
+    gate.update_follower(101, 'ALIGNING_STOP')
+    assert not gate.accept_target(9.99)
+    assert gate.accept_target(10.0)
 
 
 def test_target_stamp_boundary_and_notifications_in_either_order():

@@ -1,6 +1,10 @@
 route_follower:
   ros__parameters:
     arrival_threshold: 0.6
+    stop_alignment_yaw_tolerance_rad: 0.10
+    stop_alignment_linear_speed_tolerance_mps: 0.03
+    stop_alignment_angular_speed_tolerance_rps: 0.03
+    stop_alignment_stop_hold_sec: 2.0
     control_rate_hz: 20.0
     resend_interval_sec: 1.0
     start_immediately: false

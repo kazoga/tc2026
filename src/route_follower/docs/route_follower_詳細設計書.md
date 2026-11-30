@@ -87,7 +87,7 @@ Waypoint のうち本ノードが解釈するのは `label`、`pose`、`line_sto
 
 `pose.orientation` は受信時に yaw へ変換して判断に使う一方、四元数の 4 成分もそのまま
 保持し、`/active_target` の配信時に復元する。経路点の姿勢は yaw 以外の成分を失わない。
-回避サブゴールは yaw のみから生成するため、配信時に四元数へ再構成される。
+回避サブゴールと停止方位合わせ目標は yaw のみから四元数を生成する。
 
 ### 3.3 `/active_target`（配信）
 
@@ -99,7 +99,7 @@ Waypoint のうち本ノードが解釈するのは `label`、`pose`、`line_sto
 配信判定は次のとおりである。
 
 - 新しい `manual_start=true` を受信した、目標の同一性 `(route_version, waypoint index, waypoint label)` が変化した、または
-  位置が 1e-6 m 超動いたときは新規指示として即時配信し、`header.stamp` を現在時刻にする。
+  位置が 1e-6 m 超またはyawが 1e-6 rad 超変わったときは新規指示として即時配信し、`header.stamp` を現在時刻にする。
 - いずれも変化がない場合は `resend_interval_sec` 周期で再送し、**`header.stamp` を
   前回配信時の値のまま据え置く**。再送を新しい指示と区別できるようにするためである。
 
@@ -117,7 +117,7 @@ Waypoint のうち本ノードが解釈するのは `label`、`pose`、`line_sto
 `front_blocked`、`left_offset_m`、`right_offset_m` はヒント統計の結果（7.4 節）であり、
 `front_clearance_m` は統計を取らない最新受信値である。
 
-`header.stamp` は各heartbeatの発行時刻とする。`target_valid` はRUNNING／AVOIDINGで
+`header.stamp` は各heartbeatの発行時刻とする。`target_valid` はRUNNING／AVOIDING／ALIGNING_STOPで
 同じ周期に目標がある場合だけtrue、それ以外はfalseとし、`target` を初期値にする。
 `target` は3.3節と同じPose・frame・指令stampを持ち、状態と経路世代に対応する。
 
@@ -170,6 +170,8 @@ GUI を持たない。
 | パラメータ | 効く判定 |
 | --- | --- |
 | `arrival_threshold` | 到達判定（7.2 節）。回避サブゴールの到達判定にも同じ値を使う |
+| `stop_alignment_yaw_tolerance_rad` | 停止点の方位判定（7.2 節）。起動時に設定する読み取り専用パラメータ。navigator側と同じ値にする |
+| `stop_alignment_linear_speed_tolerance_mps` / `stop_alignment_angular_speed_tolerance_rps` / `stop_alignment_stop_hold_sec` | 停止方位合わせ専用の車輪停止確認（7.2 節）。正の有限値、起動後変更不可。並進閾値はnavigator側と揃える |
 | `control_rate_hz` | `tick()` を呼ぶタイマー周期の逆数（8.1 節）。0 以下なら既定値へ補正 |
 | `resend_interval_sec` | 目標の再送（3.3 節、8.1 節）。0 以下なら既定値へ補正。ロジック層にも逆数が渡るが、再送判定は ROS 層が行う |
 | `avoid_back_offset_m` | 回避起点の後方シフト（7.7 節）。不正な幾何設定は起動時に拒否 |
@@ -265,7 +267,9 @@ dataclass で状態を持つ。`Pose` は xy と yaw に加えて四元数 4 成
 | 状態 | 離脱条件 | 遷移先 |
 | --- | --- | --- |
 | `IDLE` | 経路が有効かつ新しいmanual_start、または通常経路でstart_immediately | `RUNNING` |
-| `RUNNING` | 到達かつ停止属性あり | `WAITING_STOP` |
+| `RUNNING` | 到達かつ停止属性あり | `ALIGNING_STOP`（方位と車輪停止確認が成立済みなら同周期にWAITING_STOP） |
+| `ALIGNING_STOP` | 登録方位との誤差が許容内かつ車輪停止確認成立 | `WAITING_STOP` |
+| `WAITING_STOP` | 方位逸脱・車輪移動・オドメトリ途絶 | `ALIGNING_STOP` |
 | `RUNNING` | 到達かつ停止属性なしかつ後続点あり | `RUNNING`（index 前進） |
 | `RUNNING` | 到達かつ最終点 | `FINISHED` |
 | `RUNNING` | 滞留検出 | `STAGNATION_DETECTED` を経て 6.3 節の分岐 |
@@ -282,11 +286,11 @@ dataclass で状態を持つ。`Pose` は xy と yaw に加えて四元数 4 成
 | 任意の状態（FINISHED・ERRORを含む） | require_manual_start付き経路の適用 | IDLE |
 | `FINISHED`、`ERROR` | 開始入力だけでは復帰しない | — |
 
-`WAITING_STOP` の再開条件は、停止属性が `line_stop` の場合は `manual_start` のみ、
+`WAITING_STOP` の再開条件は、登録方位との誤差が許容内かつ車輪停止確認成立かつ、停止属性が `line_stop` の場合は `manual_start` のみ、
 `signal_stop` の場合は `manual_start` または `sig_recog == 1` である。`sig_recog` が 2
 （NOGO）以上やその他の値は再開条件にならない。
 
-`manual_start` と `sig_recog` の保持値は、開始時・停止待機への遷移時・停止解除時に
+`manual_start` と `sig_recog` の保持値は、開始時・方位合わせの各周期・停止待機への遷移時・停止解除時に
 消費済みとしてクリアする。**停止点へ到達する前に届いた `manual_start` は、
 `WAITING_STOP` への遷移時に破棄される。** 到達前の先行入力で停止を飛ばさないためである。
 
@@ -298,6 +302,17 @@ dataclass で状態を持つ。`Pose` は xy と yaw に加えて四元数 4 成
 `require_manual_start=true` の経路はstart_indexを最初の目標とし、古い開始・信号入力と
 回避状態を破棄する。start_immediatelyより優先し、新しいmanual_startまでIDLEに留まる。
 選択点の停止属性も通常どおり処理する。manual_start=falseは走行停止の指示ではない。
+
+方位合わせ・停止待機中に通常経路を更新した場合、ラベル・停止XY・line_stop/signal_stop属性が
+同じ停止点なら現在XYで新しい登録yawへ合わせ直す。座標の同一性には1e-6 mの許容を使う。
+停止座標・属性の変更や別の目標ならIDLEへ移り、start_immediatelyにかかわらず新しいmanual_startを要求する。
+経路更新前の開始・信号入力と方位合わせ目標は破棄する。
+停止中の経路更新により開始待ちへ入る場合は、require_manual_start付き経路も含めて内部ラッチを立て、
+後続の経路更新だけでは解除しない。
+
+自己位置に非有限値または単位長でない四元数がある場合は、保持位置を無効にし、
+目標なしの状態を配信して解除入力を破棄する。ALIGNING_STOP・WAITING_STOPはALIGNING_STOPへ
+保持し、正常な自己位置で再評価する。通常走行中の位置未到達を停止点到達に置き換えない。
 
 ### 6.3 滞留検出後の分岐
 
@@ -388,13 +403,22 @@ ROS から設定できない閾値（4.2 節）の値と理由を本節に集約
 ### 7.2 到達判定
 
 現在位置と目標の xy ユークリッド距離が `arrival_threshold`（既定 0.6 m）未満で到達と
-する。yaw は判定に使わない。z は使わない。
+する。位置到達にyaw・zは使わない。停止属性がある点は位置到達後に方位も検査する。
 
 **到達判定は `robot_navigator` の位置許容（既定 0.5 m）と一致しない。** 本ノードが
 0.6 m 未満で到達と判断した時点でも、navigator の位置許容には入っていない場合がある。
-停止属性のある点では、`WAITING_STOP` へ移る周期から `target_valid=false` を配信し、
-navigator は保持目標を破棄してゼロ指令を出す。表示用の目標を保持していても、
-残距離を詰める走行許可にはしない。実測車輪停止や停止位置の精度は別途確認を要する。
+停止属性のある点では、その時点の自己位置XYと停止点の登録yawで方位合わせ目標を生成する。
+`ALIGNING_STOP` は有効な目標を配信するが、navigatorは並進指令をゼロに固定し、残距離を詰めない。
+隣接点への方角は方位目標に使わない。登録yawとの正規化角度差が
+`stop_alignment_yaw_tolerance_rad`（既定0.10 rad）以内になり、車輪停止確認が成立すると
+`WAITING_STOP` に移り、目標を無効にして信号停止点の認識を有効にする。
+車輪停止確認は並進0.03 m/s未満・角速度0.03 rad/s未満の連続2秒を要求する専用窓で、
+滞留用の判定とは分離する。車輪オドメトリの計測時刻・受信間隔には7.3節と同じ鮮度を要求し、
+未受信・途絶・非有限値・速度上限以上で窓を数え直す。最初から方位一致の場合も停止窓を省略しない。
+待機中の再旋回には許容値の1.5倍を使い、
+解除入力が来た周期は通常の許容値を使う。許容外または車輪停止確認が不成立なら入力を破棄して合わせ直す。
+方位合わせ中のmanual_startは停止解除には使わず、navigatorの異常復旧用の受信時刻として保持する。
+実測車輪停止や停止位置・方位の精度は別途確認を要する。
 
 ### 7.3 滞留判定
 
@@ -412,7 +436,7 @@ navigator は保持目標を破棄してゼロ指令を出す。表示用の目�
 助言待ち中に停止が成立しなくなれば助言を破棄し、滞留の計測を数え直す。
 障害物の通過待ちが期限に達しても、車輪停止を確認できるまで回避へ移らない。
 
-停止属性のある点では、到達判定が成立した後（`WAITING_STOP` へ移る周期）は滞留判定を
+停止属性のある点では、位置到達判定が成立した後（`ALIGNING_STOP` または `WAITING_STOP`）は滞留判定を
 除外する。停止待機を滞留として扱わないためである。到達前は判定する。
 
 ### 7.4 ヒント統計
@@ -489,6 +513,12 @@ ROSから変更できる `avoid_back_offset_m` の不正値は起動を拒否す
 各点の yaw は直前の点からの方向で与える。起点を後方へ下げるのは、横シフト点までの
 距離を確保して旋回余裕を作るためである。**後退指令は出さない。** 横シフト点が現在位置の
 後方に置かれる結果として、下流が後退する場合がある。
+
+未解除の最初の停止点が候補の総移動距離＋到達半径で届く近傍にある場合、停止点を通り、
+進入経路に垂直な境界を作る。進入方向は停止点より前の非ゼロ長区間から求め、先頭点では
+登録yawを使う。現在位置またはサブゴールが境界の先へ出る候補は拒否する。
+AI助言を含めて別側の候補を評価し、すべて不可なら `no_space` で再計画を要求する。
+これは車体中心の計画線分の検査であり、実測停止線・旋回中の車体占有領域の確認ではない。
 
 回避試行回数は回避開始ごとに +1 し、`max_avoidance_attempts_per_wp` で飽和させる。
 **この値は回避の開始を抑止しない。** カウンタの上限として機能するだけで、3 回目以降の
@@ -635,9 +665,21 @@ ROSパラメータの起動時設定・型・読み取り専用の試験は、�
 `tests/test_follower_boundary.py` がロジック層の境界挙動を固定する。ROS グラフも車体も
 使わない。
 
+`tests/test_stop_alignment.py` は方位差、先行入力、待機中の方位逸脱、停止中の経路更新を検査する。
+`tests/test_stop_avoidance_boundary.py` は停止境界を越える局所回避とAI助言の拒否を検査する。
+`tests/test_stop_heading_integration.py` は実Core・配信処理・navigatorのコールバックと制御を
+ROS通信なしで接続し、E06/E07の記録条件で並進指令ゼロと方位収束を検査する。
+車体は理想運動学であり、実機の慣性・路面・旋回占有領域は再現しない。
+
+`tests/test_stop_heading_simulator.py` と `tests/test_stop_boundary_simulator.py` は、network・IPC・
+DDS domain・トピック名を隔離した子プロセスで実ノードと同梱simulatorを接続する。
+E07/E06の方位差、方位一致での接近、停止窓と解除入力、待機中の方位逸脱、
+停止点手前の閉塞からmanagerの失敗応答までを確認する。障害物ヒントは試験入力である。
+再現手順と計測保存先はREADMEの動作確認手順を参照する。
+
 | 試験 | 固定する内容 |
 | --- | --- |
-| 停止点の到達判定 | `line_stop` 到達で `WAITING_STOP` へ移り、Coreは表示用の目標を保持するが、送信状態はtarget_valid=falseとなる。残距離 0.55 m が navigator の位置許容 0.5 m より外側であることを、navigator の `params/default.yaml` を読んで照合する |
+| 停止点の到達判定 | 登録方位と一致し、車輪停止確認が成立した `line_stop` で `WAITING_STOP` へ移り、送信状態はtarget_valid=falseとなる。残距離 0.55 m でも並進を止める |
 | 最終点の終了 | 停止属性のない最終点に到達すると `FINISHED` になり、目標を返さない |
 | 回避オフセットの上限 | 許容幅 0.1 m の区間では回避を開始せず、再計画待ちへ移る（7.7 節） |
 | 回避オフセットの範囲 | 許容幅が最小オフセット以上なら、その幅を超えない横移動を生成する |

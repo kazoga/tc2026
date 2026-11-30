@@ -41,7 +41,7 @@ def make_node(waypoints, index):
     return node
 
 
-def test_e04_manual_stop_then_a_return_continues_to_fixed_part2(task_a_route):
+def test_e04_manual_stop_then_a_return_continues_to_fixed_part2(task_a_route, stop_clock):
     labels = [wp.label for wp in task_a_route]
     entry_stop = labels.index('E04')
     gates = [i for i, label in enumerate(labels) if label == 'G']
@@ -53,6 +53,7 @@ def test_e04_manual_stop_then_a_return_continues_to_fixed_part2(task_a_route):
     core.update_control_inputs(manual_start=True)
     core.tick()
     core.update_pose(core.get_current_waypoint().pose)
+    stop_clock.settle(core)
     core.tick()
     assert core.status == follower.FollowerStatus.WAITING_STOP
     assert core.index == entry_stop

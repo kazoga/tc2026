@@ -102,6 +102,14 @@ class RouteFollowerNode(Node):
 
         # パラメータ宣言
         self.declare_parameter("arrival_threshold", 0.6)
+        self.declare_parameter("stop_alignment_yaw_tolerance_rad", 0.10,
+                               ParameterDescriptor(read_only=True))
+        self.declare_parameter("stop_alignment_linear_speed_tolerance_mps", 0.03,
+                               ParameterDescriptor(read_only=True))
+        self.declare_parameter("stop_alignment_angular_speed_tolerance_rps", 0.03,
+                               ParameterDescriptor(read_only=True))
+        self.declare_parameter("stop_alignment_stop_hold_sec", 2.0,
+                               ParameterDescriptor(read_only=True))
         self.declare_parameter("control_rate_hz", 20.0)
         self.declare_parameter("resend_interval_sec", 1.0)
         self.declare_parameter("start_immediately", True)
@@ -146,6 +154,13 @@ class RouteFollowerNode(Node):
         self.core = FollowerCore(self.get_logger())
         self._voice_session = uuid.uuid4().hex
         self.core.arrival_threshold = arrival_threshold
+        self.core.stop_alignment_yaw_tolerance_rad = float(
+            self.get_parameter("stop_alignment_yaw_tolerance_rad").value)
+        for name in ('stop_alignment_linear_speed_tolerance_mps',
+                     'stop_alignment_angular_speed_tolerance_rps',
+                     'stop_alignment_stop_hold_sec'):
+            setattr(self.core, name, float(self.get_parameter(name).value))
+        self.core.validate_stop_alignment_parameters()
         self.core.control_rate_hz = control_rate
         self.core.republish_target_hz = 1.0 / resend_interval
         self.core.start_immediately = self.start_immediately
@@ -327,12 +342,17 @@ class RouteFollowerNode(Node):
             require_manual_start=bool(getattr(msg, "require_manual_start", False)),
         )
         self.core.update_route(route)
-        if self.start_immediately and not route.require_manual_start:
-            self.get_logger().info("start_immediately が有効のため自動開始を指示します。")
-            self.core.update_control_inputs(manual_start=True)
 
     def _on_pose(self, msg: PoseWithCovarianceStamped) -> None:
         """現在位置Poseトピック受信時の処理."""
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        if (not all(math.isfinite(value) for value in (p.x, p.y, p.z, q.x, q.y, q.z, q.w))
+                or abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1.0) > 1e-3):
+            self._latest_pose_stamped = None
+            self.core.update_pose(CorePose(float('nan'), float('nan'), float('nan')))
+            self.get_logger().warn('不正な自己位置を受信したため目標と停止解除を保留します',
+                                   throttle_duration_sec=2.0)
+            return
         # PoseWithCovarianceStampedをPoseStampedに変換
         pose_stamped = PoseStamped()
         pose_stamped.header = msg.header
@@ -601,6 +621,8 @@ class RouteFollowerNode(Node):
         pose_changed = (
             self._last_pub_target_pose is None
             or self._euclid_diff(pose, self._last_pub_target_pose) > 1e-6
+            or abs(math.atan2(math.sin(pose.yaw - self._last_pub_target_pose.yaw),
+                              math.cos(pose.yaw - self._last_pub_target_pose.yaw))) > 1e-6
         )
         is_new_directive = identity_changed or pose_changed
         time_elapsed = (now_sec - self._last_pub_time) >= self._republish_interval
@@ -645,7 +667,7 @@ class RouteFollowerNode(Node):
         msg.segment_length_m = float(state.get("segment_length_m", 0.0))
         msg.active_target_distance_m = float(self._compute_active_target_distance(output))
         msg.target_valid = (
-            msg.state in ("RUNNING", "AVOIDING")
+            msg.state in ("RUNNING", "AVOIDING", "ALIGNING_STOP")
             and output.target_pose is not None
         )
         if msg.target_valid:

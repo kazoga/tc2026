@@ -121,6 +121,7 @@ class FollowerOutput:
 class FollowerStatus(Enum):
     IDLE = auto()
     RUNNING = auto()
+    ALIGNING_STOP = auto()
     WAITING_STOP = auto()
     STAGNATION_DETECTED = auto()
     AVOIDING = auto()
@@ -145,6 +146,10 @@ class FollowerCore:
         # ---- パラメータ ----
         # 追従
         self.arrival_threshold = 0.6
+        self.stop_alignment_yaw_tolerance_rad = 0.10
+        self.stop_alignment_linear_speed_tolerance_mps = 0.03
+        self.stop_alignment_angular_speed_tolerance_rps = 0.03
+        self.stop_alignment_stop_hold_sec = 2.0
         self.control_rate_hz = 20.0
         self.republish_target_hz = 1e-9
 
@@ -192,6 +197,7 @@ class FollowerCore:
         self.route: Optional[Route] = None
         self.index = 0
         self.current_pose: Optional[Pose] = None
+        self._pose_invalid = False
         self.route_version = -1
         self.route_active: bool = False
 
@@ -201,6 +207,7 @@ class FollowerCore:
         self.stagnation_grace_until: float = 0.0
         self._wheel_motion_lock = threading.Lock()
         self._wheel_stopped_since: Optional[float] = None
+        self._stop_alignment_stopped_since: Optional[float] = None
         self._wheel_last_received: Optional[float] = None
 
         # 回避管理
@@ -217,6 +224,7 @@ class FollowerCore:
 
         # 出力キャッシュ（/active_target保険再送等に使いたい場合）
         self.last_target: Optional[Pose] = None
+        self._stop_alignment_target: Optional[Pose] = None
 
         # reroute待機
         self.reroute_wait_start: Optional[float] = None
@@ -224,6 +232,7 @@ class FollowerCore:
 
         # 起動時自動開始フラグ
         self.start_immediately: bool = True
+        self._route_start_requires_manual = False
 
         # 直近の滞留理由
         self.last_stagnation_reason = ""
@@ -308,16 +317,25 @@ class FollowerCore:
             if not valid:
                 self._wheel_last_received = None
                 self._wheel_stopped_since = None
+                self._stop_alignment_stopped_since = None
                 return
             self._wheel_last_received = now
             if (previous is None or not 0 <= now - previous <= self.wheel_odom_timeout_sec):
                 self._wheel_stopped_since = None
+                self._stop_alignment_stopped_since = None
             stopped = (abs(linear_speed_mps) < self.min_speed_mps
                        and abs(angular_speed_rps) < self.min_angular_speed_rps)
             if not stopped:
                 self._wheel_stopped_since = None
             elif self._wheel_stopped_since is None:
                 self._wheel_stopped_since = now
+            alignment_stopped = (
+                abs(linear_speed_mps) < self.stop_alignment_linear_speed_tolerance_mps
+                and abs(angular_speed_rps) < self.stop_alignment_angular_speed_tolerance_rps)
+            if not alignment_stopped:
+                self._stop_alignment_stopped_since = None
+            elif self._stop_alignment_stopped_since is None:
+                self._stop_alignment_stopped_since = now
 
     def update_hint_stat(self, fb_major: bool, med_l: float, med_r: float, enough: bool) -> None:
         """Hint統計の最新値をセット（Node側で統計済み）。"""
@@ -464,20 +482,38 @@ class FollowerCore:
     # ========================= 内部適用処理 =========================
     def _apply_route(self, route: Route) -> None:
         """新ルート適用。関連状態を初期化し、滞留グレース期間を設定。"""
+        previous_stop = (self.get_current_waypoint()
+                         if self.status in (FollowerStatus.ALIGNING_STOP, FollowerStatus.WAITING_STOP)
+                         else None)
         self.route = route
         self.route_active = True
         self.route_version = route.version
-        if route.require_manual_start:
-            self.status = FollowerStatus.IDLE
-            self._consume_control_inputs()
-        elif self.status in (FollowerStatus.STAGNATION_DETECTED, FollowerStatus.WAITING_OBSTACLE):
-            self.status = FollowerStatus.RUNNING
-        # リルート判定に使用した road_blocked のラッチ値を、新ルート適用のタイミングで破棄する。
-        self._clear_road_blocked_mailbox()
         if route.waypoints:
             self.index = max(0, min(route.start_index, len(route.waypoints) - 1))
         else:
             self.index = 0
+        if route.require_manual_start:
+            self.status = FollowerStatus.IDLE
+            if previous_stop is not None:
+                self._route_start_requires_manual = True
+            self._consume_control_inputs()
+        elif previous_stop is not None:
+            next_wp = route.waypoints[self.index] if route.waypoints else None
+            same_stop = (
+                next_wp is not None and next_wp.label == previous_stop.label
+                and next_wp.line_stop == previous_stop.line_stop
+                and next_wp.signal_stop == previous_stop.signal_stop
+                and self._euclid_xy(next_wp.pose, previous_stop.pose) <= 1e-6)
+            self.status = FollowerStatus.ALIGNING_STOP if same_stop else FollowerStatus.IDLE
+            if not same_stop:
+                self._route_start_requires_manual = True
+            self._consume_control_inputs()
+        elif self.status in (FollowerStatus.STAGNATION_DETECTED, FollowerStatus.WAITING_OBSTACLE):
+            self.status = FollowerStatus.RUNNING
+            self._consume_control_inputs()
+        self._stop_alignment_target = None
+        # リルート判定に使用した road_blocked のラッチ値を、新ルート適用のタイミングで破棄する。
+        self._clear_road_blocked_mailbox()
         self.pose_hist.clear()
         self.stagnation_hold_start = None
         self.avoid_active = False
@@ -492,7 +528,7 @@ class FollowerCore:
         self.reroute_wait_start = None
         self.reroute_wait_deadline = None
         self.stagnation_grace_until = time.time() + self.stagnation_grace_sec
-        if route.waypoints:
+        if route.waypoints and self.status != FollowerStatus.ALIGNING_STOP:
             self.last_target = route.waypoints[self.index].pose
         else:
             self.last_target = None
@@ -500,6 +536,19 @@ class FollowerCore:
 
     def _apply_pose(self, pose: Pose) -> None:
         """最新ポーズを反映し、履歴をメンテナンス。"""
+        quaternion = (pose.orientation_x, pose.orientation_y,
+                      pose.orientation_z, pose.orientation_w)
+        # Core の yaw-only Pose は引き続き有効。明示された quaternion は全成分を検証する。
+        quaternion_invalid = any(value is not None for value in quaternion) and (
+            any(value is None or not math.isfinite(value) for value in quaternion)
+            or abs(sum(value * value for value in quaternion) - 1.0) > 1e-3
+        )
+        self._pose_invalid = (not all(math.isfinite(value) for value in (pose.x, pose.y, pose.yaw))
+                              or quaternion_invalid)
+        if self._pose_invalid:
+            self.current_pose = None
+            self.pose_hist.clear()
+            return
         self.current_pose = pose
         now = time.time()
         self.pose_hist.append((now, pose))
@@ -519,6 +568,11 @@ class FollowerCore:
         sig_recog: Optional[int],
         road_blocked: Optional[bool],
     ) -> FollowerOutput:
+        if self._pose_invalid:
+            self._consume_control_inputs()
+            if self.status in (FollowerStatus.ALIGNING_STOP, FollowerStatus.WAITING_STOP):
+                self.status = FollowerStatus.ALIGNING_STOP
+            return FollowerOutput(None, self._make_state_dict())
         # ERROR/FINISHED は状態監視のみ
         if self.status in (FollowerStatus.ERROR, FollowerStatus.FINISHED):
             return FollowerOutput(None, self._make_state_dict())
@@ -526,15 +580,17 @@ class FollowerCore:
         # IDLEでルートが設定されたらRUNNINGに遷移
         if self.status == FollowerStatus.IDLE:
             if self.route_active:
-                if (self.start_immediately and not self.route.require_manual_start) or bool(manual_start):
+                if (self.start_immediately and not self.route.require_manual_start
+                        and not self._route_start_requires_manual) or bool(manual_start):
                     self._consume_control_inputs()
+                    self._route_start_requires_manual = False
                     self.log(f"[FollowerCore] IDLE -> RUNNING index={self.index}")
                     next_wp = self.route.waypoints[self.index]
                     self.status = FollowerStatus.RUNNING
                     return FollowerOutput(next_wp.pose, self._make_state_dict())
             return FollowerOutput(None, self._make_state_dict())
 
-        # RUNNING/AVOIDING/WAITING_STOP/WAITING_REROUTE
+        # RUNNING/AVOIDING/ALIGNING_STOP/WAITING_STOP/WAITING_REROUTE
         if self.route is None or not self.route.waypoints:
             self.status = FollowerStatus.ERROR
             return FollowerOutput(None, self._make_state_dict())
@@ -591,18 +647,26 @@ class FollowerCore:
                 self._enter_waiting_reroute()
             return FollowerOutput(self.last_target, self._make_state_dict())
 
-        # --- 2) WAITING_STOP：manual_start / sig_recog による解除 ---
+        # --- 2) 停止点での方位合わせと待機 ---
+        if self.status == FollowerStatus.ALIGNING_STOP:
+            return self._tick_stop_alignment(cur_wp, cur_pose)
+
         if self.status == FollowerStatus.WAITING_STOP:
             can_resume = False
             if cur_wp.signal_stop:
                 can_resume = bool(manual_start) or (sig_recog == 1)
             else:
                 can_resume = bool(manual_start)
+            # 待機中の微小なyaw変動で旋回を繰り返さない。解除時は通常の許容角を使う。
+            if (not self._is_stop_alignment_stopped()
+                    or not self._stop_heading_aligned(cur_wp, cur_pose, 1.0 if can_resume else 1.5)):
+                return self._begin_stop_alignment(cur_wp, cur_pose)
             if not can_resume:
                 return FollowerOutput(self.last_target, self._make_state_dict())
 
             # 解除：次WP or FINISHED
             self._consume_control_inputs()
+            self._stop_alignment_target = None
             if self.index < len(self.route.waypoints) - 1:
                 self.index += 1
                 next_wp = self.route.waypoints[self.index]
@@ -682,10 +746,7 @@ class FollowerCore:
             if dist < self.arrival_threshold:
                 # STOP系
                 if cur_wp.line_stop or cur_wp.signal_stop:
-                    self.status = FollowerStatus.WAITING_STOP
-                    self._consume_control_inputs()
-                    self.log(f"[FollowerCore] Reached STOP waypoint -> WAITING_STOP (line_stop={cur_wp.line_stop}, signal_stop={cur_wp.signal_stop})")
-                    return FollowerOutput(self.last_target, self._make_state_dict())
+                    return self._begin_stop_alignment(cur_wp, cur_pose)
                 # 次WPへ
                 if self.index < len(self.route.waypoints) - 1:
                     self.index += 1
@@ -760,6 +821,61 @@ class FollowerCore:
             return FollowerOutput(self.last_target, self._make_state_dict())
 
         # それ以外の状態はここには来ないはずだが保険
+        return FollowerOutput(self.last_target, self._make_state_dict())
+
+    def validate_stop_alignment_parameters(self) -> float:
+        """停止方位の許容角を検査する。"""
+        try:
+            tolerance = float(self.stop_alignment_yaw_tolerance_rad)
+        except (TypeError, ValueError) as error:
+            raise ValueError('stop_alignment_yaw_tolerance_rad は0より大きくpi未満の有限値が必要です') from error
+        if not math.isfinite(tolerance) or not 0.0 < tolerance < math.pi:
+            raise ValueError('stop_alignment_yaw_tolerance_rad は0より大きくpi未満の有限値が必要です')
+        for name in ('stop_alignment_linear_speed_tolerance_mps',
+                     'stop_alignment_angular_speed_tolerance_rps',
+                     'stop_alignment_stop_hold_sec'):
+            try:
+                value = float(getattr(self, name))
+            except (TypeError, ValueError) as error:
+                raise ValueError(f'{name} は正の有限値が必要です') from error
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f'{name} は正の有限値が必要です')
+        return tolerance
+
+    def _stop_heading_aligned(self, wp: Waypoint, pose: Pose, multiplier: float = 1.0) -> bool:
+        if not all(math.isfinite(v) for v in (wp.pose.yaw, pose.yaw)):
+            return False
+        tolerance = self.validate_stop_alignment_parameters()
+        error = math.atan2(math.sin(wp.pose.yaw - pose.yaw),
+                           math.cos(wp.pose.yaw - pose.yaw))
+        return abs(error) <= tolerance * multiplier
+
+    def _begin_stop_alignment(self, wp: Waypoint, pose: Pose) -> FollowerOutput:
+        """到達時のXYを保持して、停止WPの登録方位へその場旋回する。"""
+        if not all(math.isfinite(v) for v in (pose.x, pose.y, pose.yaw, wp.pose.yaw)):
+            self.status = FollowerStatus.ERROR
+            self.last_target = None
+            self._stop_alignment_target = None
+            self._consume_control_inputs()
+            return FollowerOutput(None, self._make_state_dict())
+        yaw = math.atan2(math.sin(wp.pose.yaw), math.cos(wp.pose.yaw))
+        self._stop_alignment_target = Pose(
+            pose.x, pose.y, yaw, 0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
+        self.last_target = self._stop_alignment_target
+        self.status = FollowerStatus.ALIGNING_STOP
+        self.stagnation_hold_start = None
+        self._discard_advice()
+        return self._tick_stop_alignment(wp, pose)
+
+    def _tick_stop_alignment(self, wp: Waypoint, pose: Pose) -> FollowerOutput:
+        # 方位完了前の入力は、待機へ入った後の解除に持ち越さない。
+        self._consume_control_inputs()
+        if self._stop_alignment_target is None:
+            return self._begin_stop_alignment(wp, pose)
+        self.last_target = self._stop_alignment_target
+        if self._stop_heading_aligned(wp, pose) and self._is_stop_alignment_stopped():
+            self.status = FollowerStatus.WAITING_STOP
+            self.log('[FollowerCore] STOP heading aligned and wheels stopped -> WAITING_STOP')
         return FollowerOutput(self.last_target, self._make_state_dict())
 
     # ========================= AI 助言 =========================
@@ -930,6 +1046,16 @@ class FollowerCore:
                 and 0 <= now - latest <= self.wheel_odom_timeout_sec
                 and now - since >= self.window_sec)
 
+    def _is_stop_alignment_stopped(self) -> bool:
+        """停止方位合わせ用の並進・旋回低速状態が、新鮮な車輪計測で続いたか判定する。"""
+        now = time.time()
+        with self._wheel_motion_lock:
+            latest = self._wheel_last_received
+            since = self._stop_alignment_stopped_since
+        return (latest is not None and since is not None
+                and 0 <= now - latest <= self.wheel_odom_timeout_sec
+                and now - since >= self.stop_alignment_stop_hold_sec)
+
     def _take_advice_for_current_waypoint(self) -> Optional[AdviceDecision]:
         """現在の waypoint 向けに受領済みの助言を 1 回だけ取り出す."""
         if (self._advice_result is None or self._advice_result_index != self.index
@@ -1060,40 +1186,30 @@ class FollowerCore:
         if off_R > 0.0:
             options.append(("R", off_R))
 
+        # 最小オフセット優先（同値なら左優先）。助言も同じ停止境界を検査する。
+        options.sort(key=lambda x: (x[1], 0 if x[0] == "L" else 1))
         side_offset = self._offset_from_advice(advice, off_L, off_R)
         if side_offset is not None:
-            side, offset = side_offset
+            options = [side_offset] + [option for option in options if option != side_offset]
+
+        chosen = None
+        for side, offset in options:
+            p1, p2 = self._avoidance_subgoal_poses(
+                cur_pose, side, offset, forward_clearance, back_offset)
+            if not all(math.isfinite(value) for pose in (p1, p2)
+                       for value in (pose.x, pose.y, pose.yaw)):
+                continue
+            if self._avoidance_crosses_pending_stop(wp, cur_pose, (p1, p2)):
+                self.log('[FollowerCore] Reject avoidance crossing an unreleased STOP waypoint')
+                continue
+            chosen = (side, offset, p1, p2)
+            break
+        if chosen is None:
+            return False
+        side, offset, p1, p2 = chosen
+        if (side, offset) == side_offset:
             self.log(f"[FollowerCore] Use AI advice for avoidance: side={side} "
                      f"offset={offset:.2f}m id={advice.request_id}")
-        else:
-            if not options:
-                return False
-            # 最小オフセット優先（同値なら左優先）
-            options.sort(key=lambda x: (x[1], 0 if x[0] == "L" else 1))
-            side, offset = options[0]
-
-        yaw = cur_pose.yaw
-        forward = back_offset + forward_clearance
-
-        # 起点を現在姿勢から進行方向後方へシフトして余裕を確保する。
-        pivot_x = cur_pose.x - math.cos(yaw) * back_offset
-        pivot_y = cur_pose.y - math.sin(yaw) * back_offset
-
-        # (1) 横シフト点 p1
-        offset_y = +offset if side == "L" else -offset
-        dx1 = -math.sin(yaw) * offset_y
-        dy1 = math.cos(yaw) * offset_y
-        p1_x = pivot_x + dx1
-        p1_y = pivot_y + dy1
-        p1 = Pose(p1_x, p1_y, self._yaw_between(pivot_x, pivot_y, p1_x, p1_y))
-
-        # (2) 前進点 p2
-        dx2 = math.cos(yaw) * forward
-        dy2 = math.sin(yaw) * forward
-        p2 = Pose(p1.x + dx2, p1.y + dy2,
-                  self._yaw_between(p1.x, p1.y, p1.x + dx2, p1.y + dy2))
-        if not all(math.isfinite(value) for pose in (p1, p2) for value in (pose.x, pose.y, pose.yaw)):
-            return False
 
         # 登録して開始
         self.avoid_subgoals.clear()
@@ -1111,6 +1227,55 @@ class FollowerCore:
         self.last_target = p1
         self.log(f"[FollowerCore] Start avoidance: side={side} offset={offset:.2f}m")
         return True
+
+    def _avoidance_subgoal_poses(self, pose: Pose, side: str, offset: float,
+                                 forward_clearance: float, back_offset: float) -> Tuple[Pose, Pose]:
+        yaw = pose.yaw
+        pivot_x = pose.x - math.cos(yaw) * back_offset
+        pivot_y = pose.y - math.sin(yaw) * back_offset
+        lateral = offset if side == 'L' else -offset
+        p1_x = pivot_x - math.sin(yaw) * lateral
+        p1_y = pivot_y + math.cos(yaw) * lateral
+        p1 = Pose(p1_x, p1_y, self._yaw_between(pivot_x, pivot_y, p1_x, p1_y))
+        forward = back_offset + forward_clearance
+        p2 = Pose(p1.x + math.cos(yaw) * forward,
+                  p1.y + math.sin(yaw) * forward, yaw)
+        return p1, p2
+
+    def _avoidance_crosses_pending_stop(self, wp: Waypoint, origin: Pose,
+                                       subgoals: Tuple[Pose, Pose]) -> bool:
+        """近傍の未解除停止点の進入側から出る回避を拒否する。
+
+        境界の向きは経路の進入区間を使う。停止時の注視方位とは区別する。
+        対象は候補の総移動距離で届く近傍に限り、遠方の折り返しの平面は使わない。
+        """
+        points = (origin,) + subgoals
+        reach = sum(self._euclid_xy(a, b) for a, b in zip(points, points[1:]))
+        route = self.route.waypoints if self.route else [wp]
+        start_index = self.index if self.route else 0
+        stop_index = next((i for i in range(start_index, len(route))
+                           if route[i].line_stop or route[i].signal_stop), None)
+        if stop_index is None:
+            return False
+        stop = route[stop_index].pose
+        if not all(math.isfinite(v) for v in (stop.x, stop.y, stop.yaw)):
+            return True
+        if self._euclid_xy(origin, stop) > reach + self.arrival_threshold:
+            return False
+        incoming = None
+        for previous in reversed(route[:stop_index]):
+            dx, dy = stop.x - previous.pose.x, stop.y - previous.pose.y
+            length = math.hypot(dx, dy)
+            if not math.isfinite(length):
+                return True
+            if length > 1e-6:
+                incoming = (dx / length, dy / length)
+                break
+        if incoming is None:
+            incoming = (math.cos(stop.yaw), math.sin(stop.yaw))
+        nx, ny = incoming
+        return any((point.x - stop.x) * nx + (point.y - stop.y) * ny > 1e-9
+                   for point in points)
 
     def _offset_from_advice(self, advice: Optional[AdviceDecision], left_max: float,
                             right_max: float) -> Optional[Tuple[str, float]]:

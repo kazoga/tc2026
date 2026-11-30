@@ -19,7 +19,8 @@ def core():
 
 
 @pytest.mark.parametrize('yaw,side', [(0., 'right'), (math.pi, 'left')])
-def test_shift_reports_robot_relative_selected_distance_only_after_acceptance(core, yaw, side):
+@pytest.mark.parametrize('follower_state', ['RUNNING', 'ALIGNING_STOP'])
+def test_shift_reports_robot_relative_selected_distance_only_after_acceptance(core, yaw, side, follower_state):
     previous = WaypointLite(label='1', index=0, pose=Pose2D(x=0., y=0.))
     target = WaypointLite(label='2', index=1, pose=Pose2D(x=5., y=0.), right_open=.7, left_open=.5)
     core.route_model = RouteModel([previous, target], VersionMM(major=1), current_index=1)
@@ -30,7 +31,7 @@ def test_shift_reports_robot_relative_selected_distance_only_after_acceptance(co
     assert core.avoidance_plan['phase'] == 'selected'
     def follower(version, index):
         core.run_async(core.on_follower_state_update(FollowerStateUpdate(
-            route_version=version, state='RUNNING', active_waypoint_index=index))).result(timeout=2.)
+            route_version=version, state=follower_state, active_waypoint_index=index))).result(timeout=2.)
     follower(100, 1)
     assert core.avoidance_plan['phase'] == 'selected'
     follower(101, 1)

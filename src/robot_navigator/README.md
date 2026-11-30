@@ -14,6 +14,7 @@
 - `obstacle_distance_mode` に応じて `/scan` もしくは `/obstacle_avoidance_hint` から前方距離を取得し、
   `min_obstacle_distance` を残すため、現在速度・直前指令・制動減速度・遅延から前進速度を制限する。
 - 角速度は PID（`kp=0.65`, `ki=0.001`, `kd=0.02`）で生成し、角度誤差に応じて線速度をスケール。
+- `ALIGNING_STOP` では並進を止め、停止点に登録された方位へその場旋回する。
 - `/direction_marker` に進行方向を示す矢印 Marker を Publish。
 - `log_csv_path` が書き込み可能な場合、制御内部状態を CSV として逐次出力。
 - 必要なトピックが揃わない場合は `cmd_vel_topic` にゼロを出力し、WARN ログを一定周期で発行。
@@ -68,7 +69,7 @@ ros2 run robot_navigator robot_navigator
 ### Publisher
 | 名称 | 型 | 説明 | QoS |
 |------|----|------|-----|
-| `/navigation_status` | `tc_route_msgs/NavigationStatus` | 制御周期ごとの出力速度と停止理由。`tracking` / `obstacle_stop` / `target_reached` / `input_stale` / `waiting_input` / `road_blocked`。音声案内等の監視用で、走行許可ではない。 | RELIABLE / VOLATILE / depth=10 |
+| `/navigation_status` | `tc_route_msgs/NavigationStatus` | 制御周期ごとの出力速度と停止理由。`tracking` / `aligning_stop` / `obstacle_stop` / `target_reached` / `input_stale` / `waiting_input` / `road_blocked`。方位合わせ前の制動中は`aligning_stop`、reason=`braking`。音声案内等の監視用で、走行許可ではない。 | RELIABLE / VOLATILE / depth=10 |
 | `/cmd_vel` または `/cmd_vel/autonomous` | `geometry_msgs/Twist` | `cmd_vel_topic` で指定した速度指令。統合起動時は `/cmd_vel/autonomous` を `drive_mode_manager` へ渡す。 | RELIABLE / VOLATILE / depth=10 |
 | `/direction_marker` | `visualization_msgs/Marker` | 進行方向矢印。`marker_frame` で指定したフレームに出力。 | RELIABLE / VOLATILE / depth=1 |
 
@@ -86,7 +87,9 @@ ros2 run robot_navigator robot_navigator
 | `require_motion_limits` | bool | `true` | ドライバの実効制限の受信を必須にする。
 | `pos_tol` | double | `0.5` | 位置許容誤差 [m]。近接時に角度誤差処理へ切替。一度入ると新しい目標の受信まで解除しない。
 | `pos_tol_exit_margin` | double | `0.2` | 離脱判定の余裕として宣言するが、現在の制御では参照しない。
-| `ang_tol` | double | `0.25` | 角度許容誤差 [rad]。
+| `ang_tol` | double | `0.25` | 通常追従の角度許容誤差 [rad]。
+| `stop_alignment_yaw_tolerance_rad` | double | `0.10` | 停止点の方位合わせの許容角 [rad]。0より大きくπ未満の有限値。followerの同名設定と合わせる。起動後変更不可。
+| `stop_alignment_linear_speed_tolerance_mps` | double | `0.03` | 方位合わせの旋回を許可する実測線速度の絶対値上限 [m/s]。正の有限値、起動後変更不可。
 | `control_rate_hz` | double | `20.0` | 制御ループ周期 [Hz]。
 | `follower_timeout_sec` | double | `1.0` | heartbeatの受信・発行期限 [s]。正の有限値、起動後変更不可。
 | `robot_width` | double | `0.6` | 障害物距離評価に用いるロボット幅 [m]。
@@ -114,8 +117,29 @@ ros2 run robot_navigator robot_navigator
 6. CSV ログが有効な場合は制御ループの各種値（速度、誤差、障害物距離）を逐次書き出す。
 
 `max_vel`・`max_w`・`max_acc_v`・`max_acc_w`・`max_decel_v`・`braking_delay_sec`・
-`require_motion_limits`・`follower_timeout_sec` は読み取り専用として宣言し、起動後に変更できない。
+`require_motion_limits`・`follower_timeout_sec`・`stop_alignment_yaw_tolerance_rad`・
+`stop_alignment_linear_speed_tolerance_mps` は読み取り専用として宣言し、起動後に変更できない。
 角速度 PID のゲインはパラメータを持たず、実装内の固定値である。
+
+### 停止点の方位合わせ
+
+`route_follower` が停止点の到達半径内で `ALIGNING_STOP` を配信すると、
+`target_valid=true` の目標yawへ合わせる。目標XYは到達時の固定位置であり、
+自己位置がそこからずれても線速度指令は常に0とする。実測線速度の絶対値が
+`stop_alignment_linear_speed_tolerance_mps`（既定0.03 m/s）を超える間は角速度も0にする。
+この制動中は `/navigation_status.state=aligning_stop`、`reason=braking` となる。
+
+旋回は目標yawと現在yawの差に対してPIDで行い、許容角は
+`stop_alignment_yaw_tolerance_rad`（既定0.10 rad、約5.7°）を使う。
+通常追従の `ang_tol` と到達フラグによる旋回停止は適用せず、各周期で角度を判定する。
+followerとnavigatorの許容角・並進速度閾値は同じ値に設定する。両ノード間の設定一致は自動照合しない。
+followerは方位一致に加えて、並進0.03 m/s未満・角速度0.03 rad/s未満が2秒続くことを確認する。
+followerが `WAITING_STOP` に移ると目標を破棄し、線速度・角速度を0にする。
+信号認識の開始と停止解除の入力判定はfollowerが担当する。
+
+方位合わせ中も入力期限、目標の有効性、運動能力、道路封鎖の停止条件を適用する。
+前方障害物の距離制限は並進に対するものであり、旋回時の車体全体の空き領域は検証しない。
+許容角・速度閾値は制御上の判定条件で、実車の姿勢精度や静止を保証する値ではない。
 
 ## 動作確認手順
 1. `robot_simulator`（当パッケージ内）を起動し、最終 `/cmd_vel` を受け取って `pose_topic`（既定 `/localization/pose_enu`）・`/ypspur_ros/odom` を配信させる。
@@ -126,6 +150,15 @@ ros2 run robot_navigator robot_navigator
 4. 同梱`robot_simulator`は`MotionLimits`を継続配信するため、`require_motion_limits:=true`で
    `robot_navigator`をlaunchする。単体構成では `/cmd_vel`、統合構成では `/cmd_vel/autonomous` と
    `/drive_mode_status`、最終 `/cmd_vel`、`/direction_marker` の挙動、CSV ログの内容を確認する。
+
+停止点の方位合わせは、ROSノードを起動しない制御試験と、実follower・メッセージ生成・
+navigatorのcallbackを接続した理想運動学の閉ループ試験で確認している。
+約29°と約174°の初期方位差、並進指令0、制動中の旋回抑止、先行解除入力の破棄、
+入力途絶時の停止を確認した。該当試験は `tests/test_stop_alignment_control.py` と
+`../route_follower/tests/test_stop_heading_integration.py` にある。
+`../route_follower/tests/test_stop_heading_simulator.py` は、実follower・navigator・同梱simulatorを
+隔離DDSで接続し、方位収束、車輪停止確認、待機中の方位逸脱と解除を確認する。
+同梱simulatorは慣性なしの運動学モデルであり、実機旋回、制動距離・時間、信号の画角は未確認である。
 
 ## デバッグのヒント
 - CSV ログが生成されない場合は `log_csv_path` のディレクトリ権限を確認してください。
@@ -164,6 +197,12 @@ ros2 run robot_navigator robot_navigator
 
 ## 入力途絶時の停止
 
+自己位置の座標・四元数と車輪速度の全成分には有限値を要求する。自己位置の四元数は
+ノルムの二乗と1との差が0.001以内であることも確認する。不正な値は受信履歴と保持値を
+無効化して即時ゼロ指令を出す。走行許可後の不正入力は、正常値の受信復帰だけでは再開せず、
+入力が揃った後の新しい手動開始を要求する。`tests/test_invalid_motion_inputs.py` は
+方位合わせ中を含むこの動作をROS通信なしで検査する。
+
 `pose_timeout_sec`、`odom_timeout_sec` はそれぞれ既定 1.0 秒である。
 `/localization/pose_enu` または odom が未受信、または受信間隔が閾値以上の場合、
 制御タイマーでゼロ速度を発行し、保持目標・PID・到達フラグ・前回指令をクリアする。
@@ -189,7 +228,7 @@ icart_bringupの共通実機profileは1秒を設定する。手動速度系に�
 目標破棄・PID初期化・ゼロ速度の発行を担当する。判定クラス自体は速度指令を出さない。
 
 `active_route.require_manual_start=true` を受信すると以前の目標を破棄し、速度ゼロを出力する。
-同じルート世代の `follower_state=RUNNING` と、そのルート発行時刻以降の目標を受け取るまで
+同じルート世代の `follower_state=RUNNING` または `ALIGNING_STOP` と、そのルート発行時刻以降の目標を受け取るまで
 目標を受理しない。開始待ちの間に以前の目標へ戻ることを防ぐ。待機中の状態通知は
 `waiting_input` とする。通常走行時の有効性は `TargetGuard` でも検査する。
 別世代の通常ルートを受理した場合は、前の開始点に対する待機を解除し、新世代の目標を待つ。
@@ -202,7 +241,7 @@ icart_bringupの共通実機profileは1秒を設定する。手動速度系に�
 ## 目標の有効期限と異常復旧
 
 `target_guard_core.TargetGuard` は `FollowerState` の状態・経路世代・目標を一体として検査する。
-`RUNNING` / `AVOIDING`、`target_valid=true`、現在の `active_route.version` との一致を要求する。
+`RUNNING` / `AVOIDING` / `ALIGNING_STOP`、`target_valid=true`、現在の `active_route.version` との一致を要求する。
 目標の座標系は `active_route.header.frame_id` と一致し、位置・姿勢は有限で単位quaternionを持つ必要がある。
 可視化用の `marker_frame` はこの判定に使わない。
 

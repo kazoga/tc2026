@@ -98,7 +98,7 @@ def test_only_crossing_entries_are_signal_stops(route_records):
 
 @pytest.mark.parametrize('manual_label,signal_label', [('E06', 'E07'), ('E10', 'E11')])
 def test_manual_stop_then_three_green_decisions_resume_crossing(
-    route_records, manual_label, signal_label,
+    route_records, manual_label, signal_label, stop_clock,
 ):
     node = make_follower(route_records, manual_label)
     core = node.core
@@ -107,6 +107,7 @@ def test_manual_stop_then_three_green_decisions_resume_crossing(
     core.update_control_inputs(manual_start=True)
     core.tick()
     core.update_pose(core.get_current_waypoint().pose)
+    stop_clock.settle(core)
     core.tick()
     assert core.status == follower.FollowerStatus.WAITING_STOP
     assert core.get_current_waypoint_label() == manual_label
@@ -132,6 +133,7 @@ def test_manual_stop_then_three_green_decisions_resume_crossing(
         pytest.fail(f'{signal_label}へ到達しませんでした')
 
     core.update_pose(core.get_current_waypoint().pose)
+    stop_clock.settle(core)
     core.tick()
     signal_index = core.index
     assert core.status == follower.FollowerStatus.WAITING_STOP

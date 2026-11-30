@@ -53,7 +53,7 @@ def publish(node, result):
     RouteFollowerNode._handle_state_publish(node, result)
 
 
-@pytest.mark.parametrize('status', ['RUNNING', 'AVOIDING'])
+@pytest.mark.parametrize('status', ['RUNNING', 'AVOIDING', 'ALIGNING_STOP'])
 def test_heartbeat_contains_corresponding_target_with_stable_directive_stamp(status):
     node, clock, targets, states, _ = publisher()
     result = output(status)
@@ -83,7 +83,7 @@ def test_heartbeat_contains_corresponding_target_with_stable_directive_stamp(sta
 
 @pytest.mark.parametrize('status', [
     state.name for state in FollowerStatus
-    if state not in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING)
+    if state not in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING, FollowerStatus.ALIGNING_STOP)
 ] + ['UNKNOWN'])
 def test_nonmoving_state_never_authorizes_retained_target(status):
     node, clock, targets, states, _ = publisher()
@@ -96,7 +96,7 @@ def test_nonmoving_state_never_authorizes_retained_target(status):
     assert states[-1].target == PoseStamped()
 
 
-@pytest.mark.parametrize('status', ['IDLE', 'RUNNING', 'AVOIDING', 'ERROR'])
+@pytest.mark.parametrize('status', ['IDLE', 'RUNNING', 'AVOIDING', 'ALIGNING_STOP', 'ERROR'])
 def test_missing_target_is_invalid_even_when_state_allows_motion(status):
     node, _, targets, states, _ = publisher()
     publish(node, output(status, pose=None))
@@ -151,3 +151,26 @@ def test_new_route_generation_reissues_target_even_at_same_coordinates():
     assert states[-1].target == targets[-1]
     assert states[-1].target.pose == original.pose
     assert states[-1].target.header.stamp != original.header.stamp
+
+
+def test_heading_only_target_change_reissues_directive():
+    node, clock, targets, states, _ = publisher()
+    publish(node, output())
+    original = states[-1].target
+    clock.seconds = 10.05
+    publish(node, output('ALIGNING_STOP', pose=Pose(4.0, 2.0, -0.25)))
+    assert len(targets) == 2
+    assert states[-1].target_valid
+    assert states[-1].target.header.stamp != original.header.stamp
+    assert states[-1].target.pose.orientation != original.pose.orientation
+
+
+def test_manual_start_during_alignment_can_acknowledge_watchdog_recovery():
+    node, _, targets, states, controls = publisher()
+    node.core.status = FollowerStatus.ALIGNING_STOP
+    RouteFollowerNode._on_manual_start(node, Bool(data=True))
+    publish(node, output('ALIGNING_STOP'))
+    assert controls == [{'manual_start': True}]
+    assert states[-1].manual_start_stamp == TimeMsg(sec=10)
+    assert states[-1].target_valid
+    assert targets[-1] == states[-1].target

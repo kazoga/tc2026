@@ -598,13 +598,13 @@ class RouteManagerCore:
         self._emit_route_state(index=self.current_index, label=self.current_label, version=emit_version)
 
         normalized_state = (update.state or "").strip().upper()
-        if normalized_state == 'RUNNING' and self.current_status == 'idle':
+        if normalized_state in ('RUNNING', 'ALIGNING_STOP') and self.current_status == 'idle':
             self._set_status('running', decision='start_selected', cause='')
         plan = self.avoidance_plan
         if plan and route_version == plan['route_version']:
             if normalized_state == 'FINISHED' or self.current_index > plan['waypoint_index']:
                 self.avoidance_plan = dict(plan, phase='completed')
-            elif normalized_state in ('RUNNING', 'AVOIDING') and plan['phase'] == 'selected':
+            elif normalized_state in ('RUNNING', 'AVOIDING', 'ALIGNING_STOP') and plan['phase'] == 'selected':
                 self.avoidance_plan = dict(plan, phase='active')
             elif normalized_state in ('IDLE', 'ERROR'):
                 self.avoidance_plan = dict(plan, phase='cancelled')
@@ -800,8 +800,19 @@ class RouteManagerCore:
         """ReportStuck時の再計画（Update→SHIFT→SKIP→failed）。成功でTrue。"""
         self._log("[Core] _cb_replan: begin replan sequence")
         self._last_replan_offset_hint = 0.0
+        if self.route_model is not None:
+            cur = self.route_model.current_index
+            if (0 <= cur < self.route_model.total()
+                    and self._is_stop_waypoint(self.route_model.waypoints[cur])):
+                # 停止位置・停止方位は再計画や固定区間の再発行でも置き換えない。
+                reason = 'stop_waypoint_blocked'
+                self._log(f'[Core] _cb_replan: stop waypoint index={cur} -> holding')
+                self._emit_route_state(message=reason)
+                self._set_status('holding', decision='failed', cause=reason)
+                return SimpleServiceResult(False, reason)
         report: Optional[StuckReport] = data if isinstance(data, StuckReport) else self._last_stuck_report
         reason_enum: Optional[StuckReason] = None
+        reason_label = ''
         failure_reason = "avoidance_failed"
         if report is not None:
             reason_label = report.reason_label()
@@ -1008,6 +1019,11 @@ class RouteManagerCore:
         self._last_replan_offset_hint = 0.0
         return True
 
+    @staticmethod
+    def _is_stop_waypoint(waypoint: WaypointLite) -> bool:
+        """停止位置と方位を保持する対象かを判定する。"""
+        return bool(waypoint.line_stop or waypoint.signal_stop)
+
     def _try_shift(
         self,
         prev_wp: WaypointLite,
@@ -1016,6 +1032,9 @@ class RouteManagerCore:
         report: Optional[StuckReport] = None,
     ) -> bool:
         """shift：次WPを横方向にずらしたローカル経路を生成し、受理・配信する。"""
+        if self._is_stop_waypoint(cur_wp):
+            self._log('[Core] _try_shift: stop waypoint -> abort')
+            return False
         right_open = float(getattr(cur_wp, "right_open", 0.0) or 0.0)
         left_open = float(getattr(cur_wp, "left_open", 0.0) or 0.0)
         label = str(getattr(cur_wp, "label", "") or "")
@@ -1149,6 +1168,9 @@ class RouteManagerCore:
             return False
 
         cur_wp = self.route_model.waypoints[cur_idx]
+        if self._is_stop_waypoint(cur_wp):
+            self._log('[Core] _try_skip: stop waypoint -> abort')
+            return False
         not_skip = bool(getattr(cur_wp, "not_skip", False))
         label = str(getattr(cur_wp, "label", "") or "")
         history_key = f"{cur_idx}:{label}" if label else str(cur_idx)

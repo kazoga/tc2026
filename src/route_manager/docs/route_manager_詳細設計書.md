@@ -110,7 +110,7 @@ ROS通信、経路判断、状態機械を分け、開始点設定の受理条�
 
 版が保持中の経路と一致しない場合は拒否し、進捗と公開状態を変更しない。
 
-`state` が `FINISHED` の場合は状態機械へ完了イベントを送る。選択開始後のRUNNINGは
+`state` が `FINISHED` の場合は状態機械へ完了イベントを送る。選択開始後のRUNNING／ALIGNING_STOPは
 公開状態をidleからrunningへ進め、SHIFT計画の状態にも使用する（3.9節）。**完了判定は追従側の状態通知に基づく位置の判定であり、車輪速度
 ゼロを認定する処理ではない。**
 
@@ -159,7 +159,7 @@ ROS通信、経路判断、状態機械を分け、開始点設定の受理条�
 ### 3.9 `/avoidance_status`（配信）
 
 SHIFT採用時のロボット正面を基準に左右と横移動成分を求め、起動ごとのIDと計画連番で識別する。
-selectedから始め、対応世代のfollowerがRUNNING／AVOIDINGならactive、対象点通過またはFINISHEDなら
+selectedから始め、対応世代のfollowerがRUNNING／AVOIDING／ALIGNING_STOPならactive、対象点通過またはFINISHEDなら
 completed、IDLE／ERRORまたは経路置換ならcancelledとする。通知は速度指令を生成しない。
 局所回避はfollowerが別sourceとplan_idで通知する。音声は採用済みの計画を案内し、候補幅とは区別する。
 
@@ -373,7 +373,11 @@ A進入前停止点以降で操作候補を有効にする。停止点を現在�
 
 ### 7.1 再計画の判断順序
 
-滞留理由と現在区間の種別で分岐する。
+現在点の `line_stop` または `signal_stop` が真なら、滞留理由・固定/可変区間・`not_skip` に
+かかわらず `stop_waypoint_blocked` で失敗を返し、公開状態を `holding` にする。
+プランナ更新・shift・skip・現行経路の再配信は行わず、座標と経路世代を保持する。
+停止点の移動・省略で停止解除を代替しないためである。
+停止属性のない現在点では、滞留理由と現在区間の種別で分岐する。
 
 | 滞留理由 | 区間 | 判断 |
 | --- | --- | --- |
@@ -399,7 +403,7 @@ shift を試すのは、滞留理由が `front_blocked`、`avoidance_failed`、�
 
 渡す版は `major` のみである。直近の滞留報告に含まれる位置があれば、要求へ複製して入れる。
 
-shift は現在点を、直前の有効点から現在点へ向かう線分の法線方向へずらす。
+shift は停止属性のある現在点を拒否する。その他の現在点を、直前の有効点から現在点へ向かう線分の法線方向へずらす。
 
 1. 現在点の左右開放幅がいずれも 0 以下なら失敗とする。
 2. 直前の有効点を探す。skip 済みの index は飛ばす。見つからなければ shift を行わない。
@@ -429,6 +433,7 @@ shift は現在点を、直前の有効点から現在点へ向かう線分の�
 - skip 許可フラグが false（この経路で既に 1 回 skip した）
 - 現在 index が範囲外
 - 現在点の `not_skip` が真
+- 現在点の `line_stop` または `signal_stop` が真
 - 同じ index:label を既に 1 回 skip している
 - 次の index が終端を超える
 
@@ -555,6 +560,8 @@ launch はトピック名 4 個、サービス名 3 個を引数で remap でき
 | `test_resume_guard_boundaries.py` | 時刻・距離の境界、自律・手動モードでの走行中の選択、非有限速度の拒否、通信断後の新鮮な入力による受理 |
 | `test_resume_service.py` | ROSサービスの開始点反映と開始待ち |
 | `test_shift_voice_reporting.py` | SHIFTの左右・横移動成分、採用・完了・取消 |
+| `test_stop_waypoint_guard.py` | 停止属性ごとの自動再計画・固定経路再送・SHIFT・SKIPの拒否、座標と世代の保持 |
+| `route_follower/tests/test_stop_boundary_simulator.py` | 隔離DDSと同梱simulatorで、停止点手前の閉塞から実report_stuckを経てholding/failedとなり、経路と停止点を保持することを確認 |
 | `test_task_a_recovery.py` | A無効・曖昧ラベル・旧世代・移動中・遠方の拒否、反映後停止確認、タイムアウト後の同世代再確認、退出後の再進入拒否 |
 
 ### 9.2 手動で確認する範囲
@@ -569,7 +576,7 @@ launch はトピック名 4 個、サービス名 3 個を引数で remap でき
 - 固定区間と可変区間の分岐
 - shift の方向決定（車体位置側へずれること）と、同じ点での方向の再利用
 - skip の回数制限（1 回の経路で 1 回、`not_skip` の点では飛ばさないこと）
-- 停止属性を持つ点を skip した場合の追従側の挙動
+- 停止点で再計画が失敗した後の操作者による復帰操作
 - 版の照合（別世代の進捗・滞留報告が拒否されること）
 - 再計画の失敗後に `/report_stuck` が拒否されること（6.4 節）
 - 経路・`projection`・LLH 付帯情報がローカル更新後も維持されること

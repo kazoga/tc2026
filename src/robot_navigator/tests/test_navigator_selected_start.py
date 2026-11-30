@@ -134,3 +134,34 @@ def test_start_during_input_loss_cannot_rearm_until_inputs_recover_and_start_is_
     RobotNavigator.on_resume_follower(node, resumed)
     assert node.current_goal is not None
     assert node._target_guard.valid and not node._target_guard.recovery_required
+
+
+def test_alignment_at_selected_start_can_accept_target_and_resets_on_mode_change():
+    node, commands = harness()
+    route = Route(version=101, require_manual_start=True)
+    route.header.stamp.sec = 10
+    route.header.frame_id = 'map'
+    RobotNavigator.on_active_route(node, route)
+    message = state(node)
+    message.state = 'ALIGNING_STOP'
+    RobotNavigator.on_resume_follower(node, message)
+    assert node.current_goal is not None
+    assert node._resume_target_gate.pending_version is None
+    assert node._follower_control_state == 'ALIGNING_STOP'
+    assert node.integral_w == node.prev_yaw_error == 0.
+
+    # 同一stampの目標でもモード変更で旋回・位置到達の履歴を破棄する。
+    node.integral_w = node.prev_yaw_error = 1.
+    node._within_goal_pos_tolerance = node._within_goal_ang_tolerance = True
+    node.now += .1
+    RobotNavigator.on_resume_follower(node, state(node))
+    assert node._follower_control_state == 'RUNNING'
+    assert node.integral_w == node.prev_yaw_error == 0.
+    assert not node._within_goal_pos_tolerance and not node._within_goal_ang_tolerance
+
+    node.now += .1
+    message = state(node)
+    message.state = 'WAITING_STOP'
+    RobotNavigator.on_resume_follower(node, message)
+    assert node.current_goal is None and node._follower_control_state == ''
+    assert commands[-1] == Twist()

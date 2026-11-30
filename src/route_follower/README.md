@@ -48,12 +48,13 @@ ros2 launch route_follower route_follower.launch.py \
 | `/follower_state` | `tc_route_msgs/FollowerState` | 状態・route_version・有効な目標・開始入力の受信時刻・滞留統計を制御周期で配信。 | RELIABLE / VOLATILE |
 
 `/follower_state.header.stamp` は各周期の発行時刻で、navigator が通信の鮮度を確認する。
-`target_valid` は `RUNNING` または `AVOIDING` で、同じ周期に目標がある場合だけ true となる。
+`target_valid` は `RUNNING`・`AVOIDING`・`ALIGNING_STOP` で、同じ周期に目標がある場合だけ true となる。
+`ALIGNING_STOP` の目標は方位合わせ専用で、navigator は並進指令をゼロにする。
 `target` はその目標の PoseStamped で、状態・経路世代と同一メッセージ内で対応する。
 その他の状態や目標がない周期では `target_valid=false`、`target` は初期値とする。
 
 `target.header.stamp` は指令の発行時刻であり、同じ目標の再送では更新しない。
-経路世代・ウェイポイント・位置の変更、または新しい `manual_start=true` の受信により更新する。
+経路世代・ウェイポイント・位置・姿勢の変更、または新しい `manual_start=true` の受信により更新する。
 `manual_start_stamp` は follower が最後に true を受信した ROS 時刻を保持する。初期値は0で、false では変更しない。
 これらにより navigator は通信の復帰と利用者の新しい開始操作を区別する。
 
@@ -71,6 +72,10 @@ ros2 launch route_follower route_follower.launch.py \
 | 名称 | 型 | 既定値 | 概要 |
 |------|----|--------|------|
 | `arrival_threshold` | double | `0.6` | Waypoint 到達判定距離[m]。 |
+| `stop_alignment_yaw_tolerance_rad` | double | `0.10` | 停止点の登録方位への許容誤差[rad]。正かつpi未満の有限値。起動後変更不可。navigator側の同名設定と揃える。 |
+| `stop_alignment_linear_speed_tolerance_mps` | double | `0.03` | 停止方位合わせの停止確認に使う並進速度上限[m/s]、境界を含まない。正の有限値、起動後変更不可。navigator側の同名設定と揃える。 |
+| `stop_alignment_angular_speed_tolerance_rps` | double | `0.03` | 停止方位合わせの停止確認に使う角速度上限[rad/s]、境界を含まない。正の有限値、起動後変更不可。 |
+| `stop_alignment_stop_hold_sec` | double | `2.0` | 並進・角速度がともに上限未満であることを連続確認する時間[s]。正の有限値、起動後変更不可。 |
 | `control_rate_hz` | double | `20.0` | `FollowerCore.tick()` を呼ぶ周期[Hz]。0 以下の場合は 20Hz に補正。 |
 | `resend_interval_sec` | double | `1.0` | `/active_target` 再送周期[s]。0 以下の場合は 1.0 秒に補正。 |
 | `start_immediately` | bool | `true`（YAML は `false`） | 通常ルート受信後に自動で RUNNING へ遷移するか。`require_manual_start=true` は新しい開始を待つ。 |
@@ -122,7 +127,8 @@ Coreの回避幅は `avoid_min_offset_m=0.35`、`avoid_max_offset_m=5.0`、
 |------|------|
 | `IDLE` | ルート未適用、または明示開始待ち。`start_immediately=false` および `require_manual_start=true` は新しいmanual_startを待つ。 |
 | `RUNNING` | 通常追従中。 |
-| `WAITING_STOP` | 停止属性のある点に到達して待機。manual_startで再開し、信号停止はsig_recog=1でも再開。 |
+| `ALIGNING_STOP` | 停止半径内で並進を止め、停止点の登録方位へその場旋回する。 |
+| `WAITING_STOP` | 停止点の方位合わせと車輪停止確認の後に待機。待機開始後のmanual_startで再開し、信号停止はsig_recog=1でも再開。 |
 | `STAGNATION_DETECTED` | 滞留検知後の判断中。AI助言待ちでは複数周期続き、走行目標は無効とする。 |
 | `WAITING_OBSTACLE` | AI助言による移動障害の通過待ち。前方が空けば通常追従へ、期限後は回避または再計画へ進む。 |
 | `AVOIDING` | 回避サブゴール（横オフセットなど）を実行中。 |
@@ -136,11 +142,67 @@ Coreの回避幅は `avoid_min_offset_m=0.35`、`avoid_max_offset_m=5.0`、
 3. 応答のうち挙動へ反映するのは `DECISION_FAILED` のみで、`notify_reroute_failed()` を呼び出し `ERROR` へ遷移してオペレータ介入を要求する。
 4. それ以外の `decision_code` と `offset_hint` はログに出すだけで追従判断に使わない。再開は `route_manager` が新しい `/active_route` を配信することで成立する。
 
+## 停止点での方位合わせ
+
+停止線・信号停止点の到達半径に入ると、その時点の自己位置XYを目標に固定し、
+停止ウェイポイントに登録されたyawへ向きを合わせる。隣接点が密集した経路でも
+登録方位を維持するため、次点への方角は用いない。navigatorは並進指令をゼロにし、
+実測並進速度が0.03 m/s以下になってから旋回する。
+
+方位誤差が0.10 rad（約5.7度）以内、かつ車輪の並進速度0.03 m/s未満・角速度0.03 rad/s未満を
+2秒連続で確認すると `WAITING_STOP` へ進み、信号停止点では `recog_flag=1` にする。
+車輪オドメトリには計測時刻・受信間隔とも0.5秒以内を要求する。最初から向きが合っていても
+停止確認を省略しない。方位合わせ中や待機への遷移周期に受けた青信号・開始入力は
+停止解除に持ち越さない。通信異常からの手動復帰に使う受信時刻は保持する。
+待機中に誤差が許容値の1.5倍を超えると再度方位を合わせる。解除入力がある周期は
+通常の許容値で検査し、外れていれば入力を破棄して方位合わせへ戻る。
+待機中に車輪が動いた場合やオドメトリが途絶した場合も、解除入力を破棄して方位合わせへ戻る。
+この停止確認窓は滞留検出用の低速判定から独立している。
+
+待機・方位合わせ中の経路更新では、ラベル・停止座標・停止属性が同じ停止点なら現在位置で
+新しい登録方位に合わせ直す。座標や属性の変更、別の点への切り替えでは `IDLE` で新しい開始操作を待つ。
+`require_manual_start=true` は同じ停止点でも開始操作を要求する。
+停止中の経路変更で開始待ちに入った場合、後続の経路更新だけではその要求を解除しない。
+
+自己位置の非有限値や不正な四元数は進捗判定に使わず、目標を無効にして解除入力を破棄する。
+方位合わせ・信号待ち中なら方位合わせ状態で保持し、正常な自己位置を受けてから再評価する。
+navigator側の入力異常による停止からの復帰には、新しい手動開始が必要になる。
+
+## 停止点を越える回避の抑止
+
+局所回避では、未解除の最初の停止点を境界とし、経路の進入方向に対して停止点より先へ
+出る候補を拒否する。候補の総移動距離と到達半径で届く近傍の停止点だけを対象にし、
+現在位置と2つのサブゴールを検査する。AI助言にも同じ制約を適用し、別側の候補も不可なら
+`no_space` で再計画待ちに入る。managerは停止属性のある現在点の自動更新・shift・skipを拒否する。
+
+この境界は経路から求めた車体中心の計画上の制約で、実測停止線や車体全体の旋回領域ではない。
+方位合わせ・停止境界・入力途絶は単体試験と実コールバックの結合試験で確認する。
+実follower・navigator・managerと同梱の運動学シミュレータを隔離DDSで接続し、
+方位収束、車輪停止確認、先行解除入力の破棄、停止境界での回避・経路更新の拒否も確認する。
+実機での制動距離、旋回時の周囲との離隔、カメラに信号が入ることは未検証である。
+
 ## 動作確認手順
 1. `route_manager` を起動し、`/active_route` と `/report_stuck` が利用可能な状態にする。
 2. 車輪オドメトリが `/ypspur_ros/odom` に配信されていることを確認する。別名の場合は `odom_topic` を指定する。本ノードを起動後、`ros2 topic echo /follower_state` で状態遷移を監視する。
 3. `/manual_start` に `std_msgs/Bool data:true` を Publish し、`WAITING_STOP` から再開できることを確認する。
 4. `/report_stuck` を `ros2 service call` 等で模擬し、`decision_code` に応じたログと状態変化を確認する。
+
+### 隔離シミュレータでの自動確認
+
+停止方位合わせの自動シミュレーション試験は、ワークスペースルートから実行する。
+ROS依存、pytest環境、Linuxの `unshare`・`ip` とユーザー名前空間が必要である。
+子プロセスのnetwork・IPC名前空間、DDS domain、トピック名を隔離し、実機driverは起動しない。
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+python -m pytest -q src/route_follower/tests/test_stop_heading_simulator.py \
+  src/route_follower/tests/test_stop_boundary_simulator.py
+```
+
+観測CSV・判定JSON・ログはpytestの一時ディレクトリへ保存する。
+`STOP_HEADING_SIM_OUTPUT` で保存先を指定できる。障害物試験は記録経路と模擬ヒントを使い、
+実際のLiDAR認識や衝突形状は再現しない。
 
 ## 停止と回避開始の判定
 
@@ -164,7 +226,8 @@ AI助言の先行要求も同じ車輪停止判定を使う。実機での回避
 
 ## 停止・回避の制約
 
-WAITING_STOPやFINISHEDは位置・状態の判定であり、実測速度ゼロの確認結果ではありません。
+WAITING_STOPは位置・方位と車輪速度の閾値による停止確認、FINISHEDは経路進捗の判定です。
+停止確認は実測速度の厳密なゼロや実機での停止精度を保証するものではありません。
 非走行状態では `target_valid=false` を配信し、navigator は保持目標と制御積分を破棄してゼロ指令を出力します。
 通信途絶も navigator の期限監視で目標を失効させ、通信の復帰だけでは再始動しません。
 利用者は状態通知の復帰を確認してから、新しい `manual_start=true` で再開します。

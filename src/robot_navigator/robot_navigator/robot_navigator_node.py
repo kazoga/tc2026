@@ -84,6 +84,8 @@ class RobotNavigator(Node):
         self.declare_parameter('pos_tol', 0.5)
         self.declare_parameter('pos_tol_exit_margin', 0.2)
         self.declare_parameter('ang_tol', 0.25)
+        self.declare_parameter('stop_alignment_yaw_tolerance_rad', 0.10, immutable)
+        self.declare_parameter('stop_alignment_linear_speed_tolerance_mps', 0.03, immutable)
         self.declare_parameter('control_rate_hz', 20.0)
         self.declare_parameter('pose_timeout_sec', 1.0)
         self.declare_parameter('odom_timeout_sec', 1.0)
@@ -120,6 +122,16 @@ class RobotNavigator(Node):
             self.get_logger().warn('pos_tol_exit_margin が負値のため 0 に切り上げます。')
             self.pos_tol_exit_margin = 0.0
         self.ang_tol: float = float(self.get_parameter('ang_tol').value)
+        self.stop_alignment_yaw_tolerance_rad = float(
+            self.get_parameter('stop_alignment_yaw_tolerance_rad').value)
+        self.stop_alignment_linear_speed_tolerance_mps = float(
+            self.get_parameter('stop_alignment_linear_speed_tolerance_mps').value)
+        if not (math.isfinite(self.stop_alignment_yaw_tolerance_rad)
+                and 0.0 < self.stop_alignment_yaw_tolerance_rad < math.pi):
+            raise ValueError('stop_alignment_yaw_tolerance_radは0より大きくπ未満の有限値が必要')
+        if not (math.isfinite(self.stop_alignment_linear_speed_tolerance_mps)
+                and self.stop_alignment_linear_speed_tolerance_mps > 0.0):
+            raise ValueError('stop_alignment_linear_speed_tolerance_mpsは正の有限値が必要')
         self.control_rate_hz: float = float(self.get_parameter('control_rate_hz').value)
         self.max_decel_v = float(self.get_parameter('max_decel_v').value)
         self.braking_delay_sec = float(self.get_parameter('braking_delay_sec').value)
@@ -187,6 +199,7 @@ class RobotNavigator(Node):
         self.current_pose: Optional[Pose] = None
         self.current_velocity: Optional[Twist] = None
         self.current_goal: Optional[Pose] = None
+        self._follower_control_state: str = ''
         self._resume_target_gate = ResumeTargetGate()
         self._target_guard = TargetGuard(float(self.get_parameter('follower_timeout_sec').value))
         self.obstacle_distance: Optional[float] = None
@@ -313,13 +326,39 @@ class RobotNavigator(Node):
     # -------------------- コールバック群 --------------------
     def on_odom(self, msg: Odometry) -> None:
         """/odom から現在速度を保持する。"""
-        self.current_velocity = msg.twist.twist
+        velocity = msg.twist.twist
+        if not all(math.isfinite(v) for v in (
+                velocity.linear.x, velocity.linear.y, velocity.linear.z,
+                velocity.angular.x, velocity.angular.y, velocity.angular.z)):
+            RobotNavigator._reject_motion_input(self, 'odom')
+            return
+        self.current_velocity = velocity
         self.input_watchdog.receive('odom', self._input_time_seconds())
 
     def on_pose_enu(self, msg: PoseWithCovarianceStamped) -> None:
         """/localization/pose_enu から現在姿勢（Pose）を保持する。"""
-        self.current_pose = msg.pose.pose
+        pose = msg.pose.pose
+        p, q = pose.position, pose.orientation
+        if (not all(math.isfinite(v) for v in (p.x, p.y, p.z, q.x, q.y, q.z, q.w))
+                or abs(q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w - 1.0) > 1e-3):
+            RobotNavigator._reject_motion_input(self, 'pose')
+            return
+        self.current_pose = pose
         self.input_watchdog.receive('pose', self._input_time_seconds())
+
+    def _reject_motion_input(self, name: str) -> None:
+        """不正な自己位置・速度を欠測として扱い、走行許可後は明示復旧を要求する。"""
+        self.input_watchdog.last_received.pop(name, None)
+        if name == 'pose':
+            self.current_pose = None
+        else:
+            self.current_velocity = None
+        if self._target_guard.ever_authorized:
+            ros_now = self.get_clock().now().nanoseconds * 1e-9
+            self._target_guard.fault('input_invalid', ros_now)
+        RobotNavigator._invalidate_goal(self, 'input_invalid')
+        self.get_logger().warn(
+            f'{name}の不正な値を受信したため停止します', throttle_duration_sec=2.0)
 
     def _accept_follower_target(self, msg: PoseStamped) -> None:
         """有効性検査済みのfollower目標を保持し、指令変更時に制御器を初期化する。"""
@@ -397,12 +436,18 @@ class RobotNavigator(Node):
         if not accepted:
             RobotNavigator._invalidate_goal(self, self._target_guard.reason)
             return
+        if getattr(self, '_follower_control_state', '') != msg.state:
+            # 同じ目標stampでも、位置追従と停止点の旋回では制御履歴を共有しない。
+            self.integral_w = self.prev_yaw_error = 0.0
+            self._within_goal_pos_tolerance = self._within_goal_ang_tolerance = False
+        self._follower_control_state = msg.state
         self._resume_target_gate.update_follower(msg.route_version, msg.state)
         RobotNavigator._accept_follower_target(self, target)
 
     def _invalidate_goal(self, reason: str) -> None:
         """残留目標・制御積分・到達判定を破棄し、ゼロ速度を報告する。"""
         self.current_goal = None
+        self._follower_control_state = ''
         self._last_goal_stamp = None
         self._road_block_release_candidate_sequence = None
         self._road_block_release_candidate_stamp = None
@@ -566,7 +611,9 @@ class RobotNavigator(Node):
         self.cmd_pub.publish(cmd_vel)
         RobotNavigator.publish_control_status(self, cmd_vel,
             'obstacle_stop' if dbg['obstacle_stop'] else
-            'target_reached' if dbg['target_reached'] else 'tracking')
+            'aligning_stop' if dbg['aligning_stop'] else
+            'target_reached' if dbg['target_reached'] else 'tracking',
+            'braking' if dbg['alignment_braking'] else '')
 
         # 前回のcmd_velを保存（odometryがない場合の代替用）
         self.prev_cmd_vel = cmd_vel
@@ -697,7 +744,8 @@ class RobotNavigator(Node):
             target_yaw = self.quaternion_to_yaw(self.current_goal.orientation)
             bearing = math.atan2(goal_pos.y - pose_pos.y, goal_pos.x - pose_pos.x)
             yaw_error = self.normalize_angle(bearing - current_yaw)
-            if distance <= self.pos_tol:
+            if (distance <= self.pos_tol
+                    or self._follower_control_state == 'ALIGNING_STOP'):
                 yaw_error = self.normalize_angle(target_yaw - current_yaw)
 
             angle_error_deg = math.degrees(yaw_error)
@@ -775,8 +823,12 @@ class RobotNavigator(Node):
         dx = tx - cx
         dy = ty - cy
         distance_error = math.hypot(dx, dy)
+        aligning_stop = getattr(self, '_follower_control_state', '') == 'ALIGNING_STOP'
+        yaw_tolerance = (self.stop_alignment_yaw_tolerance_rad
+                         if aligning_stop else self.ang_tol)
 
-        if not self._within_goal_pos_tolerance and distance_error <= self.pos_tol:
+        if (not aligning_stop and not self._within_goal_pos_tolerance
+                and distance_error <= self.pos_tol):
             # 位置許容内に初めて入ったタイミングでフラグを設定する。
             # フラグの解除は新しい有効なfollower目標を受信した際にのみ行う。
             self._within_goal_pos_tolerance = True
@@ -785,7 +837,8 @@ class RobotNavigator(Node):
         # 旧ROS1実装同様、位置到達前に目標姿勢のヨー角を使うと、
         # ゴールを通過した際に進行方向を維持したまま離脱してしまう。
         target_bearing = math.atan2(dy, dx)
-        within_pos_tolerance = self._within_goal_pos_tolerance
+        # ALIGNING_STOPの位置は停止時の固定anchor。位置ずれを直進で補正しない。
+        within_pos_tolerance = aligning_stop or self._within_goal_pos_tolerance
         if within_pos_tolerance:
             yaw_error = self.normalize_angle(target_yaw - current_yaw)
         else:
@@ -794,8 +847,9 @@ class RobotNavigator(Node):
 
         if (
             within_pos_tolerance
+            and not aligning_stop
             and not self._within_goal_ang_tolerance
-            and abs(yaw_error) <= self.ang_tol
+            and abs(yaw_error) <= yaw_tolerance
         ):
             # 位置許容内で姿勢誤差も許容範囲に入ったタイミングでフラグを設定する。
             # フラグの解除は新しい有効なfollower目標を受信した際にのみ行う。
@@ -863,10 +917,10 @@ class RobotNavigator(Node):
             obstacle_limited_stop = (not within_pos_tolerance and v_scaled == 0.0
                                      and (before_obstacle_limit > 0.0 or
                                           self.obstacle_distance <= self.min_obstacle_distance))
-            if v_scaled == 0.0 and abs(yaw_error) <= self.ang_tol:
+            if v_scaled == 0.0 and abs(yaw_error) <= yaw_tolerance:
                 w_desired = 0.0
 
-        if self._within_goal_ang_tolerance:
+        if self._within_goal_ang_tolerance and not aligning_stop:
             # 位置許容内で角度許容に入った後のみ角速度を停止する。
             # 障害物検知での停止など、位置許容外のケースには影響しない。
             w_desired = 0.0
@@ -876,10 +930,20 @@ class RobotNavigator(Node):
         v_scaled = max(0.0, min(self.max_v, v_scaled))
 
         # ゴール到達判定（位置・角度の両方）
-        if within_pos_tolerance and abs(yaw_error) <= self.ang_tol:
+        if within_pos_tolerance and abs(yaw_error) <= yaw_tolerance:
             v_scaled = 0.0
             w_desired = 0.0
             self.integral_w = 0.0
+
+        alignment_braking = (
+            aligning_stop and (not math.isfinite(v_current)
+                              or abs(v_current) > self.stop_alignment_linear_speed_tolerance_mps))
+        if aligning_stop:
+            v_scaled = 0.0
+            if alignment_braking:
+                # 停止半径に入った直後の残存直進を制動してから、その場旋回する。
+                w_desired = 0.0
+                self.integral_w = self.prev_yaw_error = 0.0
 
         # 出力メッセージ作成
         cmd = Twist()
@@ -898,7 +962,9 @@ class RobotNavigator(Node):
             'v_desired_scaled': float(v_scaled),
             'obstacle_distance': (None if self.obstacle_distance is None else float(self.obstacle_distance)),
             'obstacle_stop': bool(obstacle_limited_stop and abs(w_desired) < 1e-6),
-            'target_reached': bool(within_pos_tolerance and abs(yaw_error) <= self.ang_tol),
+            'target_reached': bool(within_pos_tolerance and abs(yaw_error) <= yaw_tolerance),
+            'aligning_stop': aligning_stop,
+            'alignment_braking': alignment_braking,
         }
         return cmd, dbg
 

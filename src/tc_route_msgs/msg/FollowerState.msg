@@ -30,7 +30,8 @@ float32 left_offset_m            # ObstacleAvoidanceHint サンプルの左オ�
 float32 right_offset_m           # ObstacleAvoidanceHint サンプルの右オフセット中央値 [m]
 
 # 同一周期の状態・経路世代と対応する走行目標。
-# target_validはRUNNING/AVOIDINGで目標を持つ場合だけtrue。
+# target_validはRUNNING/AVOIDING/ALIGNING_STOPで目標を持つ場合だけtrue。
+# ALIGNING_STOPは停止点の方位合わせであり、目標XYへ向かう並進は禁止。
 # header.stampはheartbeatの発行時刻、target.header.stampは指令発行時刻。
 bool target_valid
 geometry_msgs/PoseStamped target

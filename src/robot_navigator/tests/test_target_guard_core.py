@@ -68,7 +68,7 @@ def test_unchanged_long_segment_target_renews_with_heartbeat():
     assert not guard.recovery_required
 
 
-@pytest.mark.parametrize('state', ['RUNNING', 'AVOIDING'])
+@pytest.mark.parametrize('state', ['RUNNING', 'AVOIDING', 'ALIGNING_STOP'])
 def test_moving_states_can_authorize_target(state):
     guard = running()
     assert sample(guard, 10.1, state=state)
@@ -200,3 +200,15 @@ def test_future_manual_ack_cannot_authorize_resume():
     assert not sample(guard, 10.2)
     assert not sample(guard, 10.3, target_stamp=10.25, manual_start_stamp=11.)
     assert guard.recovery_required
+
+
+def test_alignment_timeout_requires_post_recovery_manual_start_and_fresh_target():
+    guard = running()
+    assert sample(guard, 10.1, state='ALIGNING_STOP')
+    assert not guard.expire(11.2, 11.2)
+    assert not sample(guard, 11.3, state='ALIGNING_STOP',
+                      manual_start_stamp=11.25, target_stamp=11.25)
+    assert guard.reason == 'manual_resume_required'
+    assert sample(guard, 11.5, state='ALIGNING_STOP',
+                  manual_start_stamp=11.4, target_stamp=11.45)
+    assert guard.valid and not guard.recovery_required

@@ -32,6 +32,16 @@ def test_select_preserves_route_and_rejects_late_progress(core):
     assert core.current_status == 'idle'
 
 
+def test_selected_stop_alignment_marks_route_as_started(core):
+    result = core.run_async(core.select_start(100, 1, lambda *a: '')).result(2)
+    assert result.success and core.current_status == 'idle'
+    update = FollowerStateUpdate(route_version=101, state='ALIGNING_STOP',
+                                 active_waypoint_index=1, active_waypoint_label='stop')
+    assert core.run_async(core.on_follower_state_update(update)).result(2).success
+    assert core.current_status == 'running'
+    assert core.route_model.current_index == 1
+
+
 @pytest.mark.parametrize('version,index,reason', [(99, 1, ''), (100, -1, ''), (100, 2, ''), (100, 0, 'moving')])
 def test_reject_without_mutation(core, version, index, reason):
     original = core.route_model

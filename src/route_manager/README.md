@@ -115,7 +115,7 @@ skip / road_blocked_fixed / failed / start_selected / task_a_failed_exit）を�
 以降の `/report_stuck` を受け付けません。詳細は
 [詳細設計](docs/route_manager_詳細設計書.md)の 6.4 節を参照してください。
 
-開始点選択後はFSMが `ACTIVE`、公開状態は `idle` で待機し、同じ世代のfollowerの `RUNNING` を受けて `running` にする。
+開始点選択後はFSMが `ACTIVE`、公開状態は `idle` で待機し、同じ世代のfollowerの `RUNNING` または `ALIGNING_STOP` を受けて `running` にする。
 
 `route_manager` は起動直後に初期ルートを要求します。通常ルートの開始タイミングは
 `route_follower` の `start_immediately` が決めます。開始点を選択したルートは
@@ -123,14 +123,21 @@ skip / road_blocked_fixed / failed / start_selected / task_a_failed_exit）を�
 
 ### `/report_stuck` に対する再計画フロー
 1. Core が滞留報告を受理し、ルートバージョン・現在 index・滞留理由を検証する。
+   現在点が `line_stop` または `signal_stop` なら `stop_waypoint_blocked` で失敗を返し、
+   経路を変更・再配信せず `holding` にする。停止点の解除前に自動更新・shift・skipを行わない。
 2. 通常の可変区間では `/update_route` を試す。固定区間ではplanner更新を省略する。
 3. `/update_route` が失敗した場合は、現在 waypoint 自体を `offset_step_max_m` を上限として横へずらした経路を生成する（shift）。滞留理由が `front_blocked`・`avoidance_failed`・列挙外の場合のみ試す。
-4. それでも走行不能な場合は現在 index を次へ進めた経路を再配信する（skip）。waypoint の配列は変えず、1 つの経路につき 1 回まで、`not_skip` の点では行わない。
+4. それでも走行不能な場合は現在 index を次へ進めた経路を再配信する（skip）。waypoint の配列は変えず、1 つの経路につき 1 回まで、`not_skip` または停止属性のある点では行わない。
 5. すべて失敗した場合は `decision_code=FAILED` とし、`note` に原因を格納する。
 6. `offset_hint` には shift の横ずれ量（m、左は負）を設定する。follower はこの値を記録するだけで、追従判断には使わない。
 
-`ROAD_BLOCKED` は別分岐で、固定区間は現行経路を再配信し、可変区間はplanner再計画だけを試します。
+停止属性のない現在点の `ROAD_BLOCKED` は別分岐で、固定区間は現行経路を再配信し、可変区間はplanner再計画だけを試します。
 この場合はshift／skipを行いません。[詳細設計](docs/route_manager_詳細設計書.md)を参照してください。
+
+停止点で失敗した場合はfollowerが `ERROR` になり、操作者による周囲・停止点の確認と、
+開始点の明示設定・新しい開始操作が必要になる。停止点の自動変更拒否はCore試験に加え、
+実follower・navigator・managerと同梱simulatorの隔離DDS試験で確認する。
+実機での復帰操作は未検証である。
 
 ## 動作確認手順
 1. `route_planner` を起動し、`/get_route` `/update_route` サービスが利用可能であることを確認する。

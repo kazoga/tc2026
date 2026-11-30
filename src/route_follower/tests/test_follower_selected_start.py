@@ -3,7 +3,7 @@ from route_follower.follower_core import FollowerCore, FollowerStatus, Pose, Rou
 
 
 @pytest.mark.parametrize('state', list(FollowerStatus))
-def test_select_start_resets_every_state_and_discards_old_start(state):
+def test_select_start_resets_every_state_and_discards_old_start(state, stop_clock):
     core = FollowerCore()
     core.status = state
     core.start_immediately = True
@@ -19,6 +19,7 @@ def test_select_start_resets_every_state_and_discards_old_start(state):
     core.update_control_inputs(manual_start=True)
     assert core.tick().target_pose == Pose(4, 0)
     core.update_pose(Pose(4, 0))
+    stop_clock.settle(core)
     core.tick()
     assert core.status == FollowerStatus.WAITING_STOP
     assert core.index == 1  # 選択点の停止属性を飛ばさない
