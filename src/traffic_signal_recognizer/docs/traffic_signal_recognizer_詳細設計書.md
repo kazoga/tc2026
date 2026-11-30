@@ -19,8 +19,11 @@ YOLO モデルのロードと画像推論は `yolo_detector` に任せ、本パ�
 | `/sig_recog` | `std_msgs/msg/Int32` | Publish | 信号認識結果。`1=GO`, `2=STOP` を既定とする。 |
 | `/perception/traffic_signal/overlay` | `tc_perception_msgs/msg/PerceptionOverlay` | Publish | 検出矩形と判定結果。表示側が画像へ重畳するために使う。 |
 
-`route_follower` は signal stop ウェイポイントで `/recog_flag=1` を publish し、`/sig_recog==1`
-を受信すると停止解除可能と判断する。本ノードはこの運用契約を ROS 2 内で満たす。
+`route_follower` はsignal stopウェイポイントの登録方位合わせと車輪停止確認を終え、
+`WAITING_STOP` の間だけ `/recog_flag=1` をpublishする。待機後の `/sig_recog==1` を
+方位・停止条件と併せて停止解除に使う。走行側の条件は
+[停止点での方位合わせ](../../route_follower/README.md#停止点での方位合わせ)を参照する。
+本ノードは有効化中の信号判定を担い、車体の方位や停止完了を判定しない。
 フロントカメラは 1 台のみであり、認識ノードごとに重畳画像を配信すると同一フレームの
 画像が複数系統流れる。判定ノードは認識データを送り、表示側は `/usb_cam/image_raw` を共用する。
 YOLO自体の確認用detection_imageは別途配信される。

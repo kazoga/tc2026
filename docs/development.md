@@ -99,7 +99,10 @@ unshare -Urn bash -c 'ip link set lo up; exec python tools/evaluate_task_a_simul
 unshare -Urn bash -c 'ip link set lo up; exec python tools/evaluate_task_a_simulation.py --case exit_recovery --domain 199 --output log/codex/task_a_exit'
 ```
 
-`normal` はE04で待機・明示再開し、G→O2→O11→O2→G→WP0739の順に進むことを検査する。
+対象は補正前の固定CSVを持つ `tsukuba2026_5m` で、採用経路r005そのものの走行評価ではない。
+`normal` はE04の明示再開、G・O2を各2回とO11を1回追従したこと、FINISHEDへの到達を合格条件とする。
+現行グラフはO13も経由するが、このスクリプトの合格条件はO13や公式CP通過線との交差を検査しない。
+計画経路のO11・O13間の通過は `src/route_planner/tests/test_tsukuba2026_route.py` で確認する。
 `exit_recovery` はG付近で車体への指令をゼロに固定し、出口復帰で旧目標が解除されること、
 再開前の3秒間の指令がゼロであること、明示再開後に固定後半だけを走ることを検査する。
 制限時間は既定700秒。結果は`result.json`、状態遷移は`telemetry.jsonl`、速度・目標との偏差は

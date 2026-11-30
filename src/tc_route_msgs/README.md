@@ -94,7 +94,8 @@ followerの受信・発行期限切れを示す `follower_timeout` とする。
 
 `FollowerState` はnavigatorの走行目標を認可する制御入力である。`header.stamp` は各周期の
 発行時刻、`target.header.stamp` は目標指令の発行時刻であり、同じ目標の継続中は後者を保つ。
-`target_valid` は `RUNNING` / `AVOIDING` で目標がある場合だけtrueとする。
+`target_valid` は `RUNNING` / `AVOIDING` / `ALIGNING_STOP` で目標がある場合だけtrueとする。
+`ALIGNING_STOP` の目標は停止点の登録方位への旋回専用で、navigatorは目標XYへの並進を行わない。
 目標のframeは対応する `Route.header.frame_id` と一致させる。
 `manual_start_stamp` はfollowerが最後に `manual_start=true` を受け取ったROS時刻で、
 未受信なら0とする。同じ地点への再開でも、新しい開始受理時刻以降の目標stampを発行する。

@@ -71,6 +71,8 @@ LLH と ENU の変換式および投影原点は
 `obstacle_route_sim/<形状>_w<幅>` を持つ。本走行コースの既定カードは
 [間引き版](../routes/tsukuba2026_5m/README.md)を使い、
 [密な原本](../routes/tsukuba2026/README.md)は `*_dense.yaml` のカードで選ぶ。
+実機ICPプリセットはカードと別に保存経路を指定し、標準は
+[採用経路r005](../routes/tsukuba2026_r005/README.md)と対応地図を使う。
 両方とも課題A非対応は2つの固定ブロックを連結し、課題A対応はその間へ可変ブロックを挟む。
 `obstacle_route_sim` 配下は障害物回避の
 シミュレーション用で、直線・クランク・S 字の 3 形状と通行幅 2 / 3 / 5 m の組み合わせである。

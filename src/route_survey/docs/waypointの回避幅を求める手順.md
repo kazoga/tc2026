@@ -338,11 +338,14 @@ cp <out>/route_with_widths/fixed/waypoints.csv <session>/routes/fixed/waypoints.
 ros2 run icart_bringup run_session --session <session>/session.yaml --environment simulation
 ```
 
-`route_follower` は `line_is_stop` の waypoint で `WAITING_STOP` に入り、`manual_start`
-による解除を待つ。UIを使わない場合は `manual_start` を一定間隔で送り続ける。
+`route_follower` は `line_is_stop` のwaypointの到達半径内で登録方位へ向きを合わせ、
+車輪停止確認が成立してから `WAITING_STOP` に入り、待機後の新しい `manual_start` による解除を待つ。
+UIを使わない場合は、`follower_state` の待機状態を確認してから次を1回送る。
+方位合わせ中の入力は停止解除に持ち越さない。条件は
+[停止点での方位合わせ](../../route_follower/README.md#停止点での方位合わせ)を参照する。
 
 ```bash
-ros2 topic pub -r 1 /manual_start std_msgs/msg/Bool "{data: true}"
+ros2 topic pub --once /manual_start std_msgs/msg/Bool "{data: true}"
 ```
 
 記録した bag は次で集計する。経路は走行時と同じ `projection.yaml` でENUへ直すため、
