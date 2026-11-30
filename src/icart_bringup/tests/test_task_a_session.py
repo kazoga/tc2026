@@ -99,14 +99,16 @@ def test_session_snapshot_preserves_a_topology_stops_and_order(a_recorded, tmp_p
     labels = [wp.label for wp in route.waypoints]
     if enabled:
         assert [block['type'] for block in builder.blocks] == ['fixed', 'variable', 'fixed']
-        assert builder.blocks[1]['checkpoints'] == ['O11']
-        assert labels.count('G') == 2 and labels.count('O11') == 1
+        assert builder.blocks[1]['checkpoints'] == ['O11', 'O13']
+        assert labels.count('G') == 2 and labels.count('O11') == labels.count('O13') == 1
+        sequence = [label for label in labels if label in ('O11', 'O13')]
+        assert sequence == ['O13', 'O11']
         assert labels.index('E04') < labels.index('G') < labels.index('O11') < len(labels)-1-labels[::-1].index('G') < labels.index('WP0739')
         assert session['task_a_entry_label'] == 'E04'
         assert session['task_a_exit_label'] == 'WP0739'
         assert (output/'routes/variable/nodes.csv').is_file()
         assert (output/'routes/variable/edges.csv').is_file()
-        assert len(list((output/'routes/variable/segments').glob('*.csv'))) == 16
+        assert len(list((output/'routes/variable/segments').glob('*.csv'))) == 13
     else:
         assert len(route.waypoints) == 1525
         assert 'G' not in labels and 'O11' not in labels

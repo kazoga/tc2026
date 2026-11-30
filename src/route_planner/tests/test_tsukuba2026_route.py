@@ -155,6 +155,17 @@ def test_task_a_route_inserts_variable_block_without_copying_csv(
     assert not any(wp.segment_is_fixed for wp in section[1:-1])
 
 
+def test_task_a_nominal_route_traverses_checkpoint_edge(task_a_waypoints: list) -> None:
+    """公式CPの両側を訪れるだけでなく、O11-O13の区間を実際に通る。"""
+
+    labels = [wp.label for wp in task_a_waypoints]
+    assert "O13" in labels
+    node_labels = {"G", "O2", "O3", "O4", "O5", "O8", "O9", "O10", "O11", "O12", "O13"}
+    sequence = [label for label in labels if label in node_labels]
+    assert any({a, b} == {"O11", "O13"} for a, b in zip(sequence, sequence[1:]))
+    assert sequence[0] == sequence[-1] == "G"
+
+
 def test_task_a_section_starts_at_the_split_point() -> None:
     """課題A区間の入口が分割点と同じ位置にあり、そこで左折する."""
 

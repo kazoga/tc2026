@@ -61,14 +61,23 @@ python3 -m pytest src/route_planner/tests/test_tsukuba2026_route.py
 `route_config_task_a.yaml` は、同じ `fixed/part1.csv` と `fixed/part2.csv` の間に、
 市役所職員駐車場3の通路網を可変ブロックとして挟む。経路CSVは複製しない。
 
-- 通路網: `variable/nodes.csv`（13ノード）、`variable/edges.csv`（16エッジ、総延長420 m）、
+- 通路網: `variable/nodes.csv`（11ノード）、`variable/edges.csv`（13エッジ、総延長約340 m）、
   `variable/segments/edge_<始点>_<終点>.csv`。いずれも
   `src/route_survey/tools/build_task_a_route.py` が
   [通路網の定義](../../../route_survey/params/tsukuba2026_task_a_graph.yaml)から生成する。
   手で編集せず、定義を直して作り直す。
+- 座標: 公式掲載のGoogle航空写真上で駐車区画の両端から通路中央を読み取り、
+  地理院写真への概略位置合わせから緯度経度へ変換した計画値である。
+  読み取り位置・変換条件は `route_survey/params/tsukuba2026_task_a_aerial_centerline.json` に保存する。
+  O6・O7は通路網に含まない。Gは通常コースとの接続点を保持する。
+  写真と点群の一律な平行移動は適用しない。写真の位置精度、当日の障害物、実機通行可否は未検証。
 - 進入と退出: 可変ブロックの `start` と `goal` はどちらもノード `G` で、分割点 `WP0738`
   と同じ位置にある。ロボットは歩道上のここで左折し、歩道と駐車場の境界から進入して、
-  チェックポイント `O11` を通り、同じ位置へ戻る。
+  指定通過点 `O11`・`O13` を通り、同じ位置へ戻る。
+  通常の探索経路は `G→O2→O3→O4→O8→O10→O12→O13→O11→O10→O8→O4→O3→O2→G` で、
+  O13→O11の区間が公式航空写真のCP通過線を横切る。
+  指定通過点は訪問順序の固定ではなく探索の必須訪問点である。CP区間そのものの封鎖時に、
+  再探索後の経路が公式CPを横切ることを強制する仕組みはない。
 - 回避幅: 課題A区間は左右とも1.5 mで、基準経路からの横移動量の上限を表す。
   通路幅や車体端の離隔を保証する値ではなく、実走行前に通路・車体形状との整合を確認する。
   実機の共通起動ではAI助言と `lidar_layer_slicer` は起動しない。層別観測による追加の上限制限は、
@@ -78,7 +87,7 @@ python3 -m pytest src/route_planner/tests/test_tsukuba2026_route.py
   `route_manager` が `/update_route` を呼び、`route_planner` が封鎖エッジを除いて
   再探索する。可変ブロックであるため、看板の検出に依存しない。
 
-経路は3,997点になる。課題A区間は293点・215 mである。
+経路は4,036点になる。課題A区間は332点・約244 mである。
 
 **可変ブロックの探索には `networkx` が要る。** `package.xml` が `python3-networkx` を
 実行依存に挙げている。apt で入れていない環境では、`networkx` を持つ venv の
@@ -96,7 +105,7 @@ site-packages を `PYTHONPATH` へ通してから起動する。見つからな�
   `src/route_manager/params/tsukuba2026_dense.yaml`
 - 課題A対応: `src/route_planner/params/tsukuba2026_task_a_dense.yaml`、
   `src/route_manager/params/tsukuba2026_task_a_dense.yaml`。`route_manager` 側は
-  `checkpoint_labels` に `O11` を持つ
+  `checkpoint_labels` に `O11`・`O13` を持つ
 
 ```bash
 colcon build --packages-select route_planner route_manager

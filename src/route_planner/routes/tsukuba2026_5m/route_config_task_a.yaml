@@ -13,6 +13,7 @@ blocks:
   goal: G
   checkpoints:
   - O11
+  - O13
 - name: tsukuba2026_part2
   type: fixed
   segment_id: fixed/part2.csv

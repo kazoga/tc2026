@@ -1,0 +1,332 @@
+{
+  "schema": 1,
+  "date": "2026-11-30",
+  "purpose": "Aerial-based nominal aisle centerlines; not field-verified navigation accuracy.",
+  "source_image": {
+    "url": "https://tsukubachallenge.jp/2026/wp-content/uploads/parking_area_2026.jpg",
+    "width": 1093,
+    "height": 1064,
+    "sha256": "ea35515670e143c69fe4e73accdddb742c5d3ff79278a1420a3375e7303b371e",
+    "attribution": "Google / Tsukuba Challenge 2026 organizer"
+  },
+  "georeference": {
+    "reference": "https://maps.gsi.go.jp/development/ichiran.html",
+    "layer": "seamlessphoto",
+    "zoom": 18,
+    "mosaic_tile_origin": [
+      233073,
+      102863
+    ],
+    "official_to_gsi_pixel_affine": [
+      [
+        0.24233176312447952,
+        -0.01985749655170821,
+        221.94713745945893
+      ],
+      [
+        0.01985749655170821,
+        0.24233176312447952,
+        316.71899561797284
+      ]
+    ],
+    "control_points": [
+      [
+        [
+          326.0,
+          652.0
+        ],
+        [
+          288.0,
+          481.0
+        ]
+      ],
+      [
+        [
+          461.0,
+          651.0
+        ],
+        [
+          321.0,
+          483.0
+        ]
+      ],
+      [
+        [
+          598.0,
+          652.0
+        ],
+        [
+          355.0,
+          486.0
+        ]
+      ],
+      [
+        [
+          733.0,
+          652.0
+        ],
+        [
+          387.0,
+          489.0
+        ]
+      ],
+      [
+        [
+          326.0,
+          140.0
+        ],
+        [
+          297.0,
+          356.0
+        ]
+      ],
+      [
+        [
+          596.0,
+          258.0
+        ],
+        [
+          361.0,
+          391.0
+        ]
+      ],
+      [
+        [
+          731.0,
+          342.0
+        ],
+        [
+          392.0,
+          417.0
+        ]
+      ]
+    ],
+    "fit_rms_gsi_pixels": 1.3817249094438293,
+    "fit_is_absolute_accuracy": false,
+    "scan_alignment_correction_applied": false
+  },
+  "method": "Manual paired parking-row boundaries for straight aisles; center intersections and nominal curved-north-aisle junctions. Image registration is approximate.",
+  "representative_cross_sections_official_pixels": {
+    "entry": [
+      [
+        [
+          334,
+          750
+        ],
+        [
+          420,
+          750
+        ]
+      ],
+      [
+        [
+          338,
+          820
+        ],
+        [
+          420,
+          820
+        ]
+      ]
+    ],
+    "aisle_1": [
+      [
+        [
+          373,
+          250
+        ],
+        [
+          418,
+          250
+        ]
+      ],
+      [
+        [
+          373,
+          450
+        ],
+        [
+          419,
+          450
+        ]
+      ],
+      [
+        [
+          374,
+          620
+        ],
+        [
+          418,
+          620
+        ]
+      ]
+    ],
+    "aisle_2": [
+      [
+        [
+          503,
+          300
+        ],
+        [
+          559,
+          300
+        ]
+      ],
+      [
+        [
+          506,
+          450
+        ],
+        [
+          557,
+          450
+        ]
+      ],
+      [
+        [
+          506,
+          620
+        ],
+        [
+          559,
+          620
+        ]
+      ]
+    ],
+    "aisle_3": [
+      [
+        [
+          641,
+          400
+        ],
+        [
+          691,
+          400
+        ]
+      ],
+      [
+        [
+          640,
+          550
+        ],
+        [
+          692,
+          550
+        ]
+      ],
+      [
+        [
+          640,
+          620
+        ],
+        [
+          690,
+          620
+        ]
+      ]
+    ],
+    "aisle_4": [
+      [
+        [
+          781,
+          450
+        ],
+        [
+          830,
+          450
+        ]
+      ],
+      [
+        [
+          782,
+          600
+        ],
+        [
+          829,
+          600
+        ]
+      ]
+    ],
+    "cross_aisle": [
+      [
+        [
+          450,
+          650
+        ],
+        [
+          450,
+          694
+        ]
+      ],
+      [
+        [
+          600,
+          650
+        ],
+        [
+          600,
+          692
+        ]
+      ],
+      [
+        [
+          750,
+          651
+        ],
+        [
+          750,
+          695
+        ]
+      ]
+    ]
+  },
+  "control_nodes_official_pixels": {
+    "O2": [
+      378,
+      859
+    ],
+    "O3": [
+      378,
+      672
+    ],
+    "O4": [
+      396,
+      672
+    ],
+    "O5": [
+      396,
+      125
+    ],
+    "O8": [
+      532,
+      672
+    ],
+    "O9": [
+      532,
+      184
+    ],
+    "O10": [
+      666,
+      672
+    ],
+    "O11": [
+      666,
+      269
+    ],
+    "O12": [
+      806,
+      672
+    ],
+    "O13": [
+      806,
+      357
+    ]
+  },
+  "preserved_node": "G = WP0738",
+  "field_verified": false,
+  "checkpoint_sequence": [
+    "O11",
+    "O13"
+  ],
+  "official_checkpoint_note": "The nominal route visits both O11 and O13 and traverses their connecting edge across the official passage line."
+}
