@@ -644,9 +644,7 @@ class FollowerCore:
                 self.last_stagnation_reason = "wait_timeout"
                 self.log("[FollowerCore] Wait timeout -> start avoidance")
                 return FollowerOutput(self.last_target, self._make_state_dict())
-            self.last_stagnation_reason = "no_space"
-            self._enter_waiting_reroute()
-            return FollowerOutput(self.last_target, self._make_state_dict())
+            return self._keep_waiting_without_room()
 
         # --- 3) WAITING_REROUTE の解除・タイムアウト管理 ---
         if self.status == FollowerStatus.WAITING_REROUTE:
@@ -752,9 +750,7 @@ class FollowerCore:
                         self.status = FollowerStatus.AVOIDING
                         return FollowerOutput(self.last_target, self._make_state_dict())
 
-                    self.last_stagnation_reason = "no_space"
-                    self._enter_waiting_reroute()
-                    return FollowerOutput(self.last_target, self._make_state_dict())
+                    return self._keep_waiting_without_room()
 
             # 到達していないが滞留でもない → 目標の再提示（保険）
             return FollowerOutput(self.last_target, self._make_state_dict())
@@ -978,6 +974,22 @@ class FollowerCore:
         return FollowerOutput(self.last_target, self._make_state_dict())
 
     # ========================= 補助：滞留・回避・状態遷移 =========================
+    def _keep_waiting_without_room(self) -> FollowerOutput:
+        """回避の候補が無い場合、再経路を要求せず現在の目標のまま待機を続ける.
+
+        回避不成立（no_space）の再経路要求は route_manager で横ずらしの対象外であり、
+        固定経路では走行終了に直結する。幅 0 の横断歩道上で人や他のロボットに
+        止められた場合のように、障害物が動けば走行を再開できる場面を終了させない
+        ため、目標を変えずに RUNNING へ戻る。前方が空けば navigator がそのまま
+        追従を再開し、塞がったままなら次の滞留検知で回避を再評価する。
+        """
+        self.status = FollowerStatus.RUNNING
+        self.obstacle_wait_until = None
+        self.stagnation_hold_start = None
+        self.last_stagnation_reason = "no_space"
+        self.log("[FollowerCore] No avoidance candidate -> keep waiting at the current target")
+        return FollowerOutput(self.last_target, self._make_state_dict())
+
     def _enter_waiting_reroute(self) -> None:
         """WAITING_REROUTE へ遷移し待機窓をセット（Node側で /report_stuck を呼ぶ想定）"""
         self.status = FollowerStatus.WAITING_REROUTE
@@ -1034,7 +1046,14 @@ class FollowerCore:
     def _start_avoidance_sequence(self, wp: Waypoint, cur_pose: Pose,
                                   med_l: float, med_r: float,
                                   advice: Optional[AdviceDecision] = None) -> bool:
-        """Hint・WP・全体上限の最小値を守り、最低幅を満たす側だけでL字回避を作る。"""
+        """必要な横移動量が許容幅に収まる側を優先してL字回避を作る。
+
+        Hint は障害物を車幅帯の外へ出すのに必要な横移動量である。実行する横移動量は
+        必要量と最小オフセットの大きい方とし、WP幅・実測空き幅・大域上限の最小値に
+        収まる側を優先する。どちらの側も収まらない場合に限り、上限まで切り詰めた回避を
+        不足量の小さい側で試みる。固定経路では回避不成立の再経路要求が走行終了に直結する
+        ため、避けきれない可能性があっても回避を試みる方を選ぶ。
+        """
         try:
             minimum, maximum, forward_clearance, back_offset = self.validate_avoidance_parameters()
         except ValueError as error:
@@ -1045,32 +1064,40 @@ class FollowerCore:
 
         left_max, right_max = self._effective_side_limits(wp)
 
-        def pick_offset(hint_open: float, waypoint_limit: float) -> float:
-            if not all(math.isfinite(value) and value > 0.0 for value in (hint_open, waypoint_limit)):
-                return 0.0
-            allowed = min(hint_open, waypoint_limit, maximum)
-            return allowed if allowed >= minimum else 0.0
+        def side_range(need: float, side_limit: float) -> Optional[Tuple[float, float]]:
+            """実行できる横移動量の範囲 (下限, 上限) を返す。成立しない側は None."""
+            if not all(math.isfinite(value) and value > 0.0 for value in (need, side_limit)):
+                return None
+            lower = max(need, minimum)
+            upper = min(side_limit, maximum)
+            return (lower, upper) if lower <= upper else None
 
-        off_L = pick_offset(med_l, left_max)
-        off_R = pick_offset(med_r, right_max)
+        range_L = side_range(med_l, left_max)
+        range_R = side_range(med_r, right_max)
 
         options: List[Tuple[str, float]] = []
-        if off_L > 0.0:
-            options.append(("L", off_L))
-        if off_R > 0.0:
-            options.append(("R", off_R))
+        if range_L is not None:
+            options.append(("L", range_L[0]))
+        if range_R is not None:
+            options.append(("R", range_R[0]))
 
-        side_offset = self._offset_from_advice(advice, off_L, off_R)
+        side_offset = self._offset_from_advice(advice, range_L, range_R)
         if side_offset is not None:
             side, offset = side_offset
             self.log(f"[FollowerCore] Use AI advice for avoidance: side={side} "
                      f"offset={offset:.2f}m id={advice.request_id}")
-        else:
-            if not options:
-                return False
+        elif options:
             # 最小オフセット優先（同値なら左優先）
             options.sort(key=lambda x: (x[1], 0 if x[0] == "L" else 1))
             side, offset = options[0]
+        else:
+            fallback = self._truncated_avoidance_option(
+                med_l, left_max, med_r, right_max, minimum, maximum)
+            if fallback is None:
+                return False
+            side, offset = fallback
+            self.log(f"[FollowerCore] Required shift exceeds both limits; "
+                     f"try truncated avoidance side={side} offset={offset:.2f}m")
 
         yaw = cur_pose.yaw
         forward = back_offset + forward_clearance
@@ -1112,27 +1139,56 @@ class FollowerCore:
         self.log(f"[FollowerCore] Start avoidance: side={side} offset={offset:.2f}m")
         return True
 
-    def _offset_from_advice(self, advice: Optional[AdviceDecision], left_max: float,
-                            right_max: float) -> Optional[Tuple[str, float]]:
-        """助言された方向とオフセットを実効上限へ収める.
+    @staticmethod
+    def _truncated_avoidance_option(med_l: float, left_max: float, med_r: float,
+                                    right_max: float, minimum: float,
+                                    maximum: float) -> Optional[Tuple[str, float]]:
+        """必要量が両側の上限を超える場合の、上限まで切り詰めた回避を選ぶ.
 
-        上限が最小オフセットに満たない側の助言は採用しない。助言側でもクランプして
-        いるが、実測空き幅は Core 側にしかないため、ここでも必ず検査する。
+        上限が最小オフセット以上の側だけを候補にし、必要量に対する不足の小さい側を
+        選ぶ（同値なら左）。横移動量はその側の上限とする。
+
+        Returns:
+            Optional[Tuple[str, float]]: (方向, オフセット[m]). 候補が無い場合 None.
+        """
+        candidates: List[Tuple[float, int, str, float]] = []
+        for order, (side, need, side_limit) in enumerate(
+                (("L", med_l, left_max), ("R", med_r, right_max))):
+            if not all(math.isfinite(value) and value > 0.0 for value in (need, side_limit)):
+                continue
+            upper = min(side_limit, maximum)
+            if upper < minimum:
+                continue
+            candidates.append((need - upper, order, side, upper))
+        if not candidates:
+            return None
+        _, _, side, offset = min(candidates)
+        return side, offset
+
+    def _offset_from_advice(self, advice: Optional[AdviceDecision],
+                            range_left: Optional[Tuple[float, float]],
+                            range_right: Optional[Tuple[float, float]]
+                            ) -> Optional[Tuple[str, float]]:
+        """助言された方向とオフセットを、その側で実行できる範囲へ収める.
+
+        範囲の下限は障害物を避けるのに必要な横移動量、上限は実効上限である。
+        回避が成立しない側の助言は採用しない。助言側でもクランプしているが、
+        実測空き幅と必要量は Core 側にしかないため、ここでも必ず検査する。
 
         Returns:
             Optional[Tuple[str, float]]: 採用する (方向, オフセット[m]). 採用しない場合 None.
         """
         if advice is None or advice.action != "avoid" or advice.side not in ("L", "R"):
             return None
-        side_max = left_max if advice.side == "L" else right_max
-        if side_max < self.avoid_min_offset_m or side_max <= 0.0:
-            self.log(f"[FollowerCore] AI advice side={advice.side} has no room "
-                     f"(limit={side_max:.2f}m) -> fallback")
+        side_range = range_left if advice.side == "L" else range_right
+        if side_range is None:
+            self.log(f"[FollowerCore] AI advice side={advice.side} has no room -> fallback")
             return None
         offset = abs(float(advice.offset_m))
         if not math.isfinite(offset):
             return None
-        return advice.side, min(max(offset, self.avoid_min_offset_m), side_max)
+        lower, upper = side_range
+        return advice.side, min(max(offset, lower), upper)
 
     # ========================= 汎用ヘルパ =========================
     def _euclid_xy(self, a: Pose, b: Pose) -> float:

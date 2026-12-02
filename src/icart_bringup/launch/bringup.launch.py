@@ -45,6 +45,10 @@ def setup(context) -> list:
         return Node(package=package, executable=executable, output='screen',
                     parameters=[*(params or []), {'use_sim_time': simulation}],
                     remappings=remaps or [])
+
+    def package_params(package: str) -> str:
+        """走行系ノードの設定値は各パッケージのYAMLを正とし、起動時の個別指定だけを後段で上書きする."""
+        return str(Path(get_package_share_directory(package))/'params/default.yaml')
     if simulation:
         directory = Path(data['trial_directory'])
         actions += [SetEnvironmentVariable('GZ_PARTITION', 'icart_session_'+str(os.getpid())),
@@ -120,11 +124,11 @@ def setup(context) -> list:
                     'start_label': str(data.get('start_label', '0')),
                     'goal_label': str(data['goal_label']), 'checkpoint_labels': ['']}],
                      [('odom', '/ypspur_ros/odom')]),
-                node('route_follower', 'route_follower', [{
+                node('route_follower', 'route_follower', [package_params('route_follower'), {
                     'start_immediately': False, 'use_ai_advice': use_ai_advice}],
                      [('odom', '/ypspur_ros/odom')]),
-                node('obstacle_monitor', 'obstacle_monitor'),
-                node('robot_navigator', 'robot_navigator', params=[{
+                node('obstacle_monitor', 'obstacle_monitor', [package_params('obstacle_monitor')]),
+                node('robot_navigator', 'robot_navigator', params=[package_params('robot_navigator'), {
                     'pose_timeout_sec': 1., 'odom_timeout_sec': 1.,
                     'require_motion_limits': not simulation,
                     'obstacle_timeout_sec': 1. if hardware else 0.}], remaps=[

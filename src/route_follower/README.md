@@ -75,7 +75,7 @@ ros2 launch route_follower route_follower.launch.py \
 | `resend_interval_sec` | double | `1.0` | `/active_target` 再送周期[s]。0 以下の場合は 1.0 秒に補正。 |
 | `start_immediately` | bool | `true`（YAML は `false`） | 通常ルート受信後に自動で RUNNING へ遷移するか。`require_manual_start=true` は新しい開始を待つ。 |
 | `target_frame` | string | `"map"` | Publish する Pose の frame_id。 |
-| `avoid_back_offset_m` | double | `0.5`（YAML は `0.75`） | 回避起点を進行方向後方へ下げる距離[m]。有限・非負を要求し、不正なら起動を拒否。 |
+| `avoid_back_offset_m` | double | `0.5` | 回避起点を進行方向後方へ下げる距離[m]。有限・非負を要求し、不正なら起動を拒否。 |
 | `avoid_rejoin_max_waypoints` | int | `5` | 回避完了後に進める最大WP数（現在indexからの増分）。0でスキップ無効。起動時に設定し、変更には再起動が必要。 |
 | `avoid_rejoin_max_distance_m` | double | `15.0` | 現在の追従WPから復帰候補までの累積経路長の上限[m]。0でスキップ無効。起動時に設定し、変更には再起動が必要。 |
 | `use_ai_advice` | bool | `false` | AI 助言を使うか。false の間は従来どおりの回避だけで走る。 |
@@ -89,9 +89,9 @@ ros2 launch route_follower route_follower.launch.py \
 | `layer_clearance_timeout_sec` | double | `2.0` | 実測空き幅を回避幅の上限に使う鮮度[s]。 |
 | `road_blocked_confirmation_sec` | double | `5.0` | `/road_blocked` の封鎖継続を確認する時間[s]。負の場合は 0.0 に補正。 |
 
-既定値のうち `start_immediately` と `avoid_back_offset_m` は、ノードが宣言する値と
-`params/default.yaml` の値が異なる。launch は既定で YAML を読み込むため `ros2 launch`
-では YAML の値が有効になり、パラメータを与えない `ros2 run` では宣言側の値が有効になる。
+走行時の値は `params/default.yaml` を正とする。実機・模擬の共通起動と launch はこの YAML を
+読み込む。既定値のうち `start_immediately` だけはノードが宣言する値と YAML の値が異なり、
+パラメータを与えない `ros2 run` では宣言側の値が有効になる。
 
 Coreの回避幅は `avoid_min_offset_m=0.35`、`avoid_max_offset_m=5.0`、
 前進距離は `avoid_forward_clearance_m=2.0` が既定で、この3値はROSパラメータとして公開しない。
@@ -175,12 +175,13 @@ manual_start=falseは走行停止ではありません。車輪停止と制動�
 `tests/test_target_state_publish.py` は状態・世代・目標の対応、非走行状態での目標失効、
 heartbeatと指令時刻の分離、開始入力の受信確認と同じ目標の再発行を模擬入力で確認します。
 
-左右それぞれの回避横幅は `min(Waypoint許容幅, 全体上限, ヒント幅, 新鮮な層観測の幅)` とする。
-AI助言もこの上限内でのみ採用する。Waypoint幅・ヒント幅・使用する層観測幅が0以下またはNaN／無限大の場合、その側は候補にしない。
-実効横幅が最低幅0.35 m未満なら候補を拒否し、最低幅へ切り上げない。0.35 mちょうどは採用可能。
-片側だけ成立する場合はその側、両側成立する場合は横幅が小さい側、同値では左を選ぶ。
-前方閉塞を伴う滞留で両側が成立しなければ、回避目標を生成せず `no_space` の再計画待ちへ進む。
-manual_startだけではこの待機を解除せず、経路更新を待つ。再計画失敗・期限切れではERRORとなる。
+ヒントの左右オフセットは、障害物を車幅帯から外すのに必要な横移動量である。横移動量はこれと
+最低幅0.35 mの大きい方とし、`min(Waypoint許容幅, 全体上限, 新鮮な層観測の幅)` に収まる側を優先する。
+片側だけ成立する場合はその側、両側成立する場合は横移動量が小さい側、同値では左を選ぶ。
+両側とも必要量が上限を超える場合は、上限が0.35 m以上の側のうち不足の小さい側で、上限まで切り詰めた回避を試みる。
+AI助言も同じ範囲内でのみ採用する。必要量・Waypoint幅・使用する層観測幅が0以下またはNaN／無限大の場合、その側は候補にしない。
+回避の候補が無ければ、回避目標を生成せず理由 `no_space` を設定し、再計画を要求せずに現在の目標のまま待機を続ける。
+固定経路では `no_space` の再計画が走行終了に直結するためである。前方が空けばそのまま追従を再開する。
 幅の制限は回避開始時のロボット正面に対する生成目標の横成分に適用する。
 車体の旋回領域や実際の通行可能性は、この幅判定だけでは確認できない。
 

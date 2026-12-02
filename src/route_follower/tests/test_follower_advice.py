@@ -172,7 +172,7 @@ def test_advice_offset_is_clamped_by_the_measured_clearance() -> None:
     advice = AdviceDecision(action='avoid', side='L', offset_m=1.8, confidence=0.9)
 
     started = core._start_avoidance_sequence(
-        core.route.waypoints[0], Pose(0, 0), 1.0, 1.0, advice)
+        core.route.waypoints[0], Pose(0, 0), 0.5, 0.5, advice)
 
     assert started is True
     assert abs(core.last_applied_offset_m) == pytest.approx(0.6)
@@ -236,13 +236,14 @@ def test_waiting_timeout_starts_the_legacy_avoidance() -> None:
     assert core.last_stagnation_reason == 'wait_timeout'
 
 
-def test_waiting_timeout_without_room_requests_reroute() -> None:
-    """待機上限後に回避できる幅が無ければ、再経路の要求へ進む."""
+def test_waiting_timeout_without_room_keeps_waiting() -> None:
+    """待機上限後に回避できる幅が無ければ、再経路を要求せず待機を続ける."""
     core = _blocked_core(left_open=0.0, right_open=0.0)
     core._enter_waiting_obstacle(AdviceDecision(action='wait', wait_sec=0.0))
     core.obstacle_wait_until = time.time() - 0.1
 
     core.tick()
 
-    assert core.status == FollowerStatus.WAITING_REROUTE
+    assert core.status == FollowerStatus.RUNNING
+    assert core.route_active
     assert core.last_stagnation_reason == 'no_space'

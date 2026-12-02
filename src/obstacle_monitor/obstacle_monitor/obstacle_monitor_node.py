@@ -5,7 +5,7 @@ Google Python Style / 型ヒント完備 / 日本語コメント。cv_bridgeはb
 
 本ノードは単一2D LiDARの `/scan` を購読し、以下を行う:
   * 前方くさび領域の閉塞判定 (front_blocked)  … legacy: ±front_cone_half_deg 内で x < stop_dist_m の点が存在
-  * 左右の回避オフセット（可用幅）を legacy 方式で算出（ギャップ検出 + 外縁 + 下限0.75m）
+  * 左右それぞれへ、車幅帯から前方の全点を外すのに必要な最小の横移動量を算出
   * 上記ヒントを `tc_route_msgs/ObstacleAvoidanceHint` として publish（front_clearance_m / left_offset_m / right_offset_m を [m] で出力）
   * デバッグ用に LiDAR 点群を画像化し `sensor_msgs/Image` (bgr8) で publish（laserScanViewer 相当の描画仕様）
 
@@ -44,6 +44,11 @@ from cv_bridge import CvBridge
 class ObstacleMonitorNode(Node):
     """laserScanCallback / laserScanViewer を踏襲した Obstacle Monitor."""
 
+    # 回避に必要な横移動量の探索上限 [m]。これを超える移動は回避として扱わない。
+    _MAX_OFFSET_M = 3.0
+    # 横移動後の帯の端を点からわずかに離す量 [m]。閉塞判定は帯の端を内側に含む。
+    _OFFSET_EPS_M = 0.01
+
     def __init__(self) -> None:
         super().__init__('obstacle_monitor')
 
@@ -69,9 +74,6 @@ class ObstacleMonitorNode(Node):
 
         # ロボット幅 [m]（legacy: 0.8）
         self.declare_parameter('robot_width_m', 0.8)
-        # 下限値 [m]（legacy: 0.75）
-        self.declare_parameter('avoid_offset_min_m', 0.75)
-
         # viewer 仕様（legacy 相当: 8m x-range, ±4m y-range, 100 pix/m）
         self.declare_parameter('viewer_map_range_m', 8.0)
         self.declare_parameter('viewer_pixel_pitch', 100)  # [pix/m]
@@ -180,11 +182,10 @@ class ObstacleMonitorNode(Node):
 
         1) ±90° の前方のみ残す
         2) x <= max_obstacle_distance_m で抽出
-        3) 左右に分割し、|y| 昇順で並べ替え
-        4) ギャップ検出で offset を決定、外縁採用もあり。最終的に avoid_offset_min_m を下限に丸め
-        5) front_blocked 判定: ±front_cone_half_deg くさび内に x<stop_dist_m の点があれば True
-        6) ヒント publish（left_offset_m/right_offset_m に offset[m] を格納）
-        7) viewer 画像 publish（laserScanViewer 相当の描画）
+        3) 左右それぞれ、車幅帯から全点を外すのに必要な最小の横移動量を offset とする
+        4) front_blocked 判定: ±front_cone_half_deg くさび内に x<stop_dist_m の点があれば True
+        5) ヒント publish（left_offset_m/right_offset_m に offset[m] を格納）
+        6) viewer 画像 publish（laserScanViewer 相当の描画）
         """
         # ---- 角度列の生成 ----
         angle_min: float = float(msg.angle_min)
@@ -212,24 +213,12 @@ class ObstacleMonitorNode(Node):
             else np.empty((0, 2), dtype=np.float32)
         )
 
-        # ---- 左右に分割（y 符号）し、|y| 昇順で並べ替え ----
-        left = xy_extract[xy_extract[:, 1] >= 0.0] if xy_extract.size > 0 else np.empty((0, 2), dtype=np.float32)
-        right = xy_extract[xy_extract[:, 1] < 0.0] if xy_extract.size > 0 else np.empty((0, 2), dtype=np.float32)
-
-        left = left[np.argsort(np.abs(left[:, 1]))] if left.size > 0 else left
-        right = right[np.argsort(np.abs(right[:, 1]))] if right.size > 0 else right
-
-        # ---- オフセット算出（legacy: calcAvoidanceOffset） ----
+        # ---- 左右それぞれ、車幅帯から全点を外すのに必要な横移動量 ----
         robot_width = float(self.get_parameter('robot_width_m').value)
         half_width = robot_width / 2.0
-        min_lower = float(self.get_parameter('avoid_offset_min_m').value)
 
-        offset_l = self._calc_avoidance_offset(left, robot_width, half_width)
-        offset_r = self._calc_avoidance_offset(right, robot_width, half_width)
-
-        # legacy: 下限 0.75m を適用
-        offset_l = max(offset_l, min_lower) if offset_l > 0.0 else 0.0
-        offset_r = max(offset_r, min_lower) if offset_r > 0.0 else 0.0
+        offset_l = self._calc_avoidance_offset(xy_extract, half_width, 1.0)
+        offset_r = self._calc_avoidance_offset(xy_extract, half_width, -1.0)
 
         # ---- 前方閉塞判定（±front_cone_half_deg くさび & x < stop_dist_m） ----
         stop_dist_m = float(self.get_parameter('stop_dist_m').value)
@@ -305,45 +294,45 @@ class ObstacleMonitorNode(Node):
         return np.asarray(pts, dtype=np.float32)
 
     # -------------------------------
-    # legacy: calcAvoidanceOffset
+    # 回避に必要な横移動量
     # -------------------------------
-    def _calc_avoidance_offset(self, xy: np.ndarray, robot_width: float, half_width: float) -> float:
-        """隣接点の |y| 差分からギャップを検出し、外縁も考慮して offset を算出する（legacy準拠）.
+    @staticmethod
+    def _calc_avoidance_offset(xy: np.ndarray, half_width: float, side: float) -> float:
+        """車幅帯から全点を外すのに必要な、指定側への最小の横移動量を算出する.
+
+        横移動後の帯 [s - half_width, s + half_width]（side 方向を正とする横位置）に
+        点が 1 つも入らない最小の s を求める。点は左右に分けず全点を対象にするため、
+        反対側にある点も帯の下端に掛かれば考慮される。点が無い側は「空き」であり、
+        帯に掛かる点だけを越える量を返す。前方閉塞の判定（帯の内側を |y| <= 半幅で
+        判定）と境界を揃えるため、点の外側へ ``_OFFSET_EPS_M`` だけ余分に移動する。
 
         Args:
-            xy: |y| 昇順にソート済みの点群（片側）。shape = (N, 2)
-            robot_width: ロボット幅 [m]
-            half_width: ロボット半幅 [m]
+            xy: 抽出済みの前方点群。shape = (N, 2)。
+            half_width: 判定帯の半幅 [m]（robot_width_m / 2）。
+            side: 1.0 で左、-1.0 で右。
 
         Returns:
-            offset [m]。見つからなければ 0.0。
+            横移動量 [m]。帯に点が無ければ 0.0。``_MAX_OFFSET_M`` 以内に空きが無ければ
+            回避不可として 0.0。前方閉塞時は帯に点があるため、0.0 は回避不可を意味する。
         """
         if xy.size == 0:
             return 0.0
+        lateral = np.sort(np.asarray(xy[:, 1], dtype=np.float64) * side)
 
-        offset = 0.0
-        y_prev = 0.0
-        thresh = robot_width + half_width  # legacy: 幅 + 半幅 を閾値に利用
+        def band_is_free(shift: float) -> bool:
+            return not np.any(np.abs(lateral - shift) <= half_width)
 
-        for i in range(len(xy)):
-            y = abs(float(xy[i][1]))
-            # 隣の点との間が (幅 + 半幅) よりも開いている場合 … ギャップとして採用
-            if y - y_prev > thresh:
-                # 車幅分のマージンを設けてオフセット算出
-                offset = y_prev + robot_width
-                # 直進経路上（y_prev==0）に障害物が無ければ回避不要（offset=0 のまま）
-                if y_prev == 0.0:
-                    break
-                # あまり大きすぎるオフセットは採用しない（legacy 上限 3.0m 相当）
-                if offset < 3.0:
-                    break
-            # 外側に点が存在しない場合 … 外縁 + マージン
-            elif i == len(xy) - 1:
-                offset = y + (thresh) / 2.0
-                if offset < 3.0:
-                    break
-            y_prev = y
-        return float(offset)
+        if band_is_free(0.0):
+            return 0.0
+        # 最小の空き位置は、いずれかの点の外側すぐ（点 + 半幅）に現れる。
+        for candidate in lateral + half_width + ObstacleMonitorNode._OFFSET_EPS_M:
+            if candidate <= 0.0:
+                continue
+            if candidate > ObstacleMonitorNode._MAX_OFFSET_M:
+                break
+            if band_is_free(float(candidate)):
+                return float(candidate)
+        return 0.0
 
     # -------------------------------
     # 前方閉塞判定（帯＋分位点）

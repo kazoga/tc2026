@@ -7,7 +7,7 @@
 `laser_scan_simulator` ノードも同梱しています。
 
 ## 主な機能
-- `/scan` の ±90° 以内の点群からロボット幅帯を抽出し、左右の回避オフセットを算出。
+- `/scan` の ±90° 以内の点群から、ロボット幅帯を左右へ移して全点を帯から外す最小の横移動量（回避オフセット）を算出。
 - ロボット幅帯内の距離分位点と `stop_dist_m` の比較で閉塞状況を検知（角度くさびではない）。
 - `/obstacle_avoidance_hint` に front_blocked・front_clearance_m・左右オフセットを配信。
 - `/sensor_viewer` に LaserScanViewer 互換の bgr8 画像を配信し、
@@ -47,24 +47,23 @@ ros2 run obstacle_monitor obstacle_monitor
 > サービス・アクションは提供しません。
 
 ## パラメータ
-既定値は、ノードの宣言と `params/default.yaml` で 3 件が異なる。launch は既定で YAML を
-読み込むため、`ros2 launch` では YAML 側が有効になる。
+走行時の値は `params/default.yaml` を正とする。実機・模擬の共通起動と launch はこの YAML を
+読み込む。ノード宣言の既定値は YAML と同じ値である。
 
-| 名称 | 型 | 宣言 | YAML | 概要 |
-|------|----|------|------|------|
-| `front_cone_half_deg` | double | `10.0` | `10.0` | **読み込まれていない。** 判定は車幅帯で行うため、変えても効かない。
-| `stop_dist_m` | double | `1.0` | `0.75` | 車幅帯内の距離分位点がこの値以下で閉塞と判定する [m]。
-| `front_clearance_percentile` | double | `5.0` | `5.0` | 前方閉塞判定で使用する距離分位点[%]。
-| `front_clearance_min_points` | int | `5` | `5` | 前方閉塞判定を行うために必要な最小点数。
-| `max_obstacle_distance_m` | double | `1.5` | `1.5` | 点群の抽出上限 [m]。検知範囲はこの値で決まる。
-| `front_block_ignore_dist_m` | double | `0.15` | `0.15` | 点群の抽出下限（前方距離）[m]。
-| `hint_range_m` | double | `max_obstacle_distance_m` | `5.0` | front_clearance を通知する最大距離 [m]。抽出上限より小さいと警告して補正する。
-| `robot_width_m` | double | `0.8` | `0.6` | ロボットの全幅 [m]。回避オフセットの閾値と閉塞判定の帯幅に使う。
-| `avoid_offset_min_m` | double | `0.75` | `0.75` | 左右オフセットの下限値 [m]。
-| `viewer_map_range_m` | double | `8.0` | `8.0` | viewer の描画範囲（x:0..範囲, y:±範囲/2）。
-| `viewer_pixel_pitch` | int | `100` | `100` | viewer のピクセル密度 [pix/m]。
-| `viewer_window` | string | `"laserscan"` | `"laserscan"` | ウィンドウ名として読み込むが、OpenCV の表示は無効化してある。画像は topic のみ。
-| `viewer_resize_px` | int | `500` | `500` | 配信画像のリサイズサイズ [px]。
+| 名称 | 型 | 既定値 | 概要 |
+|------|----|--------|------|
+| `front_cone_half_deg` | double | `10.0` | **読み込まれていない。** 判定は車幅帯で行うため、変えても効かない。
+| `stop_dist_m` | double | `1.0` | 車幅帯内の距離分位点がこの値以下で閉塞と判定する [m]。
+| `front_clearance_percentile` | double | `5.0` | 前方閉塞判定で使用する距離分位点[%]。
+| `front_clearance_min_points` | int | `5` | 前方閉塞判定を行うために必要な最小点数。
+| `max_obstacle_distance_m` | double | `1.5` | 点群の抽出上限 [m]。検知範囲はこの値で決まる。
+| `front_block_ignore_dist_m` | double | `0.15` | 点群の抽出下限（前方距離）[m]。
+| `hint_range_m` | double | `1.5` | front_clearance を通知する最大距離 [m]。宣言の既定は `max_obstacle_distance_m` と同値。抽出上限より小さいと警告して補正する。
+| `robot_width_m` | double | `0.8` | 判定帯の全幅 [m]。車幅 0.6 m に片側 0.1 m の余裕を含む。回避オフセットと閉塞判定に共通で使う。
+| `viewer_map_range_m` | double | `8.0` | viewer の描画範囲（x:0..範囲, y:±範囲/2）。
+| `viewer_pixel_pitch` | int | `100` | viewer のピクセル密度 [pix/m]。
+| `viewer_window` | string | `"laserscan"` | ウィンドウ名として読み込むが、OpenCV の表示は無効化してある。画像は topic のみ。
+| `viewer_resize_px` | int | `500` | 配信画像のリサイズサイズ [px]。
 
 ## 動作確認手順
 1. `robot_simulator` などから `/localization/pose_enu`・`/active_target` を配信する。

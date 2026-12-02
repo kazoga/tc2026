@@ -97,10 +97,14 @@ def test_real_launch_has_no_simulator_and_sim_has_one_fusion(monkeypatch, tmp_pa
             assert gnss['parameters'][1]['start_fix_radius_m'] == 10.
             assert pedestrians[0]['parameters'][0]['world_json'] == str(tmp_path/'world.json')
         follower = next(item for item in captured if item['package'] == 'route_follower')
-        assert follower['parameters'][0]['start_immediately'] is False
+        assert _parameter(follower, 'start_immediately') is False
         assert ('odom', '/ypspur_ros/odom') in follower['remappings']
         navigator = next(item for item in captured if item['package'] == 'robot_navigator')
-        assert navigator['parameters'][0]['require_motion_limits'] == (mode == 'real')
+        assert _parameter(navigator, 'require_motion_limits') == (mode == 'real')
+        # 走行系ノードは各パッケージのYAMLを先に読み、起動時の個別指定で後から上書きする。
+        monitor = next(item for item in captured if item['package'] == 'obstacle_monitor')
+        for node in (follower, navigator, monitor):
+            assert node['parameters'][0] == str(tmp_path/'params/default.yaml')
         params = {key: value for entry in navigator['parameters'] if isinstance(entry, dict)
                   for key, value in entry.items()}
         assert params['pose_timeout_sec'] == 1.

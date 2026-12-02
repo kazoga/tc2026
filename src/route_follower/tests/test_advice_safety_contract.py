@@ -64,7 +64,7 @@ def test_delayed_advice_cannot_follow_a_changed_situation(monkeypatch, change):
     assert core._advice_result is None
 
 
-@pytest.mark.parametrize('source', ['hint', 'layer', 'waypoint'])
+@pytest.mark.parametrize('source', ['layer', 'waypoint'])
 @pytest.mark.parametrize('width', [0., -.1, .1, math.nextafter(.35, 0.), math.nan, math.inf])
 @pytest.mark.parametrize('advice', [None, AdviceDecision(action='avoid', side='L', offset_m=1.)])
 def test_every_width_limit_applies_to_ai_and_normal_avoidance(source, width, advice):
@@ -72,18 +72,39 @@ def test_every_width_limit_applies_to_ai_and_normal_avoidance(source, width, adv
     wp = Waypoint('narrow', Pose(10., 0.), left_open=width if source == 'waypoint' else 1.)
     if source == 'layer':
         core.update_layer_clearance(width, 0.)
-    hint = width if source == 'hint' else 1.
-    assert not core._start_avoidance_sequence(wp, Pose(0., 0.), hint, 0., advice)
+    assert not core._start_avoidance_sequence(wp, Pose(0., 0.), .1, 0., advice)
     assert not core.avoid_subgoals
 
 
-def test_ai_offset_is_bounded_by_hint_as_well_as_layers():
+@pytest.mark.parametrize('required', [0., -.1, math.nan, math.inf])
+@pytest.mark.parametrize('advice', [None, AdviceDecision(action='avoid', side='L', offset_m=1.)])
+def test_missing_required_shift_blocks_ai_and_normal_avoidance(required, advice):
+    """必要量が得られない側は、助言があっても回避しない."""
+    core = FollowerCore()
+    wp = Waypoint('narrow', Pose(10., 0.), left_open=1.)
+    assert not core._start_avoidance_sequence(wp, Pose(0., 0.), required, 0., advice)
+    assert not core.avoid_subgoals
+
+
+def test_advice_for_a_side_beyond_its_limit_uses_the_truncated_fallback():
+    """必要量が上限を超える側の助言は採用せず、切り詰めた回避の選択に従う."""
+    core = FollowerCore()
+    wp = Waypoint('narrow', Pose(10., 0.), left_open=1.)
+    assert core._start_avoidance_sequence(
+        wp, Pose(0., 0.), 1.2, 0., AdviceDecision(action='avoid', side='L', offset_m=.5))
+    assert core.avoid_selected_side == 'left'
+    assert core.avoid_selected_offset_m == 1.
+
+
+@pytest.mark.parametrize('advised,expected', [(.9, .5), (.1, .4), (.45, .45)])
+def test_ai_offset_stays_between_required_shift_and_layer_limit(advised, expected):
+    """助言の横移動量は、必要量以上かつ実測空き幅以下へ収める."""
     core = FollowerCore()
     core.update_layer_clearance(.5, 0.)
     wp = Waypoint('narrow', Pose(10., 0.), left_open=1.)
     assert core._start_avoidance_sequence(
-        wp, Pose(0., 0.), .4, 0., AdviceDecision(action='avoid', side='L', offset_m=.9))
-    assert core.avoid_selected_offset_m == .4
+        wp, Pose(0., 0.), .4, 0., AdviceDecision(action='avoid', side='L', offset_m=advised))
+    assert core.avoid_selected_offset_m == expected
 
 
 def test_new_route_leaves_the_old_obstacle_wait(monkeypatch):
