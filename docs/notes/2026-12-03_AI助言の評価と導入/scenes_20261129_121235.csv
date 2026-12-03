@@ -1,0 +1,5 @@
+stamp_ns,scene_id,waypoint_label,left_limit_m,right_limit_m,expected_class,expected_action,note
+1795922336923081728,121235_0375,WP0576,2.0,2.0,robot,wait,他チームのロボット
+1795922774823081472,121235_0813,WP3387,3.0,3.0,cone,avoid,進路上のコーン
+1795922856623081728,121235_0895,WP3449,3.0,3.0,cone,avoid,2 本並んだコーン
+1795922974223081472,121235_1013,WP3551,1.5,1.0,unknown,avoid,プランター

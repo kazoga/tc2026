@@ -1,0 +1,6 @@
+stamp_ns,scene_id,waypoint_label,left_limit_m,right_limit_m,expected_class,expected_action,note
+1795920033094073088,113404_0383,WP2363,1.0,1.0,robot,wait,他チームのロボット
+1795920141494073088,113404_0492,WP2415,1.0,1.0,pole,avoid,石の車止め
+1795920882194073088,113404_1232,WP2980,1.0,1.0,person,wait,スタッフとロボット
+1795921043794073088,113404_1394,WP3142,1.0,1.0,cone,avoid,端に掛かるコーン
+1795921498394073088,113404_1849,WP3551,1.5,1.0,unknown,avoid,プランター
