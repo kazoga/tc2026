@@ -95,7 +95,7 @@ ros2 run robot_navigator robot_navigator
 | `obst_max_dist` | double | `5.0` | 障害物距離として採用する最大値 [m]。
 | `obstacle_distance_mode` | string | `"hint"` | `hint` または `scan`。距離取得ソースを切替。
 | `marker_frame` | string | `"map"` | Marker の出力フレーム。
-| `log_csv_path` | string | `/tmp/control_log.csv` | 同梱YAMLのCSVログ出力先。ノード直接起動時の既定は`~/control_log.csv`。
+| `log_csv_path` | string | `/tmp/control_log.csv` | 同梱YAMLのCSVログ出力先。実機・模擬の共通起動もこのYAMLを読み込む。ノード直接起動時の既定は`~/control_log.csv`。
 | `pose_timeout_sec` | double | `1.0` | 自己位置の受信期限 [s]。
 | `odom_timeout_sec` | double | `1.0` | odom の受信期限 [s]。
 | `obstacle_timeout_sec` | double | `0.0` | 障害物距離の受信期限 [s]。0 で監視無効。
