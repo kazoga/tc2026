@@ -4,6 +4,7 @@
 採用時に値がどこまで丸められるかを固定する。
 """
 
+from dataclasses import replace
 from pathlib import Path
 import sys
 
@@ -164,13 +165,32 @@ def test_clamp_uses_absolute_value_with_the_given_side() -> None:
 
 def test_prompt_contains_limits_and_output_format() -> None:
     """要求文に採用可能な範囲、観測値、出力形式の指示が含まれる."""
-    prompt = build_prompt(REQUEST, 'layers.png', 'camera.png')
+    request = replace(REQUEST, hint_left_offset_m=0.2, hint_right_offset_m=0.3)
+    prompt = build_prompt(request, 'layers.png', 'camera.png')
 
     assert 'layers.png' in prompt
     assert 'camera.png' in prompt
     assert 'layer=urg nearest_x_m=0.70' in prompt
-    assert '0.35' in prompt and '1.00' in prompt
+    assert '採用可能な左オフセット: 0.35 〜 1.00 m' in prompt
+    assert '採用可能な右オフセット: 0.35 〜 0.50 m' in prompt
     assert 'JSON オブジェクトを 1 つだけ出力する' in prompt
+
+
+def test_prompt_range_starts_at_the_required_shift() -> None:
+    """範囲の下限は必要量と最小オフセットの大きい方で、成立しない側は回避不可と示す."""
+    request = replace(REQUEST, hint_left_offset_m=0.6, hint_right_offset_m=0.7)
+    prompt = build_prompt(request, None, None)
+
+    assert '採用可能な左オフセット: 0.60 〜 1.00 m' in prompt
+    assert '採用可能な右オフセット: この側は回避できない（必要 0.70 m が上限 0.50 m を超える）' in prompt
+    assert '必要な最小の横移動量' in prompt
+
+
+def test_prompt_marks_side_without_required_shift_unavailable() -> None:
+    """必要量が得られない側（0）は回避不可と示す."""
+    prompt = build_prompt(REQUEST, None, None)
+
+    assert '採用可能な左オフセット: この側は回避できない（回避できる位置が無い）' in prompt
 
 
 def test_prompt_omits_missing_images() -> None:

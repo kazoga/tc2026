@@ -55,9 +55,10 @@ class AvoidanceAdvisorNode(Node):
 
         self.declare_parameter('enabled', True)
         # CLI のコマンド列。`{prompt}` を要求文へ置換する。実行環境に合わせて変更する。
+        # 要求文は -p の直後に置く。--allowedTools は複数の値を取り、後ろの要求文を飲み込む。
         self.declare_parameter('cli_command',
-                               ['claude', '-p', '--output-format', 'text',
-                                '--allowedTools', 'Read', PROMPT_PLACEHOLDER])
+                               ['claude', '-p', PROMPT_PLACEHOLDER, '--output-format', 'text',
+                                '--allowedTools', 'Read'])
         self.declare_parameter('cli_timeout_sec', 20.0)
         # 作業ディレクトリの親。空ならシステムの一時ディレクトリ配下を使う。
         # リポジトリ内で CLI を起動すると、リポジトリの設定や指示を読み込むため避ける。

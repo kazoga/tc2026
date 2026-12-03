@@ -36,7 +36,7 @@ ros2 launch avoidance_advisor avoidance_advisor.launch.py enabled:=false
 | 名前 | 型 | 既定値 | 単位 | 変更すると何が変わるか |
 | --- | --- | --- | --- | --- |
 | `enabled` | bool | `true` | - | false で要求を拒否する |
-| `cli_command` | string[] | `["claude", "-p", ...]` | - | 起動するコマンド。`{prompt}` が要求文へ置換される |
+| `cli_command` | string[] | `["claude", "-p", "{prompt}", ...]` | - | 起動するコマンド。`{prompt}` が要求文へ置換される。複数の値を取るオプションの後ろに置かない |
 | `cli_timeout_sec` | double | `20.0` | s | 応答を待つ上限。超えるとプロセスを終了する |
 | `workspace_root` | string | `""` | - | 作業ディレクトリの親。空なら一時ディレクトリ配下 |
 | `min_confidence` | double | `0.5` | - | これ未満の確信度の助言を採用しない |
@@ -65,6 +65,14 @@ ros2 run avoidance_advisor avoidance_advisor \
 各要求の要求文、入力画像、CLI の出力は作業ディレクトリ（既定は一時ディレクトリ配下の
 `avoidance_advisor/<request_id>/`）へ残る。`request_id` は `/avoidance_advice` と
 action の result にも入るため、後から対応付けられる。
+
+記録済み bag の停止場面で、実際の CLI の応答時間と判断を確かめる場合は評価ツールを使う。
+場面一覧（CSV）の列と出力は、ツール冒頭の説明を参照する。
+
+```bash
+python3 src/avoidance_advisor/tools/evaluate_advice_on_bag.py <bag_dir> \
+  --scenes <scenes.csv> --output <出力先> --run-cli --cli codex
+```
 
 単体確認は `python3 -m pytest src/avoidance_advisor/tests` で行う。
 助言の検証とクランプ、CLI のタイムアウト・取り消し・子プロセスの終了を固定している。

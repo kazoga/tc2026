@@ -246,19 +246,23 @@ def build_prompt(request: AdviceRequest, layer_image: Optional[str],
         f'- front_clearance_m={_fmt(request.front_clearance_m)}',
         f'- hint_left_offset_m={_fmt(request.hint_left_offset_m)}',
         f'- hint_right_offset_m={_fmt(request.hint_right_offset_m)}',
-        f'- 採用可能な左オフセット: {_fmt(request.min_offset_m)} 〜 '
-        f'{_fmt(request.max_left_offset_m)} m',
-        f'- 採用可能な右オフセット: {_fmt(request.min_offset_m)} 〜 '
-        f'{_fmt(request.max_right_offset_m)} m',
+        '  hint_*_offset_m は、前方の障害物を車幅帯（車幅 0.6 m と片側 0.1 m の余裕）から'
+        '外すのに必要な最小の横移動量。0 はその側に回避できる位置が無いことを表す。',
+        f'- 採用可能な左オフセット: {_offset_range_text(request, SIDE_LEFT)}',
+        f'- 採用可能な右オフセット: {_offset_range_text(request, SIDE_RIGHT)}',
         '',
         '## 判断の方針',
         '- 静止した障害物（ロードコーン、車止めのようなポール、草など）は回避する。',
         '- 人や他のロボットのように動く障害物は待機し、状況が改善するのを待つ。',
+        '- ロボットの前方近くに人や他のロボットが写っている場合は、コーンなどの静止物が'
+        '同時に写っていても待機を選ぶ。人やロボットへ向かって回避しないためである。',
         '- 同じ方向へ進む他のロボットは追い越さない。待機を選ぶ。',
         '- 採用可能な範囲に収まらない回避量は指定しない。',
         '- 判断できない場合は confidence を低くする。',
         '',
         '## 出力',
+        '与えた画像と観測値だけで判断する。画像の加工やコマンドの実行、ファイルの探索はしない。',
+        '質問や確認はしない。応答できるのはこの 1 回だけである。',
         'JSON オブジェクトを 1 つだけ出力する。前後に説明や囲み文字を付けない。',
         '{"action": "avoid" または "wait", "side": "left" / "right" / "none", '
         '"offset_m": 数値, "wait_sec": 数値, "obstacle_class": 文字列, '
@@ -268,6 +272,25 @@ def build_prompt(request: AdviceRequest, layer_image: Optional[str],
         'rationale は 1 文で簡潔に書く。',
     ]
     return '\n'.join(lines)
+
+
+def _offset_range_text(request: AdviceRequest, side: int) -> str:
+    """片側の採用可能な横移動量の範囲を、要求文へ入れる文字列にする.
+
+    下限は必要量と最小オフセットの大きい方、上限は要求側が決めた最大値とする。
+    route_follower は必要量に満たない横移動を採用しないため、範囲を AI へ明示する。
+    必要量が得られない側と、下限が上限を超える側は回避不可として示す。
+    """
+    need = request.hint_left_offset_m if side == SIDE_LEFT else request.hint_right_offset_m
+    limit = request.max_left_offset_m if side == SIDE_LEFT else request.max_right_offset_m
+    need = float(need)
+    if not math.isfinite(need) or need <= 0.0:
+        return 'この側は回避できない（回避できる位置が無い）'
+    lower = max(need, float(request.min_offset_m))
+    if lower > float(limit):
+        return (f'この側は回避できない（必要 {_fmt(lower)} m が上限 '
+                f'{_fmt(float(limit))} m を超える）')
+    return f'{_fmt(lower)} 〜 {_fmt(float(limit))} m'
 
 
 def _as_float(value: Any, default: Optional[float]) -> Optional[float]:

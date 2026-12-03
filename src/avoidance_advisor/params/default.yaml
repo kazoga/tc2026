@@ -4,7 +4,9 @@
 avoidance_advisor:
   ros__parameters:
     enabled: true
-    cli_command: ["claude", "-p", "--output-format", "text", "--allowedTools", "Read", "{prompt}"]
+    # 要求文は -p の直後に置く。--allowedTools は複数の値を取るため、後ろに置いた要求文が
+    # ツール名として読まれ、CLI が要求文なしで終了する。
+    cli_command: ["claude", "-p", "{prompt}", "--output-format", "text", "--allowedTools", "Read"]
     cli_timeout_sec: 20.0
     workspace_root: ""
     keep_workspace: true
