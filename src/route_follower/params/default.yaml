@@ -22,6 +22,8 @@ route_follower:
     advice_budget_per_min: 0
     advice_budget_total: 0
     max_obstacle_wait_sec: 20.0
+    # 実行済みの回避が失敗した後は、再停止確認から再分類なしで再試行する。
+    avoidance_retry_wait_sec: 10.0
     signal_queue_wait_sec: 60.0
     signal_queue_approach_distance_m: 15.0
     layer_clearance_timeout_sec: 2.0

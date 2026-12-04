@@ -46,9 +46,9 @@ def test_repeated_failed_maneuvers_retry_as_unknown_without_gpt_dependency(monke
                          context=request.context)
     original_confirmation = s.core._advice_stop_since
     for attempt in range(1, 9):
-        confirmed = s.core._advice_stop_since
+        confirmed = s.core._obstacle_retry_since if attempt > 1 else s.core._advice_stop_since
         if queue or kind == 'unknown' or attempt > 1:
-            delay = 60. if queue else 20.
+            delay = 10. if attempt > 1 else 60. if queue else 20.
             remaining = confirmed + delay - s.now
             if remaining > .2:
                 s.advance(remaining - .2)
@@ -89,7 +89,12 @@ def test_repeated_replan_failure_or_timeout_keeps_route_and_retries(monkeypatch,
         assert s.core.status == FollowerStatus.WAITING_OBSTACLE
         assert s.core.route_active and s.core.route.version == 1 and s.core.index == 0
         assert s.core.reroute_request_context is None
-        remaining = s.core._advice_stop_since + 20. - s.now
+        if s.core._obstacle_retry_after_avoidance:
+            if s.core._obstacle_retry_since is None:
+                s.advance(2.2)
+            remaining = s.core._obstacle_retry_since + 10. - s.now
+        else:
+            remaining = s.core._advice_stop_since + 20. - s.now
         if remaining > .2:
             s.advance(remaining - .2)
             assert s.core.status == FollowerStatus.WAITING_OBSTACLE
@@ -289,3 +294,44 @@ def test_new_route_discards_retry_and_old_failure_cannot_stop_it(monkeypatch):
     s.core.notify_reroute_failed('old_failure')
     assert s.core.status == FollowerStatus.IDLE
     assert s.core.route_active and not s.core._obstacle_retry_pending
+
+
+@pytest.mark.parametrize('queue', [False, True])
+def test_failed_maneuver_retries_in_ten_seconds_without_classification(monkeypatch, queue):
+    s=Scenario(monkeypatch,queue=queue);c=s.core
+    c._advice_stop_since=s.now-61.
+    assert c._start_avoidance_sequence(c.route.waypoints[0],c.current_pose,.8,.9)
+    c._retry_obstacle('avoidance_failed')
+    start=s.now
+    assert c._obstacle_retry_since==start
+    s.advance(9.8)
+    assert not c.avoid_active and c.take_advice_request() is None
+    assert c._obstacle_display_state()['obstacle_wait_remaining_sec']==pytest.approx(.2)
+    s.advance(.3)
+    assert c.avoid_active and c.take_advice_request() is None
+
+
+def test_failed_maneuver_clock_starts_after_wheels_stop(monkeypatch):
+    s=Scenario(monkeypatch);c=s.core
+    assert c._start_avoidance_sequence(c.route.waypoints[0],c.current_pose,.8,.9)
+    s.advance(.1,speed=.2);c._retry_obstacle('avoidance_failed')
+    assert c._obstacle_retry_since is None
+    s.advance(12.,speed=.2)
+    assert not c.avoid_active and c._obstacle_retry_since is None
+    s.advance(2.2)
+    start=c._obstacle_retry_since
+    assert start is not None
+    s.advance(start+9.8-s.now)
+    assert not c.avoid_active
+    s.advance(.3);assert c.avoid_active
+
+
+def test_short_retry_keeps_queue_actor_prohibition_and_freshness(monkeypatch):
+    s=Scenario(monkeypatch,queue=True);c=s.core;c._advice_stop_since=s.now-61.
+    assert c._start_avoidance_sequence(c.route.waypoints[0],c.current_pose,.8,.9)
+    c._retry_obstacle('avoidance_failed');c._advice_queue_actor=True
+    s.advance(12.);assert not c.avoid_active
+    s.advance(2.,hints=False)
+    c._advice_queue_actor=False
+    s.advance(.1,hints=False);assert not c.avoid_active
+    s.advance(.1);assert c.avoid_active

@@ -197,6 +197,7 @@ class FollowerCore(RecoveryBehavior):
         self.advice_budget_total = 0
         # 通常の通過待ちと、信号待機列の再評価期限
         self.max_obstacle_wait_sec = 20.0
+        self.avoidance_retry_wait_sec = 10.0
         self.signal_queue_wait_sec = 60.0
         self.signal_queue_approach_distance_m = 15.0
 
@@ -243,6 +244,8 @@ class FollowerCore(RecoveryBehavior):
         self._reroute_stop_since: Optional[float] = None
         self._reroute_sequence = 0
         self.reroute_request_context: Optional[Tuple[int, int, int]] = None
+        self._obstacle_retry_after_avoidance = False
+        self._obstacle_retry_since = None
         self._obstacle_retry_pending = False
 
         # 起動時自動開始フラグ
@@ -1305,14 +1308,22 @@ class FollowerCore(RecoveryBehavior):
         return math.inf
 
     def _signal_queue_recovery_allowed(self) -> bool:
-        """停止確認から60秒後、認識済みの人・ロボットがいない場面の回避を許可する。"""
+        """列内の対象を保持し、初回60秒・回避失敗後10秒の期限を検査する。"""
+        short_retry = self._obstacle_retry_pending and self._obstacle_retry_after_avoidance
+        started = self._obstacle_retry_since if short_retry else self._advice_stop_since
+        wait = self.avoidance_retry_wait_sec if short_retry else self.signal_queue_wait_sec
         return (self.use_ai_advice and not self._advice_queue_actor
-                and self._advice_stop_since is not None
-                and time.time()-self._advice_stop_since >= self.signal_queue_wait_sec)
+                and started is not None and time.time()-started >= wait)
 
     # ========================= 補助：滞留・回避・状態遷移 =========================
     def _retry_obstacle(self, reason: str) -> FollowerOutput:
-        """現在経路を保持し、失敗は不明として20/60秒で回避を再評価する。回数上限はない。"""
+        """回避動作の失敗後は停止確認から10秒で、再分類せず最新計測で再試行する。"""
+        if self.avoid_active:
+            self._obstacle_retry_after_avoidance = True
+            self._obstacle_retry_since = time.time() if self._is_currently_stopped() else None
+        elif not self._obstacle_retry_pending:
+            self._obstacle_retry_after_avoidance = False
+            self._obstacle_retry_since = None
         self._remember_failed_maneuver(reason)
         confirmed = (self._reroute_stop_since if self.status == FollowerStatus.WAITING_REROUTE
                      else self._advice_stop_since)
@@ -1360,8 +1371,17 @@ class FollowerCore(RecoveryBehavior):
             self._advice_stop_since = time.time()
         if self._advice_stop_since is not None:
             in_queue = math.isfinite(self._signal_queue_stop_ahead_distance())
-            wait = self.signal_queue_wait_sec if in_queue else self.max_obstacle_wait_sec
-            deadline = self._advice_stop_since + wait
+            if self._obstacle_retry_after_avoidance:
+                if self._obstacle_retry_since is None and stopped:
+                    self._obstacle_retry_since = time.time()
+                started = self._obstacle_retry_since
+                wait = self.avoidance_retry_wait_sec
+            else:
+                started = self._advice_stop_since
+                wait = self.signal_queue_wait_sec if in_queue else self.max_obstacle_wait_sec
+            if started is None:
+                return FollowerOutput(self.last_target, self._make_state_dict())
+            deadline = started + wait
             # 同じ停止中に区間が補正されても待機期限を短くしない。
             self.obstacle_wait_until = max(self.obstacle_wait_until or deadline, deadline)
         if (not fresh or not stopped or self.obstacle_wait_until is None
@@ -1690,11 +1710,15 @@ class FollowerCore(RecoveryBehavior):
         started = (self._reroute_stop_since if self.status == FollowerStatus.WAITING_REROUTE
                    else self._advice_stop_since)
         queue = math.isfinite(self._signal_queue_stop_ahead_distance())
+        short_retry = self._obstacle_retry_pending and self._obstacle_retry_after_avoidance
+        if short_retry:
+            started = self._obstacle_retry_since
         remaining = -1.0
         if started is not None:
             deadline = self.obstacle_wait_until
             if deadline is None:
-                deadline = started + (self.signal_queue_wait_sec if queue else self.max_obstacle_wait_sec)
+                deadline = started + (self.avoidance_retry_wait_sec if short_retry else
+                                      self.signal_queue_wait_sec if queue else self.max_obstacle_wait_sec)
             remaining = max(0.0, deadline-now)
         phase = 'none'
         if self.status == FollowerStatus.AVOIDING and self.avoid_active:

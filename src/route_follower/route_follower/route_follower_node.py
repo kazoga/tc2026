@@ -131,6 +131,7 @@ class RouteFollowerNode(Node):
         self.declare_parameter("advice_budget_per_min", 0)
         self.declare_parameter("advice_budget_total", 0)
         self.declare_parameter("max_obstacle_wait_sec", 20.0)
+        self.declare_parameter("avoidance_retry_wait_sec", 10.0)
         self.declare_parameter("signal_queue_wait_sec", 60.0)
         self.declare_parameter("signal_queue_approach_distance_m", 15.0)
         self.declare_parameter("layer_clearance_timeout_sec", 2.0)
@@ -198,7 +199,7 @@ class RouteFollowerNode(Node):
             self.get_parameter("advice_budget_total").value)
         self.core.max_obstacle_wait_sec = float(
             self.get_parameter("max_obstacle_wait_sec").value)
-        for name in ('signal_queue_wait_sec',):
+        for name in ('signal_queue_wait_sec', 'avoidance_retry_wait_sec'):
             value = float(self.get_parameter(name).value)
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError(f'{name}は正の有限値が必要です')
