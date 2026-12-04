@@ -25,7 +25,7 @@ class RecoveryBehavior:
         self.gpt_test_mode = False
         for name, value in RECOVERY_DEFAULTS.items():
             setattr(self, name, value)
-        self._recovery_next_call = 0.0
+        self._recovery_next_call = 0.0  # 次の再試行期限。先読み開始は最大30秒前。
         self._queue_next_check = 0.0
         self._navigation_status = None
         self._ground_grid = None
@@ -46,10 +46,12 @@ class RecoveryBehavior:
                       if enabled else '通常モードへ戻しました。')
 
     def _reset_recovery(self):
-        # 呼出間隔は経路差替えでも消さず、更新の連発でGPTを連呼させない。
+        # 再試行期限は経路差替えでも消さず、更新の連発でGPTを連呼させない。
         self._recovery_failures = 0
         self._recovery_no_space_since = None
         self._recovery_required = False
+        self._recovery_execute_not_before = None
+        self._recovery_pending_plan = None
         self._recovery_active = False
         self._recovery_returning = False
         self._recovery_local_attempted = False
@@ -115,6 +117,8 @@ class RecoveryBehavior:
 
     def _remember_failed_maneuver(self, reason):
         if self.avoid_active:
+            self._recovery_execute_not_before = None
+            self._recovery_pending_plan = None
             self._recovery_failures += 1
             self._recovery_history.append({
                 'kind': 'recovery' if self._recovery_active else 'local',
@@ -146,22 +150,64 @@ class RecoveryBehavior:
                 and self.status.name in ('WAITING_OBSTACLE', 'STAGNATION_DETECTED'))
 
     def _special_request(self):
-        """呼出し権を取得する。失敗・サーバ不在も間隔に含める。"""
+        """再試行期限の最大30秒前から1件を先読みする。失敗も1回に数える。"""
         if self._queue_recheck_due():
             self._queue_next_check = time.time()+self.queue_recheck_interval_sec
             return 'queue_recheck', json.dumps({'previous_observation': self._obstacle_observation,
                                                'elapsed_sec': time.time()-self._advice_stop_since})
         if (self.recovery_enabled and self._recovery_required and not self._recovery_active
+                and self._recovery_pending_plan is None
                 and self.status.name == 'WAITING_OBSTACLE'
-                and time.time() >= self._recovery_next_call and self._is_currently_stopped()
+                and self._recovery_execute_not_before is not None
+                and time.time() >= self._recovery_execute_not_before-min(30., self.recovery_reply_timeout_sec)
+                and self._is_currently_stopped()
                 and self._pose_received_time is not None
                 and 0 <= time.time()-self._pose_received_time <= 1.
+                and all(math.isfinite(v) for v in (self.current_pose.x, self.current_pose.y, self.current_pose.yaw))
                 and self._advice_hint_fresh()
-                and self._get_hint_snapshot()[3] and not self._queue_actor_blocks_recovery()):
-            self._recovery_next_call = time.time()+self.recovery_cooldown_sec
+                and self._get_hint_snapshot()[3] and self._get_hint_snapshot()[0]
+                and not self._queue_actor_blocks_recovery()):
+            # 再試行期限を進め、回答失敗でも同じ期限への先読みを連発しない。
+            self._recovery_next_call = max(time.time(), self._recovery_next_call)+self.recovery_cooldown_sec
             self._recovery_request_data = self._build_recovery_context()
             return 'recovery', json.dumps(self._recovery_request_data, allow_nan=False)
         return None
+
+    def _set_recovery_execution_deadline(self):
+        if self._recovery_execute_not_before is not None or not self._is_currently_stopped():
+            return
+        deadline = max(time.time(), self._recovery_next_call)
+        if self._obstacle_retry_pending and self._obstacle_retry_after_avoidance:
+            if self._obstacle_retry_since is None:
+                self._obstacle_retry_since = time.time()
+            deadline = max(deadline, self._obstacle_retry_since+self.avoidance_retry_wait_sec)
+        self._recovery_execute_not_before = deadline
+
+    def _reject_recovery_proposal(self, reason, proposal=''):
+        self._recovery_pending_plan = None
+        self._recovery_execute_not_before = None
+        self.last_stagnation_reason = reason
+        self._recovery_history.append({'kind': 'recovery', 'reason': reason,
+                                      'proposal': proposal[:2048]})
+
+    def _try_pending_recovery(self, blocked, enough):
+        proposal = self._recovery_pending_plan
+        if proposal is None:
+            return
+        reason = self._recovery_context_error()
+        if reason:
+            self._reject_recovery_proposal(reason, proposal)
+            return
+        if (self._recovery_execute_not_before is None
+                or time.time() < self._recovery_execute_not_before
+                or not enough or not blocked or not self._advice_hint_fresh()
+                or self._pose_received_time is None
+                or not 0 <= time.time()-self._pose_received_time <= 1.
+                or not self._is_currently_stopped()):
+            return
+        reason = self._accept_recovery(proposal)
+        if reason:
+            self._reject_recovery_proposal(reason, proposal)
 
     def _build_recovery_context(self):
         pose = self.current_pose
@@ -256,43 +302,64 @@ class RecoveryBehavior:
         self._discard_advice()
         reason = self._advice_failure_reason or 'recovery_unavailable'
         if decision is not None:
-            reason = self._accept_recovery(decision.recovery_plan_json)
+            proposal = decision.recovery_plan_json
+            _, reason = self._prepare_recovery(proposal)
             if not reason:
+                self._recovery_pending_plan = proposal
+                self.last_stagnation_reason = 'recovery_plan_ready'
                 return
-        self.last_stagnation_reason = reason
-        self._recovery_history.append({'kind': 'recovery', 'reason': reason,
-                                      'proposal': decision.recovery_plan_json[:2048] if decision else ''})
+        self._reject_recovery_proposal(reason, decision.recovery_plan_json if decision else '')
 
-    def _accept_recovery(self, text):
+    def _recovery_context_error(self):
         context = self._recovery_request_data
         if context is None or context['route_version'] != self.route_version or context['waypoint_index'] != self.index:
             return 'recovery_context_changed'
-        if self._queue_actor_blocks_recovery() or not self._is_currently_stopped():
-            return 'recovery_not_stopped_or_queue'
+        if self._queue_actor_blocks_recovery():
+            return 'recovery_queue'
         if self._is_road_blocked_sustained():
             return 'recovery_road_blocked'
-        if math.dist(context['origin_map'][:2], (self.current_pose.x,self.current_pose.y)) > .2:
+        if (not all(math.isfinite(v) for v in (self.current_pose.x, self.current_pose.y, self.current_pose.yaw))
+                or math.dist(context['origin_map'][:2], (self.current_pose.x,self.current_pose.y)) > .2
+                or abs(math.atan2(math.sin(self.current_pose.yaw-context['origin_map'][2]),
+                                  math.cos(self.current_pose.yaw-context['origin_map'][2]))) > .2):
             return 'recovery_pose_changed'
+        return ''
+
+    def _prepare_recovery(self, text):
+        context = self._recovery_request_data
+        reason = self._recovery_context_error()
+        if reason:
+            return None, reason
         try:
             payload = json.loads(text)
         except (TypeError,ValueError):
-            return 'recovery_schema'
+            return None, 'recovery_schema'
         points, reason = validate_plan(payload, context)
         if reason:
-            return reason
+            return None, reason
         positions = [world_point(point, context['origin_map']) for point in points]
         cls = type(self.current_pose)
         goals = [cls(x,y,math.atan2(y-a[1],x-a[0])) for a,(x,y) in zip(
             [(self.current_pose.x,self.current_pose.y)]+positions[:-1],positions)]
         if self._avoidance_crosses_pending_stop(self.route.waypoints[self.index],self.current_pose,tuple(goals)):
-            return 'recovery_stop_boundary'
+            return None, 'recovery_stop_boundary'
         # 失敗した経路の再提出は、周辺観測が変わっていてもこの停止場面では繰り返さない。
         if any(item.get('kind') == 'recovery' and item.get('points_map')
                and len(item['points_map']) == len(positions)
                and all(math.dist(a,b) < .2 for a,b in zip(item['points_map'],positions))
                for item in self._recovery_history):
-            return 'recovery_repeated_plan'
+            return None, 'recovery_repeated_plan'
+        return (payload, positions, goals), ''
+
+    def _accept_recovery(self, text):
+        if not self._is_currently_stopped():
+            return 'recovery_not_stopped_or_queue'
+        prepared, reason = self._prepare_recovery(text)
+        if reason:
+            return reason
+        payload, positions, goals = prepared
         self._discard_advice()
+        self._recovery_pending_plan = None
         self._recovery_active = True
         self._recovery_returning = False
         self._recovery_local_attempted = False
@@ -399,12 +466,27 @@ class RecoveryBehavior:
                 self._discard_advice()
                 self._reset_recovery()
             return None
-        self._consume_special_result()
+        # 前方開通と回答が同じ周期に届いても、不要になった経路を先に採用しない。
+        if (self.status.name in ('RUNNING','AVOIDING','STAGNATION_DETECTED','WAITING_OBSTACLE')
+                and not self._recovery_active and enough and self._advice_hint_fresh()
+                and not blocked
+                and (self._recovery_required or self._recovery_no_space_since is not None)):
+            self._discard_advice()
+            self._reset_recovery()
+            self._obstacle_retry_pending = False
+            self.status = type(self.status).RUNNING
+            return None
         eligible = self.status.name in ('RUNNING','AVOIDING','STAGNATION_DETECTED','WAITING_OBSTACLE')
+        if self._advice_purpose == 'queue_recheck':
+            self._consume_special_result()
         if not eligible or not self.use_ai_advice or not self.recovery_enabled:
+            if self._recovery_pending_plan is not None:
+                self._reject_recovery_proposal('recovery_context_changed')
             return None
         if self._recovery_episode_index != self.index and not self._recovery_active:
             self._reset_recovery()
+        self._consume_special_result()
+        self._try_pending_recovery(blocked, enough)
         if self._recovery_active:
             if self._queue_actor_blocks_recovery() or self._is_road_blocked_sustained():
                 self._recovery_local_wait_since = None
@@ -452,11 +534,6 @@ class RecoveryBehavior:
             self.status = type(self.status).AVOIDING
             return self._recovery_output()
         if enough and self._advice_hint_fresh() and not blocked:
-            if self._recovery_required or self._recovery_no_space_since is not None:
-                self._discard_advice()
-                self._reset_recovery()
-                self._obstacle_retry_pending = False
-                self.status = type(self.status).RUNNING
             return None
         if self._queue_actor_blocks_recovery():
             return None
@@ -479,8 +556,10 @@ class RecoveryBehavior:
             self.avoid_active = False
             self.avoid_subgoals.clear()
         self.status = type(self.status).WAITING_OBSTACLE
+        self._set_recovery_execution_deadline()
         if self._advice_purpose != 'recovery':
-            self.last_stagnation_reason = 'recovery_cooldown' if time.time() < self._recovery_next_call else 'recovery_ready'
+            self.last_stagnation_reason = ('recovery_plan_ready' if self._recovery_pending_plan is not None else
+                'recovery_cooldown' if time.time() < self._recovery_next_call else 'recovery_ready')
         return self._recovery_output()
 
     def _recovery_output(self):

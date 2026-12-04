@@ -20,6 +20,7 @@ CLASSES = {'person': '人', 'robot': 'ロボット', 'cone': 'カラーコーン
            'fixed': '固定障害物', 'unknown': '不明'}
 PHASES = {'queue_rechecking': '待機列の状況を再確認中',
           'recovery_planning': 'とっておきの回避経路をGPTが検討中',
+          'recovery_plan_ready': 'GPTの経路を保持・実行時刻を待機中',
           'recovery_wait': 'とっておきの再試行を待機中',
           'recovery_returning': '同じ進行区間のウェイポイントへ復帰中',
           'recovery_executing': 'とっておきの経路で回復中',
@@ -81,8 +82,14 @@ def driving_status(snapshot) -> DrivingStatus:
             if math.isfinite(remaining) and remaining >= 0.:
                 timing += f' 状況の再確認まで {math.ceil(remaining)} 秒'
         elif math.isfinite(remaining) and remaining >= 0.:
-            timing = (f'{"判定期限" if phase == "classifying" else "次の判断"}まで {math.ceil(remaining)} 秒'
-                      if remaining > 0. else '待機時間は経過済み。計測と通行幅を確認しています。')
+            label = ('実行可能時刻' if phase == 'recovery_plan_ready' else
+                     '回答期限' if phase == 'recovery_planning' else
+                     '判定期限' if phase == 'classifying' else '次の判断')
+            timing = (f'{label}まで {math.ceil(remaining)} 秒'
+                      if remaining > 0. else
+                      '実行可能時刻を経過。最新の計測と停止状態を確認しています。'
+                      if phase == 'recovery_plan_ready' else
+                      '待機時間は経過済み。計測と通行幅を確認しています。')
     if follower.obstacle_signal_queue and headline:
         timing = '信号待機列　' + timing
     if follower.avoidance_attempt_count > 0 and headline:

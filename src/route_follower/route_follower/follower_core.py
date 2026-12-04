@@ -1767,9 +1767,11 @@ class FollowerCore(RecoveryBehavior):
             elif self.avoid_subgoals and self.avoid_subgoals[0][0].startswith('recovery_local_'):
                 phase = 'recovery_local_avoiding'
         elif self._recovery_required:
-            phase = 'recovery_planning' if self._advice_inflight else 'recovery_wait'
-            deadline = (self._advice_request_time+self.recovery_reply_timeout_sec
-                        if self._advice_inflight else self._recovery_next_call)
+            phase = ('recovery_planning' if self._advice_inflight else
+                     'recovery_plan_ready' if self._recovery_pending_plan is not None else 'recovery_wait')
+            deadline = (self._advice_request_time+self.recovery_reply_timeout_sec if self._advice_inflight else
+                        self._recovery_execute_not_before if self._recovery_execute_not_before is not None else
+                        self._recovery_next_call)
             remaining = max(0., deadline-now)
         elif self._advice_queue_actor and queue:
             phase = 'queue_rechecking' if self._advice_inflight else 'queue_hold'

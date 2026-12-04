@@ -33,6 +33,7 @@ route_follower:
     recovery_enabled: true
     recovery_failure_threshold: 3
     recovery_no_space_sec: 60.0
+    # 再試行期限の間隔。期限の最大30秒前から1件を先読みし、回答は期限まで保持する。
     recovery_cooldown_sec: 60.0
     recovery_reply_timeout_sec: 30.0
     recovery_progress_timeout_sec: 30.0

@@ -66,20 +66,29 @@ def test_no_space_sixty_seconds_and_no_earlier(monkeypatch):
 
 def test_failure_and_timeout_are_rate_limited_without_total_limit(monkeypatch):
     s=Scene(monkeypatch);r=s.require_recovery();c=s.core
+    request_times=[]
     for i in range(5):
-        if i:r=c.take_advice_request()
         assert r and r.purpose=='recovery'
+        request_times.append(s.now)
+        next_slot=c._recovery_next_call
         c.submit_advice(None,'server_unavailable',r.context);s.advance(.1)
-        s.advance(59.7);assert c.take_advice_request() is None
-        s.advance(.3)
+        s.advance(next_slot-30.-s.now-.1)
+        assert c.take_advice_request() is None
+        s.advance(.2)
+        r=c.take_advice_request()
+        assert c.take_advice_request() is None
     assert c._recovery_required
+    assert request_times[1]-request_times[0] >= 30.
+    assert all(b-a >= 59.9 for a,b in zip(request_times[1:],request_times[2:]))
 
 
 def test_request_timeout_invalidates_late_result(monkeypatch):
     s=Scene(monkeypatch);r=s.require_recovery();s.advance(30.1)
     assert s.core.advice_request_context is None
     assert not s.core.submit_advice(AdviceDecision(),context=r.context)
-    assert s.core.take_advice_request() is None
+    next_request=s.core.take_advice_request()
+    assert next_request and next_request.context != r.context
+    assert not s.core._recovery_active
 
 
 def test_plan_execution_rejoins_existing_stop_without_releasing_it(monkeypatch):
@@ -99,7 +108,8 @@ def test_stagnant_rescue_retains_history_and_retries_after_cooldown(monkeypatch)
     s.advance(30.2)
     assert not c._recovery_active and c._recovery_required
     assert c._recovery_history[-1]['kind']=='recovery'
-    assert c.take_advice_request() is None
+    assert c.take_advice_request().purpose=='recovery'
+    assert not c._recovery_active
 
 
 @pytest.mark.parametrize('change', ['route','front_clear'])
@@ -109,6 +119,88 @@ def test_obsolete_reply_cannot_restart_recovery(monkeypatch,change):
     s.advance(.1,blocked=change!='front_clear')
     assert not c.submit_advice(AdviceDecision(),context=r.context)
     assert not c._recovery_required
+
+
+def test_front_clear_has_priority_over_valid_reply_in_same_tick(monkeypatch):
+    s=Scene(monkeypatch);c=s.core;r=s.require_recovery()
+    decision=AdviceDecision(recovery_plan_json=json.dumps({
+        'waypoints':[{'x':1,'y':1}], 'rejoin_index':0}))
+    assert c.submit_advice(decision,context=r.context)
+    s.advance(.1,blocked=False)
+    assert not c._recovery_active and not c._recovery_required
+    assert not c.avoid_active and not c.avoid_subgoals
+    assert c.status.name=='RUNNING'
+
+
+def prefetch_scene(monkeypatch, wait=60.):
+    s=Scene(monkeypatch);c=s.core
+    if wait==10.:
+        c.gpt_test_mode=True
+        assert c._start_avoidance_sequence(c.route.waypoints[0],c.current_pose,.8,.9)
+        c._retry_obstacle('avoidance_failed')
+        deadline=s.now+10.
+        s.advance(.1)
+    else:
+        deadline=s.now+60.
+        c._recovery_next_call=deadline
+        c._recovery_failures=3
+        s.advance(29.9)
+        assert c.take_advice_request() is None
+        s.advance(.2)
+    r=c.take_advice_request()
+    assert r and r.purpose=='recovery'
+    s.answer(r,[{'x':1,'y':1}])
+    assert c._recovery_pending_plan is not None and not c._recovery_active
+    assert c._recovery_execute_not_before==pytest.approx(deadline)
+    return s,deadline
+
+
+@pytest.mark.parametrize('wait',[10.,60.])
+def test_prefetched_plan_waits_until_execution_deadline_without_more_calls(monkeypatch,wait):
+    s,deadline=prefetch_scene(monkeypatch,wait);c=s.core
+    sequence=c.avoid_plan_sequence
+    display=c._obstacle_display_state()
+    assert display['obstacle_phase']=='recovery_plan_ready'
+    assert display['obstacle_wait_remaining_sec']==pytest.approx(deadline-s.now)
+    s.advance(deadline-s.now-.01)
+    assert c.take_advice_request() is None
+    assert not c._recovery_active and c.avoid_plan_sequence==sequence
+    assert c.status.name=='WAITING_OBSTACLE'
+    s.advance(.02)
+    assert c._recovery_active and c.avoid_plan_sequence==sequence+1
+    assert c._recovery_pending_plan is None
+
+
+@pytest.mark.parametrize('change',['front_clear','route','position','heading'])
+def test_prefetched_plan_is_discarded_when_context_changes(monkeypatch,change):
+    s,deadline=prefetch_scene(monkeypatch);c=s.core
+    if change=='route':
+        c.update_route(Route(2,[Waypoint('new',Pose(8,0))],require_manual_start=True))
+    pose=Pose(.21,0) if change=='position' else Pose(0,0,.21) if change=='heading' else None
+    s.advance(.1,blocked=change!='front_clear',pose=pose)
+    assert c._recovery_pending_plan is None and not c._recovery_active
+    s.advance(deadline-s.now+.1,blocked=change!='front_clear')
+    assert not c._recovery_active and not c.avoid_active
+    if change=='front_clear':
+        assert not c._recovery_required and c.status.name=='RUNNING'
+
+
+@pytest.mark.parametrize('missing',['hint','pose','stop'])
+def test_due_prefetch_requires_current_inputs_and_confirmed_stop(monkeypatch,missing):
+    s,deadline=prefetch_scene(monkeypatch);c=s.core
+    s.advance(deadline-s.now-.1)
+    s.now=deadline+.1
+    c.update_hint_stat(True,.8,.9,True)
+    if missing!='pose':c.update_pose(c.current_pose)
+    c.update_wheel_odometry(0.,0.)
+    if missing=='hint':c._hint_received_time=s.now-10.
+    if missing=='pose':c._pose_received_time=s.now-10.
+    if missing=='stop':c.update_wheel_odometry(.2,0.)
+    c.tick()
+    assert c._recovery_pending_plan is not None and not c._recovery_active
+    assert c.take_advice_request() is None
+    s.advance(2.3)
+    assert c._recovery_active
 
 
 def test_known_actor_blocks_rescue_and_is_rechecked_at_sixty_then_thirty(monkeypatch):
@@ -451,8 +543,9 @@ def test_gpt_test_mode_escalates_after_one_local_failure_only(monkeypatch):
     assert c._recovery_failures==1 and c._recovery_required
     r=c.take_advice_request();assert r and r.purpose=='recovery'
     c.submit_advice(None,'timeout',r.context);s.advance(.1)
-    s.advance(59.7);assert c.take_advice_request() is None
-    s.advance(.3);assert c.take_advice_request().purpose=='recovery'
+    s.advance(c._recovery_execute_not_before-30.-s.now-.1)
+    assert c.take_advice_request() is None
+    s.advance(.2);assert c.take_advice_request().purpose=='recovery'
 
 
 @pytest.mark.parametrize('state',['RUNNING','AVOIDING','WAITING_OBSTACLE','STAGNATION_DETECTED','ALIGNING_STOP','ERROR'])

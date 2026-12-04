@@ -30,6 +30,7 @@ def sample(phase='none', kind='', **fields):
     ('none', '', 'good', '順調に走行中'),
     ('queue_rechecking', 'robot', 'warning', '再確認中'),
     ('recovery_planning', 'unknown', 'warning', 'GPTが検討中'),
+    ('recovery_plan_ready', 'unknown', 'warning', '実行時刻を待機中'),
     ('recovery_wait', 'unknown', 'warning', '再試行を待機中'),
     ('recovery_returning', 'unknown', 'active', '同じ進行区間'),
     ('recovery_executing', 'fixed', 'active', '経路で回復中'),
@@ -57,6 +58,13 @@ def test_wait_countdown_uses_controller_value_and_does_not_derive_local_policy()
     payload = build_snapshot_payload(snapshot)
     assert payload['driving_status']['headline'] == status.headline
     assert payload['follower']['obstacle_wait_remaining_sec'] == 14.3
+
+
+def test_prefetched_route_shows_execution_deadline_without_claiming_motion():
+    status=driving_status(sample('recovery_plan_ready','unknown',obstacle_wait_remaining_sec=8.1))
+    assert status.tone=='warning'
+    assert '経路を保持' in status.headline
+    assert '実行可能時刻まで 9 秒' in status.timing
 
 
 @pytest.mark.parametrize('freshness', [FreshnessLevel.STALE, FreshnessLevel.LOST])
@@ -163,7 +171,8 @@ assert(!nodes['driving-headline'].textContent.includes('順調'));
 
 
 @pytest.mark.parametrize('size', [(1280, 720), (1024, 768)])
-@pytest.mark.parametrize('phase,kind', [('waiting', 'person'), ('queue_hold', 'robot'), ('avoiding', 'cone')])
+@pytest.mark.parametrize('phase,kind', [('waiting', 'person'), ('queue_hold', 'robot'), ('avoiding', 'cone'),
+                                      ('recovery_planning', 'unknown'), ('recovery_plan_ready', 'unknown')])
 def test_large_live_status_and_start_controls_fit_compact_window(size, phase, kind):
     from robot_console.ui_qt.main_window import MainWindow
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])

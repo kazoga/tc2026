@@ -92,6 +92,7 @@ followerの受信・発行期限切れを示す `follower_timeout` とする。
 `waiting_input` には非走行状態、世代不一致、明示再開待ち `manual_resume_required` などを通知する。
 速度はnavigatorが出した指令であり、最終mux出力や実測車輪速度ではない。
 
+`FollowerState.obstacle_phase=recovery_plan_ready` はGPT回答保持中で、obstacle_wait_remaining_secは実行可能時刻までの秒数を表す。
 `FollowerState`のobstacle_class・obstacle_confidence・obstacle_rationaleは採用中の認識、
 obstacle_phaseは判定・待機・回避・再試行などの段階、obstacle_signal_queueは待機列区間を表す。
 obstacle_wait_remaining_secは次の判断までの秒数で、期限なし・対象外は-1、
