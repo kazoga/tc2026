@@ -398,8 +398,10 @@ def test_nearest_return_does_not_release_stop(monkeypatch):
     assert not c._recovery_active and c.index==0 and c.status.name in ('WAITING_STOP','ALIGNING_STOP')
 
 
-def test_recovery_free_point_is_not_cut_short_by_route_arrival_radius(monkeypatch):
+@pytest.mark.parametrize('route_arrival', [.1, .6, 1.])
+def test_recovery_free_point_is_not_cut_short_by_route_arrival_radius(monkeypatch, route_arrival):
     s=Scene(monkeypatch);c=s.core
+    c.arrival_threshold=route_arrival
     r=s.require_recovery();s.answer(r,[{'x':1.,'y':1.},{'x':3.,'y':1.}])
     s.advance(.1,pose=Pose(.7,1.))
     assert len(c.avoid_subgoals)==3

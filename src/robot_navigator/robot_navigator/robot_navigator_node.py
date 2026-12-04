@@ -827,8 +827,10 @@ class RobotNavigator(Node):
         distance_error = math.hypot(dx, dy)
         aligning_stop = getattr(self, '_follower_control_state', '') == 'ALIGNING_STOP'
         recovery_motion = getattr(self, '_recovery_motion', False)
-        # followerの自由点到達半径0.25mより内側まで位置追従を続ける。
-        position_tolerance = min(self.pos_tol, .20) if recovery_motion else self.pos_tol
+        # 回避目標ではfollowerの到達半径0.25mより内側まで追従する。
+        precise_position = (getattr(self, '_follower_control_state', '') == 'AVOIDING'
+                            or recovery_motion)
+        position_tolerance = min(self.pos_tol, .20) if precise_position else self.pos_tol
         yaw_tolerance = (self.stop_alignment_yaw_tolerance_rad
                          if aligning_stop else self.ang_tol)
 

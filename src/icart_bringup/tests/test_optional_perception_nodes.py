@@ -52,8 +52,15 @@ try:
                 return
         raise AssertionError('付帯ノードのDDS応答待ちが期限切れ')
     spin_until(lambda: layers and any(layer.name == 'low' and layer.point_count > 0
-                                     for layer in layers[-1].layers) and client.server_is_ready())
+                                     for layer in layers[-1].layers)
+               and advisor._layer_observation is not None and client.server_is_ready())
     assert layers[-1].header.frame_id == 'base_link'
+    observation = advisor._layer_observation
+    assert observation.layers.header == observation.image.header
+    low = next(layer for layer in observation.layers.layers if layer.name == 'low')
+    assert low.point_count > 0 and low.observation_start_stamp.sec > 0
+    start, end = low.observation_start_stamp, low.observation_end_stamp
+    assert (start.sec, start.nanosec) <= (end.sec, end.nanosec)
     future = client.send_goal_async(RequestAvoidanceAdvice.Goal())
     spin_until(future.done)
     assert not future.result().accepted

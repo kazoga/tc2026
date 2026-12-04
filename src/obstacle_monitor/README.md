@@ -55,7 +55,7 @@ ros2 run obstacle_monitor obstacle_monitor
 | `front_cone_half_deg` | double | `10.0` | **読み込まれていない。** 判定は車幅帯で行うため、変えても効かない。
 | `stop_dist_m` | double | `1.0` | 車幅帯内の距離分位点がこの値以下で閉塞と判定する [m]。
 | `front_clearance_percentile` | double | `5.0` | 前方閉塞判定で使用する距離分位点[%]。
-| `front_clearance_min_points` | int | `5` | 前方閉塞判定を行うために必要な最小点数。
+| `front_clearance_min_points` | int | `5` | 前方閉塞判定を行うために必要な車幅帯内の最小点数。帯外の点は数えない。
 | `max_obstacle_distance_m` | double | `1.5` | 点群の抽出上限 [m]。検知範囲はこの値で決まる。
 | `front_block_ignore_dist_m` | double | `0.15` | 点群の抽出下限（前方距離）[m]。
 | `hint_range_m` | double | `1.5` | front_clearance を通知する最大距離 [m]。宣言の既定は `max_obstacle_distance_m` と同値。抽出上限より小さいと警告して補正する。
@@ -80,7 +80,9 @@ ros2 run obstacle_monitor obstacle_monitor
 
 ## 制約
 
-点数不足では非閉塞・距離infを返すため、欠測と空き空間を区別できない。
+車幅帯内の点数不足では非閉塞・距離infを返すため、欠測と空き空間を区別できない。
+実障害物でも帯内に当たるビームが5点未満なら、既定設定では閉塞と判定しない。
+この最小点数が実センサで十分かは未検証である。
 前方点の抽出上限は `max_obstacle_distance_m` であり、`hint_range_m` だけを増やしても
 遠方の検知範囲は広がらない。
 2D スキャンの前方±90°のみを使い、TF 変換を行わない。走査面の上・下にありビームが

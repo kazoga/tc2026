@@ -36,7 +36,8 @@ def test_yuyv_photo_is_encoded_as_a_real_png():
 
 
 def test_missing_photos_never_invoke_gpt():
-    node = NS(_layers=None, _layer_image=None, _camera_image=None,
+    node = NS(_layer_observation=None, _camera_image=None,
+              get_clock=lambda: NS(now=lambda: NS(nanoseconds=100000000000)),
               _camera_history=[], _scan_history=[], _pose_history=[],
               _camera_lock=__import__('threading').Lock(),
               _select_camera_history=lambda images: [], _build_request=lambda goal, layers: None,

@@ -3,7 +3,8 @@
 ## 1. 概要
 MID-360 の点群と topURG の `/scan` から、床面基準の水平スライス層を作る。
 層ごとの点数・最近傍距離・左右の横移動余裕を `ObstacleLayers` として配信し、
-同じ層を並べた AI 入力用の可視化画像を配信する。
+同じ層を並べた AI 入力用の可視化画像を配信する。AI助言へは数値と画像を
+`ObstacleLayerObservation`の一つの観測として渡す。
 停止判定は行わない。前方閉塞は `obstacle_monitor` が `/scan` のみから判定する。
 
 ## 2. 前提
@@ -62,8 +63,19 @@ ros2 run rqt_image_view rqt_image_view /obstacle/layer_view
 `point_count` が 0 の層は未観測であり、障害物が無いことを意味しない。
 TF が無い、入力が届いていない、その高さが観測範囲外のいずれでも 0 になる。
 
+| 出力topic | 型 | QoS | 用途 |
+| --- | --- | --- | --- |
+| `/obstacle/layers` | `tc_perception_msgs/ObstacleLayers` | BEST_EFFORT / VOLATILE / depth 1 | 回避幅の上限と観測表示 |
+| `/obstacle/layer_view` | `sensor_msgs/Image` | RELIABLE / VOLATILE / depth 1 | 画像表示 |
+| `/obstacle/layer_observation` | `tc_perception_msgs/ObstacleLayerObservation` | BEST_EFFORT / VOLATILE / depth 1 | AI助言へ渡す同じ入力集合の数値・画像 |
+
+層ごとの`observation_start_stamp`・`observation_end_stamp`は最古・最新の入力観測時刻で、
+scanは同じ時刻、MID-360は累積フレームの範囲を持つ。点数0なら両方0になる。
+数値・画像のheaderは点数のある層の最新観測時刻で、全層未観測なら0になる。
+最新のheaderだけで全層の鮮度を判断せず、層ごとの時刻範囲を使う。
+
 単体確認は `python3 -m pytest src/lidar_layer_slicer/tests` で行う。
-層の切り出し、横移動余裕、画像の座標写像を固定している。
+層の切り出し、横移動余裕、画像の座標写像、入力の観測時刻による失効と数値・画像の対応を確認する。
 実機センサ、Gazebo、実際の取付での妥当性は確認していない。
 
 ## 7. 記録済み bag からの再現
@@ -93,8 +105,11 @@ python3 src/lidar_layer_slicer/tools/analyze_bag_layers.py <bag のディレク�
 ```
 点群は場面の直前 `--accumulate-sec` 分だけを復号するため、長い bag でも数十秒で終わる。
 
-scan層は計測時刻が1秒を超えて古い場合、点を出さない。
-層画像の発行時刻が新しくても、古いscanを観測済みとして保持しない。
+scan層は計測時刻が1秒を超えて古い場合、点を出さない。MID-360も元の観測時刻で
+`accumulate_window_sec`以内のフレームだけを使い、既定は1秒である。
+時刻0・0.2秒を超える未来時刻・期限切れを取り込まず、同時刻の再送と順序逆転で保持時間を延ばさない。
+失効したsourceの層は点数0・観測時刻0へ戻す。ROS時計が逆行した場合は保持する観測を破棄し、
+新しい時刻系の入力から再開する。模擬時計が停止している間は壁時計で失効させない。
 
 ## 路面支持
 

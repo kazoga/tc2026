@@ -12,8 +12,10 @@
 
 ## 2. 外部契約
 
-購読する層画像・写真・層数値はBEST_EFFORT / VOLATILE / depth 1で、
+購読する写真と`/obstacle/layer_observation`はBEST_EFFORT / VOLATILE / depth 1で、
 結果のavoidance_adviceはRELIABLE / VOLATILE / depth 10のeventとして出す。
+ObstacleLayerObservationは同じ観測群から作ったObstacleLayersとImageを含む。
+画像と数値を別々に購読して組み合わせず、受信した一つのメッセージを要求中は固定する。
 制御はtopicではなくRequestAvoidanceAdviceのresultを使う。
 goalは経路の幅と前方ヒントを持ち、画像はserverが保持する。
 resultは分類を含むAvoidanceAdvice、advice_valid、failure_reasonである。
@@ -26,7 +28,11 @@ feedbackは処理段階と経過時間を返す。設定一覧は[README](../REA
 最大35秒の保持範囲から、現在の近傍反射と過去の実測点が空間的に整合し、
 距離と方位が接近時の外観を見やすい写真と、その約2秒前の写真を最大2枚追加する。
 両方とも過去の実測点による裏付けを要求する。静止位置対応の候補で、同一物体の確定ではない。
-最新写真はヘッダ時刻で2秒以内、現在のLiDARは1秒以内とし、時刻を照合する。
+最新写真はヘッダ時刻で2秒以内、現在のLiDARは各層の最古観測時刻で1秒以内とし、時刻を照合する。
+層のobservation_start_stampとobservation_end_stampは元の観測時刻の範囲であり、
+点を観測した全層について範囲の順序・鮮度を検査する。最新scanで古いMID-360を有効化しない。
+層画像と数値のHeaderは同じ座標系・時刻を要求する。写真との最大時刻差は全寄与観測も含めて検査する。
+再受信で観測時刻を更新しないため、通信遅延と同じ観測の反復配信でも有効期限は延びない。
 記録では画像ヘッダが受信より約1秒古く、受信時刻で代用すると自己移動の対応がずれる。
 古い履歴写真には経過時間を明示する。
 時刻0と許容値を超える未来時刻は不正とする。YUYV写真はBGRへ変換する。

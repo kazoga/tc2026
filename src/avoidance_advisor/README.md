@@ -21,18 +21,23 @@ codex login status
 ros2 launch avoidance_advisor avoidance_advisor.launch.py
 ```
 
-共通bringupでは層ノードと一緒に既定で起動する。単独起動では層画像・層数値と
-camera_topic（既定 /usb_cam/image_raw）を供給する。認証・ネットワーク・利用枠が必要である。
+共通bringupでは層ノードと一緒に既定で起動する。単独起動では画像と数値を一括した
+`/obstacle/layer_observation`（ObstacleLayerObservation）とcamera_topic
+（既定 /usb_cam/image_raw）を供給する。認証・ネットワーク・利用枠が必要である。
 写真とLiDAR画像はクラウドの推論へ送信される。
 
 ## 入力と保存
 
 カメラは直前約12秒から最大4枚を時刻順に選び、画像引数で直接添付する。自己位置で補正したscan履歴の画像・数値も添付する。
-最新写真は2秒以内、現在の層画像・層数値は1秒以内、現在の写真・層画像・層数値の時刻差は設定内であることを要求する。
+最新写真は2秒以内、現在の層画像・層数値に寄与した各層の最古の観測は1秒以内、
+写真と寄与観測の時刻差は設定内であることを要求する。層画像と数値は同一メッセージから固定する。
+新しいscanと混在しても古い点群を採用せず、同じ観測の再配信で有効期限を延長しない。
 古い履歴写真は動きの比較に使う。さらに最大35秒前までの履歴から、
 現在の近傍反射と空間的に整合し、接近時の外観を見やすい写真と、その約2秒前の写真を最大2枚追加する。
 写真は最大6枚で、選択候補は静的な位置対応の仮説であり、物体の同一性の保証ではない。LiDARは層画像と距離・幅の数値であり、生点群全量ではない。
 入力不足・古い入力・変換失敗では分類を成立させない。
+観測時刻範囲を持たない層数値は採用しない。bag再生では元のscan・点群を層ノードへ入力し、
+観測時刻付きの層画像・数値を生成する。
 
 要求ごとの作業ディレクトリに写真、layers.png、observations.json、advice_schema.json、
 scan_history.png、必要ならcamera_target_before.png・camera_target.png、classification_instructions.txt、prompt.txt、stdout.txt、stderr.txtを保存する。

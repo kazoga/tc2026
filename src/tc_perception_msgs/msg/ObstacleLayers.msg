@@ -5,7 +5,8 @@
 # 備考: 前方閉塞判定には使わない。停止判定は obstacle_monitor が topURG のみから行う。
 #       本メッセージは AI 助言の入力と回避幅の上限算出に使う観測値である。
 #
-# header.stamp は層の生成に使った最新フレームの観測時刻、frame_id は base_link とする。
+# header.stamp は点数のある層に使った最新フレームの観測時刻、frame_id は base_link とする。
+# 全層未観測ならstampは0。各層の鮮度はそのobservation_start_stamp/end_stampで判定する。
 std_msgs/Header header
 
 ObstacleLayer[] layers

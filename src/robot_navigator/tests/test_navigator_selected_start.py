@@ -184,6 +184,31 @@ def test_recovery_return_uses_same_low_speed_mode_as_free_points():
         assert node._recovery_motion == (phase != 'none')
 
 
+def test_same_pose_and_stamp_switching_running_avoiding_resets_arrival_latches():
+    node, _ = harness()
+    route = Route(version=101)
+    route.header.stamp.sec = 10
+    route.header.frame_id = 'map'
+    RobotNavigator.on_active_route(node, route)
+    RobotNavigator.on_resume_follower(node, state(node))
+    target_stamp = node._last_goal_stamp
+    goal_sequence = node._goal_sequence
+    for mode in ('AVOIDING', 'RUNNING'):
+        node._within_goal_pos_tolerance = node._within_goal_ang_tolerance = True
+        node.integral_w = node.prev_yaw_error = 1.
+        node.now += .1
+        message = state(node)
+        message.state = mode
+        RobotNavigator.on_resume_follower(node, message)
+        assert node.current_goal == message.target.pose
+        assert node._last_goal_stamp == target_stamp
+        assert node._goal_sequence == goal_sequence
+        assert node._follower_control_state == mode
+        assert not node._within_goal_pos_tolerance and not node._within_goal_ang_tolerance
+        assert node.integral_w == node.prev_yaw_error == 0.
+        assert not node._recovery_motion
+
+
 def test_recovery_local_wait_invalidates_goal_before_low_speed_retry():
     node, commands = harness()
     route = Route(version=101)

@@ -12,6 +12,11 @@ float32 height_m         # 床面からの層の中心高さ [m]
 float32 thickness_m      # 層の厚さ [m]（中心から上下へ half を取る）
 int32 point_count        # 層に含まれた点数。0 は未観測であり、障害物なしを意味しない
 
+# この層に使った入力フレームの観測時刻範囲。scan は開始・終了が同じ時刻。
+# 点数0または入力失効時は両方0。発行・受信時刻で置き換えない。
+builtin_interfaces/Time observation_start_stamp
+builtin_interfaces/Time observation_end_stamp
+
 # 直進帯（車体幅＋余裕）内の最近傍距離 [m]。該当点が無い場合は inf。
 # 横移動量の判定は forward_range_m までで行うが、この距離には上限を設けない。
 float32 nearest_x_m

@@ -14,6 +14,7 @@ rosbag には生画像と構造化された認識結果が残るため、後か�
 - 認識結果の重畳表示用メッセージ (`PerceptionOverlay`) の定義。
 - 重畳する検出 1 件分 (`OverlayDetection`) の定義。
 - LiDAR水平スライス各層の観測結果 (`ObstacleLayers`・`ObstacleLayer`) の定義。
+- 同じ入力から作った層数値と画像をまとめる `ObstacleLayerObservation` の定義。
 
 ## 起動方法
 本パッケージはノードを持たず、`colcon build` により他パッケージと同時にビルドされます。
@@ -22,6 +23,7 @@ rosbag には生画像と構造化された認識結果が残るため、後か�
 ros2 interface show tc_perception_msgs/msg/PerceptionOverlay
 ros2 interface show tc_perception_msgs/msg/OverlayDetection
 ros2 interface show tc_perception_msgs/msg/ObstacleLayers
+ros2 interface show tc_perception_msgs/msg/ObstacleLayerObservation
 ```
 
 ## 外部インタフェース
@@ -33,6 +35,7 @@ ros2 interface show tc_perception_msgs/msg/ObstacleLayers
 | `OverlayDetection` | 画像へ重畳する検出 1 件（矩形・ラベル・スコア・採用可否）。 |
 | `ObstacleLayers` | 水平スライス各層の点数・最近傍距離・左右の横移動余裕。 |
 | `ObstacleLayer` | 1 層分の観測結果（`ObstacleLayers.layers` の配列要素）。 |
+| `ObstacleLayerObservation` | 同じ入力集合から作った `layers` と `image`。AI助言の観測入力。 |
 
 ### フレームの紐付け
 `PerceptionOverlay.header` には、判定根拠となった元画像フレームの `stamp` / `frame_id` を
@@ -50,6 +53,7 @@ ros2 interface show tc_perception_msgs/msg/ObstacleLayers
 | `/perception/traffic_signal/overlay` | `traffic_signal_recognizer` |
 | `/perception/road_blockage/overlay` | `road_blockage_detector` |
 | `/obstacle/layers` | `lidar_layer_slicer` |
+| `/obstacle/layer_observation` | `lidar_layer_slicer` |
 
 制御経路で使う `/sig_recog`・`/road_blocked` は従来どおり各認識ノードが配信します。
 `PerceptionOverlay.decision` にも判定値を持たせているのは、表示上の検出枠と判定が
@@ -63,3 +67,12 @@ ros2 interface show tc_perception_msgs/msg/ObstacleLayers
 `point_count` が 0 の層は未観測であり、障害物が無いことを意味しません。MID-360 は仰角
 -7°〜+52° を前下がり取付で使うため、観測できる高さ帯が距離に依存します。
 `required_*_offset_m` が inf の層は、その層では通行可能な横移動量が見つからないことを表します。
+
+各層の`observation_start_stamp`と`observation_end_stamp`は、生成に使用した入力フレームの
+最古・最新の観測時刻です。scanでは両者が同じ時刻で、累積したMID-360では時間範囲になります。
+点数0の層は両方0です。`ObstacleLayers.header.stamp`は点数のある層の最新観測時刻で、
+全層未観測なら0です。受信時刻・発行時刻で観測時刻を置き換えず、利用側は層ごとの時刻範囲で
+鮮度を判定します。新しいscanの存在によって古いMID-360の層が新しくなることはありません。
+
+`ObstacleLayerObservation`は数値と画像を同じメッセージに保持します。画像のheaderは
+`layers.header`と一致します。AI助言はこの組を使い、表示用画像と数値の別topicを組み合わせません。

@@ -521,18 +521,30 @@ class RouteFollowerNode(Node):
     def _on_obstacle_layers(self, msg: ObstacleLayers) -> None:
         """層スライスの観測値から、全層で共通に使える左右の余裕を Core へ渡す.
 
-        点が 1 点も無い層は未観測であり、障害物が無いことを意味しないため最小値の
-        算出から外す。全層が未観測の場合は余裕なしとして扱わず、Core 側が採取幅と
-        大域上限だけで判断できるよう、値を更新しない。
+        元の観測時刻が新鮮で、点を観測した層だけを使う。全層が未観測・失効した
+        場合は層由来の制約を解除し、Core が採取幅と大域上限で判断する。
         """
-        observed = [layer for layer in msg.layers if layer.point_count > 0]
+        now = self.get_clock().now().nanoseconds * 1e-9
+        observed = []
+        oldest = now
+        if msg.header.frame_id != 'base_link':
+            self.core.clear_layer_clearance()
+            return
+        for layer in msg.layers:
+            start = layer.observation_start_stamp.sec + layer.observation_start_stamp.nanosec * 1e-9
+            end = layer.observation_end_stamp.sec + layer.observation_end_stamp.nanosec * 1e-9
+            if (layer.point_count > 0 and 0.0 < start <= end <= now
+                    and now - start <= self.core.layer_clearance_timeout_sec):
+                observed.append(layer)
+                oldest = min(oldest, start)
         if not observed:
+            self.core.clear_layer_clearance()
             return
         left = min(self.core._positive_clearance(layer.available_left_offset_m)
                    for layer in observed)
         right = min(self.core._positive_clearance(layer.available_right_offset_m)
                     for layer in observed)
-        self.core.update_layer_clearance(left, right)
+        self.core.update_layer_clearance(left, right, observed_age=now - oldest)
 
     def _maybe_request_advice(self) -> None:
         """Core が助言を求めている場合に action の goal を送る."""

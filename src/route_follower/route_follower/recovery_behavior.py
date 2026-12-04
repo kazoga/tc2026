@@ -496,7 +496,7 @@ class RecoveryBehavior:
             label, goal = self.avoid_subgoals[0]
             distance = self._euclid_xy(self.current_pose,goal)
             # 自由点では角を切り過ぎない。既存WPへの復帰は通常の到達判定を使う。
-            arrival = min(self.arrival_threshold, .25) if len(self.avoid_subgoals) > 1 else self.arrival_threshold
+            arrival = .25 if len(self.avoid_subgoals) > 1 else self.arrival_threshold
             if distance < arrival:
                 self.avoid_subgoals.popleft()
                 if not self.avoid_subgoals:

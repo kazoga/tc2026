@@ -31,7 +31,7 @@ from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
 from sensor_msgs.msg import Image, LaserScan
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from tc_diagnostics import DiagnosticReporter, report_alive
-from tc_perception_msgs.msg import ObstacleLayers
+from tc_perception_msgs.msg import ObstacleLayerObservation, ObstacleLayers
 from tc_route_msgs.action import RequestAvoidanceAdvice
 from tc_route_msgs.msg import AvoidanceAdvice
 
@@ -41,6 +41,7 @@ from avoidance_advisor.cli_core import (PROMPT_PLACEHOLDER, STATUS_CANCELED,
                                         STATUS_DONE, STATUS_TIMEOUT, CliConfig,
                                         CliRunner, DEFAULT_COMMAND, CLASSIFICATION_INSTRUCTIONS)
 from avoidance_advisor.history_core import PoseSample, build_scan_history, target_view_sequence
+from avoidance_advisor.observation_core import layer_observation_error, observed_ranges
 from avoidance_advisor.recovery_core import (RECOVERY_INSTRUCTIONS, recovery_schema,
     parse_recovery, build_recovery_prompt, recovery_cli_config)
 import math
@@ -85,14 +86,13 @@ class AvoidanceAdvisorNode(Node):
         self.declare_parameter('scan_offset_x_m', 0.075)
 
         self._bridge = CvBridge()
-        self._layer_image: Optional[Image] = None
+        self._layer_observation: Optional[ObstacleLayerObservation] = None
         self._camera_image: Optional[Image] = None
         self._camera_history = deque(maxlen=96)
         self._scan_history = deque(maxlen=180)
         self._pose_history = deque(maxlen=480)
         self._pose_frame = ''
         self._camera_lock = threading.Lock()
-        self._layers: Optional[ObstacleLayers] = None
 
         qos_stream = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
                                 durability=QoSDurabilityPolicy.VOLATILE, depth=1)
@@ -100,14 +100,12 @@ class AvoidanceAdvisorNode(Node):
                                durability=QoSDurabilityPolicy.VOLATILE, depth=10)
         callback_group = ReentrantCallbackGroup()
 
-        self.sub_layer_view = self.create_subscription(
-            Image, 'obstacle/layer_view', self._on_layer_image, qos_stream,
+        self.sub_layer_observation = self.create_subscription(
+            ObstacleLayerObservation, 'obstacle/layer_observation',
+            self._on_layer_observation, qos_stream,
             callback_group=callback_group)
         self.sub_camera = self.create_subscription(
             Image, 'camera/image_raw', self._on_camera_image, qos_stream,
-            callback_group=callback_group)
-        self.sub_layers = self.create_subscription(
-            ObstacleLayers, 'obstacle/layers', self._on_layers, qos_stream,
             callback_group=callback_group)
         self.sub_scan_history = self.create_subscription(
             LaserScan, 'scan', self._on_scan_history, qos_stream, callback_group=callback_group)
@@ -159,8 +157,8 @@ class AvoidanceAdvisorNode(Node):
         )
 
     # ========================= 入力 =========================
-    def _on_layer_image(self, msg: Image) -> None:
-        self._layer_image = msg
+    def _on_layer_observation(self, msg: ObstacleLayerObservation) -> None:
+        self._layer_observation = msg
 
     def _on_camera_image(self, msg: Image) -> None:
         with self._camera_lock:
@@ -209,9 +207,6 @@ class AvoidanceAdvisorNode(Node):
             if not self._pose_history or stamp-self._pose_history[-1].stamp >= .1:
                 self._pose_history.append(PoseSample(stamp, p.x, p.y, yaw))
 
-    def _on_layers(self, msg: ObstacleLayers) -> None:
-        self._layers = msg
-
     # ========================= action =========================
     def _on_goal(self, goal_request) -> GoalResponse:
         if not bool(self.get_parameter('enabled').value):
@@ -232,7 +227,13 @@ class AvoidanceAdvisorNode(Node):
         goal = goal_handle.request
         started = time.monotonic()
         # ROSメッセージは受信後に変更しない。参照を固定して同じ要求の観測を保存する。
-        layers, layer_image, camera_image = self._layers, self._layer_image, self._camera_image
+        observation = self._layer_observation
+        now = self.get_clock().now().nanoseconds * 1e-9
+        reason = layer_observation_error(observation, now)
+        if reason:
+            return self._finish(goal_handle, None, reason, '')
+        layers, layer_image = observation.layers, observation.image
+        camera_image = self._camera_image
         with self._camera_lock:
             history = list(self._camera_history)
             if self._camera_image is not None and (not history or history[-1] is not self._camera_image):
@@ -248,13 +249,12 @@ class AvoidanceAdvisorNode(Node):
         layer_name = self._encode_image(layer_image, files, LAYER_IMAGE_NAME)
         camera_name = self._encode_image(camera_image, files, CAMERA_IMAGE_NAME)
         if (not layer_name or not camera_name or layers is None or not layers.layers
-                or not any(layer.point_count > 0 for layer in layers.layers)
-                or self._message_age_sec(layers) > 1.0 or self._message_age_sec(layer_image) > 1.0):
+                or not any(layer.point_count > 0 for layer in layers.layers)):
             return self._finish(goal_handle, None, 'missing_or_stale_observation', '')
         if self._message_age_sec(camera_image) > float(self.get_parameter('camera_max_age_sec').value):
             return self._finish(goal_handle, None, 'stale_camera', '')
-        stamps = [message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
-                  for message in (layer_image, camera_image, layers)]
+        stamps = [camera_image.header.stamp.sec + camera_image.header.stamp.nanosec * 1e-9]
+        stamps.extend(stamp for bounds in observed_ranges(layers) for stamp in bounds)
         if max(stamps) - min(stamps) > float(self.get_parameter('observation_max_skew_sec').value):
             return self._finish(goal_handle, None, 'observation_time_mismatch', '')
         recovery = getattr(goal, 'purpose', '') == 'recovery'
@@ -287,6 +287,12 @@ class AvoidanceAdvisorNode(Node):
         files['observations.json'] = json.dumps({
             'camera_stamp': camera_image.header.stamp.sec + camera_image.header.stamp.nanosec * 1e-9,
             'lidar_stamp': layers.header.stamp.sec + layers.header.stamp.nanosec * 1e-9,
+            'layer_observation_ranges': [
+                {'name': layer.name, 'source': layer.source,
+                 'start': bounds[0], 'end': bounds[1]}
+                for layer, bounds in zip(
+                    (layer for layer in layers.layers if layer.point_count > 0),
+                    observed_ranges(layers))],
             'camera_history_age_sec': camera_history,
             'scan_history': history_trace,
             'target_views': target_views,
@@ -301,6 +307,12 @@ class AvoidanceAdvisorNode(Node):
 
         self._publish_feedback(goal_handle, 'invoking', started)
         runner = self._recovery_runner if recovery else self._runner
+        now = self.get_clock().now().nanoseconds * 1e-9
+        reason = layer_observation_error(observation, now)
+        if reason:
+            return self._finish(goal_handle, None, reason, '')
+        if self._message_age_sec(camera_image) > float(self.get_parameter('camera_max_age_sec').value):
+            return self._finish(goal_handle, None, 'stale_camera', '')
         invocation = runner.start(prompt, files=files)
         if invocation is None:
             return self._finish(goal_handle, None, REASON_BUSY, '')
@@ -374,7 +386,9 @@ class AvoidanceAdvisorNode(Node):
         書式は lidar_layer_slicer の構造化テキストに合わせる。層が未受信の場合は
         その旨を 1 行で伝え、AI が観測値なしで判断していることを分かるようにする。
         """
-        layers = self._layers if layers is None else layers
+        if layers is None:
+            observation = self._layer_observation
+            layers = observation.layers if observation is not None else None
         if layers is None or not layers.layers:
             return ['layers=unavailable']
         lines = [f'robot_width_m={layers.robot_width_m:.2f} '

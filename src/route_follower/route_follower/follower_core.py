@@ -671,7 +671,7 @@ class FollowerCore(RecoveryBehavior):
         # --- 1) 回避中の処理 ---
         if self.status == FollowerStatus.AVOIDING and self.avoid_active and self.avoid_subgoals:
             label, pose = self.avoid_subgoals[0]
-            if self._euclid_xy(cur_pose, pose) < self.arrival_threshold:
+            if self._euclid_xy(cur_pose, pose) < .25:
                 self.log(f"[FollowerCore] Avoidance sub-goal reached: {label}")
                 self.avoid_subgoals.popleft()
                 self.stagnation_hold_start = None
@@ -941,17 +941,27 @@ class FollowerCore(RecoveryBehavior):
         return FollowerOutput(self.last_target, self._make_state_dict())
 
     # ========================= AI 助言 =========================
-    def update_layer_clearance(self, left_open_m: float, right_open_m: float) -> None:
+    def update_layer_clearance(self, left_open_m: float, right_open_m: float,
+                               observed_age: float = 0.0) -> None:
         """層スライス由来の実測空き幅を受け取る.
 
         Args:
             left_open_m (float): 左へ使用可能な横移動量 [m].
             right_open_m (float): 右へ使用可能な横移動量 [m].
+            observed_age (float): 使用した最古の観測からの経過秒数.
         """
         with self._hint_lock:
+            if not math.isfinite(observed_age) or observed_age < 0.0:
+                self._layer_stamp = None
+                return
             self._layer_left_open_m = self._positive_clearance(left_open_m)
             self._layer_right_open_m = self._positive_clearance(right_open_m)
-            self._layer_stamp = time.time()
+            self._layer_stamp = time.time() - observed_age
+
+    def clear_layer_clearance(self) -> None:
+        """未観測の通知で層由来の追加制約を解除する。採取幅は保持する。"""
+        with self._hint_lock:
+            self._layer_stamp = None
 
     def _get_layer_clearance(self) -> Tuple[float, float, bool]:
         """実測空き幅と、その値が新しいかを返す."""

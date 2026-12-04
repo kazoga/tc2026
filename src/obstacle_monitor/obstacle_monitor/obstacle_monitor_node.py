@@ -62,7 +62,7 @@ class ObstacleMonitorNode(Node):
 
         # 前方閉塞判定で利用する分位点[%]（帯内の下位何%を評価するか）
         self.declare_parameter('front_clearance_percentile', 5.0)
-        # 前方閉塞判定を有効にするために必要な最小点数
+        # 前方閉塞判定を有効にするために必要な車幅帯内の最小点数
         self.declare_parameter('front_clearance_min_points', 5)
 
         # 回避対象障害物の最大距離 [m]（legacy: 1.5m 固定）
@@ -352,12 +352,12 @@ class ObstacleMonitorNode(Node):
             robot_width_m: ロボット全幅[m]（安全マージン込み）。
             stop_dist_m: 停止距離[m]。
             percentile: 分位点[%]（例: 5.0 → 帯内x距離の下位5%を評価）。
-            min_points: 判定に必要な最小点数。
+            min_points: 判定に必要な車幅帯内の最小点数。
 
         Returns:
             Tuple[bool, float]: (前方閉塞していればTrue, 最近傍距離[同分位点])。
         """
-        if pts.size == 0 or pts.shape[0] < min_points:
+        if pts.size == 0:
             return False, float('inf')
 
         xs = pts[:, 0]
@@ -366,10 +366,10 @@ class ObstacleMonitorNode(Node):
         # y方向±half_widthの帯内
         half_w = 0.5 * robot_width_m
         mask = (xs > 0.0) & (np.abs(ys) <= half_w)
-        if not np.any(mask):
+        x_band = xs[mask]
+        if x_band.size == 0 or x_band.size < min_points:
             return False, float('inf')
 
-        x_band = xs[mask]
         x_q = float(np.percentile(x_band, percentile))
         return x_q <= stop_dist_m, x_q
 
