@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "revision": "r005",
-  "status": "default_selected_not_field_verified",
+  "status": "source_widths_updated_not_deployed_not_field_verified",
   "normal_waypoints": 1525,
   "task_a_waypoints": 1587,
   "task_a_checkpoints": [
@@ -24,18 +24,20 @@
     "earth_frame_id": "earth"
   },
   "verification": {
-    "installed_route_builder": "all fixed positions and widths verified for normal and Task A routes",
-    "map_set_tests": "5 passed",
+    "route_builder": "source RouteBuilder: 1525 normal / 1587 Task A waypoints; fixed widths and 16 stops verified",
+    "non_width_columns": "all labels, coordinates, headings, stop and skip attributes preserved",
+    "signal_corridor_widths": "22 protected waypoints verified",
+    "deployment": "not performed; active map set unchanged",
     "field_run": "not performed"
   },
   "route_files_sha256": {
-    "fixed/part1.csv": "22dc2e6717aefeea37105b736d39033106c23d86f26f8e9b718afdfb7c1ac1fd",
-    "fixed/part2.csv": "b27d5a681c77184ac296386e74e8849be919f07d20b24be5846bdf59d2cff755",
-    "fixed/waypoints.csv": "6ef952aceb1e4a549055e37c4713ae2941a0190b5cab2c706949997efc63f19d",
+    "fixed/part1.csv": "85511bbf3b9df34649be6e28123819ee4248470cbc308c0f17f8f075c7809967",
+    "fixed/part2.csv": "2b76921d0d1c6fa20bf34c881d71d44269ce8d7a50fe73f8482317e8e4ef2ea7",
+    "fixed/waypoints.csv": "304d92cd9a832e686934263a755c8b2e9b414cfd7a3202a66da96a91a9c63fc4",
     "projection.yaml": "dc047691ab8955a3c514414e1f90dc518230111a325b3874e1e7320cd142561b",
     "route_config.yaml": "215448d735709883518e0744d5487d175a043f06adee57f5187596300041ee0b",
     "route_config_task_a.yaml": "579aafa87bad95b535ffa1cd05d92aebbbfcc4a5aff0e6509959cfa23c757157",
-    "survey.json": "09a86d8e1fb433a766595d35f5d007540e371ff08004fd1f63151f98bc25d80f",
+    "survey.json": "598b3e651318dfb5926137db4838ae90da042125398be8a7f2e90cb4aec3f5db",
     "variable/edges.csv": "7b070552326dcd7183b403ce9e2c9525d853f9b16c4289b6a9f40389f42e2d83",
     "variable/nodes.csv": "044e60d9b5962bfd9dca24ca9486b698c21b856250c3e43a07aa4be548a57565",
     "variable/segments/edge_G_O2.csv": "129b1d8d81962ba6d1b6c8bb777e0361ab7af455f2080ddc5c8553e6ad7d85dd",
@@ -51,5 +53,98 @@
     "variable/segments/edge_O8_O9.csv": "096b75efa0432952af02382492da04abbcdf29411f5bd97ee293bb03dddf41ad",
     "variable/segments/edge_O9_O11.csv": "0344bff7e2bcb77f244ebd79ec773de05023a2ea1af6c283a3926254b1829b79",
     "variable/segments/edge_O9_O5.csv": "7280ff7823305031b90fe95ae644842a1e439b9b564b2f07da730b8bc6302ee6"
+  },
+  "width_revision": "pr15",
+  "selected_set_matches_route_files": false,
+  "width_source_commit": "1a272cd09f5326c799898c3b342e831063a77c35",
+  "protected_widths": {
+    "WP1171": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP1175": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP1179": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP1182": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP1185": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP1187": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP1188": {
+      "right_is_open": "0.0",
+      "left_is_open": "0.2"
+    },
+    "WP1194": {
+      "right_is_open": "0.0",
+      "left_is_open": "0.2"
+    },
+    "WP2946": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2947": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2949": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2952": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2953": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2954": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2956": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2960": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2961": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2963": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2964": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2968": {
+      "right_is_open": "0.2",
+      "left_is_open": "0.2"
+    },
+    "WP2971": {
+      "right_is_open": "0.0",
+      "left_is_open": "0.2"
+    },
+    "WP2973": {
+      "right_is_open": "0.0",
+      "left_is_open": "0.2"
+    }
   }
 }

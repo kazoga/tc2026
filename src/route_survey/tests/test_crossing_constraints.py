@@ -25,11 +25,11 @@ def _inputs():
     return rows, metadata, regions
 
 
-def test_only_twenty_width_rows_change_from_the_preserved_source():
+def test_only_the_crossing_width_rows_change_from_the_preserved_source():
     rows, metadata, regions = _inputs()
     source = [dict(row) for row in rows]
     original = {row['label']: row for row in metadata['widths_before_crossing_constraint']}
-    assert len(original) == 20
+    assert len(original) == 37
     for row in source:
         row.update(original.get(row['label'], {}))
     serialized = io.StringIO(newline='')
@@ -41,7 +41,7 @@ def test_only_twenty_width_rows_change_from_the_preserved_source():
     geometry = reconstruct_geometry(source, metadata)
     assert enforce_crossings(source, geometry, regions, metadata['arc_guard_m']) == rows
     changed = [(before, after) for before, after in zip(source, rows) if before != after]
-    assert len(changed) == 20
+    assert len(changed) == 37
     for before, after in changed:
         assert all(before[key] == after[key] for key in before
                    if key not in ('left_is_open', 'right_is_open'))

@@ -5,15 +5,19 @@
   "files": [
     {
       "file": "fixed/part1.csv",
-      "source_sha256": "e7eeadddf03674abd322031e8284473774166baffd79a6d91e51e1874fae919f",
+      "source_sha256": "df77a8fca55695041f043e674086598fcafb1d82c7ebb29d165ffd1be795deff",
       "original_points": 739,
-      "points": 279
+      "points": 279,
+      "selection": "preserved_labels",
+      "non_width_sha256": "4da0c3b703c841fe9442a242484bba4b8af5d14bba57ae77b38aacdf45ef8172"
     },
     {
       "file": "fixed/part2.csv",
-      "source_sha256": "2f698566987021fb2d48f5d6d2fa1df430b76b2546053cd0bf930717cdccf575",
+      "source_sha256": "5b42a9ced10cca47221b45b15c5b0862ce4a0a86f2480aa6f68f8f27535c7429",
       "original_points": 2965,
-      "points": 1246
+      "points": 1246,
+      "selection": "preserved_labels",
+      "non_width_sha256": "871ac767ba70356a0a3fb2439c718252e89032fece4eecf59f16f423e5d1cc88"
     },
     {
       "file": "variable/segments/edge_G_O2.csv",

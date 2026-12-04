@@ -28,6 +28,12 @@ def read(path):
         return list(csv.DictReader(stream))
 
 
+def non_width_digest(rows):
+    geometry = [{k: v for k, v in row.items() if k not in ('left_is_open', 'right_is_open')}
+                for row in rows]
+    return hashlib.sha256(json.dumps(geometry, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def test_all_generated_segments_keep_geometry_attributes_and_sources():
     manifest = json.loads((OUTPUT/'thinning.json').read_text())
     count = 0
@@ -35,8 +41,18 @@ def test_all_generated_segments_keep_geometry_attributes_and_sources():
         path = Path(entry['file'])
         assert hashlib.sha256((SOURCE/path).read_bytes()).hexdigest() == entry['source_sha256']
         original, result = read(SOURCE/path), read(OUTPUT/path)
-        indices = thin.thin_indices(original, manifest['spacing_m'], manifest['tolerance_m'])
+        if entry.get('selection') == 'preserved_labels':
+            assert path.parts[0] == 'fixed'
+            lookup = {row['label']: i for i, row in enumerate(original)}
+            indices = [lookup[row['label']] for row in result]
+            assert indices == sorted(set(indices))
+            assert non_width_digest(result) == entry['non_width_sha256']
+        else:
+            assert 'selection' not in entry
+            indices = thin.thin_indices(original, manifest['spacing_m'], manifest['tolerance_m'])
         assert result == [original[i] for i in indices]
+        assert len(original) == entry['original_points']
+        assert len(result) == entry['points']
         assert indices[0] == 0 and indices[-1] == len(original)-1
         xy = thin.coordinates(original)
         for a, b in zip(indices, indices[1:]):
