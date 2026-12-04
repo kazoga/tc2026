@@ -168,7 +168,6 @@ class FollowerCore:
         self.avoid_min_offset_m = 0.35
         self.avoid_max_offset_m = 5.0
         self.avoid_forward_clearance_m = 2.0
-        self.max_avoidance_attempts_per_wp = 2
         self.avoid_back_offset_m = 0.5
         self.avoid_rejoin_max_waypoints = 5
         self.avoid_rejoin_max_distance_m = 15.0
@@ -233,6 +232,10 @@ class FollowerCore:
         # reroute待機
         self.reroute_wait_start: Optional[float] = None
         self.reroute_wait_deadline: Optional[float] = None
+        self._reroute_stop_since: Optional[float] = None
+        self._reroute_sequence = 0
+        self.reroute_request_context: Optional[Tuple[int, int, int]] = None
+        self._obstacle_retry_pending = False
 
         # 起動時自動開始フラグ
         self.start_immediately: bool = True
@@ -540,6 +543,9 @@ class FollowerCore:
         self.last_stagnation_reason = ""
         self.reroute_wait_start = None
         self.reroute_wait_deadline = None
+        self._reroute_stop_since = None
+        self.reroute_request_context = None
+        self._obstacle_retry_pending = False
         self.stagnation_grace_until = time.time() + self.stagnation_grace_sec
         if route.waypoints and self.status != FollowerStatus.ALIGNING_STOP:
             self.last_target = route.waypoints[self.index].pose
@@ -615,6 +621,19 @@ class FollowerCore:
         cur_wp = self.route.waypoints[self.index]
         cur_pose = self.current_pose
 
+        retry_output = self._tick_obstacle_retry(fb_major, enough)
+        if retry_output is not None:
+            return retry_output
+
+        # ヒント不足も停止確認時から不明として扱い、滞留検出や計測復旧で期限を後ろへずらさない。
+        if (self.use_ai_advice
+                and self.status in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING,
+                                    FollowerStatus.STAGNATION_DETECTED, FollowerStatus.WAITING_OBSTACLE)
+                and not (self.status == FollowerStatus.RUNNING
+                         and self._euclid_xy(cur_pose, cur_wp.pose) < self.arrival_threshold)
+                and not (enough and self._advice_hint_fresh()) and self._is_currently_stopped()):
+            return self._retry_obstacle('no_hint')
+
         # 停止と前方遮蔽の継続を追跡する（助言の問い合わせ条件）。
         self._update_advice_trigger(fb_major, enough)
 
@@ -660,10 +679,7 @@ class FollowerCore:
 
             # 回避継続中：滞留チェック（グレース期間は対象外）
             if time.time() >= self.stagnation_grace_until and self._check_stagnation_tick(exclude_stop=False):
-                self.log("[FollowerCore] Re-stagnation during avoidance -> WAITING_REROUTE")
-                self.avoid_active = False
-                self.last_stagnation_reason = "avoidance_failed"
-                self._enter_waiting_reroute()
+                return self._retry_obstacle("avoidance_failed")
             return FollowerOutput(self.last_target, self._make_state_dict())
 
         # --- 2) 停止点での方位合わせと待機 ---
@@ -733,6 +749,14 @@ class FollowerCore:
 
         # --- 3) WAITING_REROUTE の解除・タイムアウト管理 ---
         if self.status == FollowerStatus.WAITING_REROUTE:
+            if (enough and self._advice_hint_fresh() and not fb_major
+                    and not self._is_road_blocked_sustained()):
+                self._retry_obstacle('front_cleared')
+                self._tick_obstacle_retry(fb_major, enough)
+                if ((cur_wp.line_stop or cur_wp.signal_stop)
+                        and self._euclid_xy(cur_pose, cur_wp.pose) < self.arrival_threshold):
+                    return self._begin_stop_alignment(cur_wp, cur_pose)
+                return FollowerOutput(self.last_target, self._make_state_dict())
             # 解除判定
             if self.route_active:
                 self.log(f"[FollowerCore] WAITING_REROUTE -> RUNNING index={self.index}")
@@ -743,11 +767,9 @@ class FollowerCore:
             # タイムアウト管理
             now = time.time()
             if self.reroute_wait_deadline and now >= self.reroute_wait_deadline:
-                self.log("[FollowerCore] WAITING_REROUTE deadline reached -> ERROR")
-                self.status = FollowerStatus.ERROR
+                return self._retry_obstacle("reroute_timeout")
             elif self.reroute_wait_start and (now - self.reroute_wait_start) > self.reroute_timeout_sec:
-                self.log("[FollowerCore] WAITING_REROUTE timeout -> ERROR")
-                self.status = FollowerStatus.ERROR
+                return self._retry_obstacle("reroute_timeout")
             return FollowerOutput(self.last_target, self._make_state_dict())
 
         # 助言待機は次周期にも再評価する。結果・期限切れ・前方解消で通常判断へ戻る。
@@ -801,10 +823,8 @@ class FollowerCore:
                         return FollowerOutput(self.last_target, self._make_state_dict())
 
                     # 前方閉塞時は、許容幅内に成立する回避だけを候補にする。
-                    if not enough:
-                        self.last_stagnation_reason = "no_hint"
-                        self._enter_waiting_reroute()
-                        return FollowerOutput(self.last_target, self._make_state_dict())
+                    if not enough or not self._advice_hint_fresh():
+                        return self._retry_obstacle("no_hint")
 
                     if not fb_major:
                         # 前方遮蔽が継続していないため監視継続のみ行う。
@@ -1059,7 +1079,8 @@ class FollowerCore:
         if not self.use_ai_advice or not eligible or (fresh and not fb_major):
             self._advice_stop_since = None
             self._advice_episode_done = False
-            self._advice_queue_actor = False
+            if self.status != FollowerStatus.WAITING_REROUTE or (fresh and not fb_major):
+                self._advice_queue_actor = False
             self._advice_failure_reason = ''
             self._discard_advice()
             return
@@ -1248,13 +1269,76 @@ class FollowerCore:
                 and time.time()-self._advice_stop_since >= self.signal_queue_wait_sec)
 
     # ========================= 補助：滞留・回避・状態遷移 =========================
+    def _retry_obstacle(self, reason: str) -> FollowerOutput:
+        """現在経路を保持し、失敗は不明として20/60秒で回避を再評価する。回数上限はない。"""
+        confirmed = (self._reroute_stop_since if self.status == FollowerStatus.WAITING_REROUTE
+                     else self._advice_stop_since)
+        self.status = FollowerStatus.WAITING_OBSTACLE
+        self.route_active = True
+        self.avoid_active = False
+        self.avoid_completed = False
+        self.avoid_subgoals.clear()
+        self.last_target = self.route.waypoints[self.index].pose
+        self.reroute_wait_start = self.reroute_wait_deadline = None
+        self._reroute_stop_since = None
+        self.reroute_request_context = None
+        self._discard_advice()
+        self._advice_stop_since = (confirmed if confirmed is not None else
+                                   time.time() if self._is_currently_stopped() else None)
+        self._advice_episode_done = True
+        self._advice_failure_reason = ''
+        self.obstacle_wait_until = None
+        self.stagnation_hold_start = None
+        self._obstacle_retry_pending = True
+        self.last_stagnation_reason = reason
+        self.log(f"[FollowerCore] {reason} -> stop and retry without attempt limit")
+        return FollowerOutput(self.last_target, self._make_state_dict())
+
+    def _tick_obstacle_retry(self, blocked: bool, enough: bool) -> Optional[FollowerOutput]:
+        """再確認の成功には依存せず期限を数え、最新計測が復旧したら回避を試す。"""
+        if not self._obstacle_retry_pending:
+            return None
+        waypoint = self.route.waypoints[self.index]
+        if self._euclid_xy(self.current_pose, waypoint.pose) < self.arrival_threshold:
+            self._obstacle_retry_pending = False
+            self.status = FollowerStatus.RUNNING
+            return None
+        fresh = enough and self._advice_hint_fresh()
+        if fresh and not blocked:
+            self._obstacle_retry_pending = False
+            self.status = FollowerStatus.RUNNING
+            self.last_stagnation_reason = ''
+            return None
+        stopped = self._is_currently_stopped()
+        if self._advice_stop_since is None and stopped:
+            self._advice_stop_since = time.time()
+        if self._advice_stop_since is not None:
+            in_queue = math.isfinite(self._signal_queue_stop_ahead_distance())
+            wait = self.signal_queue_wait_sec if in_queue else self.max_obstacle_wait_sec
+            deadline = self._advice_stop_since + wait
+            # 同じ停止中に区間が補正されても待機期限を短くしない。
+            self.obstacle_wait_until = max(self.obstacle_wait_until or deadline, deadline)
+        if (not fresh or not stopped or self.obstacle_wait_until is None
+                or time.time() < self.obstacle_wait_until):
+            return FollowerOutput(self.last_target, self._make_state_dict())
+        if in_queue and not self._signal_queue_recovery_allowed():
+            self.last_stagnation_reason = 'signal_queue_blocked'
+            return FollowerOutput(self.last_target, self._make_state_dict())
+        _, left, right, _ = self._get_hint_snapshot()
+        if self._start_avoidance_sequence(waypoint, self.current_pose, left, right):
+            self._obstacle_retry_pending = False
+            self.obstacle_wait_until = None
+            self.status = FollowerStatus.AVOIDING
+            self.last_stagnation_reason = 'retry_unknown'
+        else:
+            self.last_stagnation_reason = 'no_space'
+        return FollowerOutput(self.last_target, self._make_state_dict())
+
     def _keep_waiting_without_room(self) -> FollowerOutput:
         """回避の候補が無い場合、再経路を要求せず現在の目標のまま待機を続ける.
 
-        回避不成立（no_space）の再経路要求は route_manager で横ずらしの対象外であり、
-        固定経路では走行終了に直結する。幅 0 の横断歩道上で人や他のロボットに
-        止められた場合のように、障害物が動けば走行を再開できる場面を終了させない
-        ため、目標を変えずに RUNNING へ戻る。前方が空けば navigator がそのまま
+        幅 0 の横断歩道上で人や他のロボットに止められた場合も、障害物が動けば
+        走行を再開できるため、目標を変えずに RUNNING へ戻る。前方が空けば navigator がそのまま
         追従を再開し、塞がったままなら次の滞留検知で回避を再評価する。
         """
         self.status = FollowerStatus.RUNNING
@@ -1266,25 +1350,26 @@ class FollowerCore:
 
     def _enter_waiting_reroute(self) -> None:
         """WAITING_REROUTE へ遷移し待機窓をセット（Node側で /report_stuck を呼ぶ想定）"""
+        now = time.time()
+        self._reroute_stop_since = self._advice_stop_since
+        if self._reroute_stop_since is None and self._is_currently_stopped():
+            self._reroute_stop_since = now
         self.status = FollowerStatus.WAITING_REROUTE
         self.route_active = False
-        now = time.time()
         self.reroute_wait_start = now
         self.reroute_wait_deadline = now + self.reroute_timeout_sec
+        if self._reroute_stop_since is not None:
+            wait = (self.signal_queue_wait_sec
+                    if math.isfinite(self._signal_queue_stop_ahead_distance())
+                    else self.max_obstacle_wait_sec)
+            self.reroute_wait_deadline = min(self.reroute_wait_deadline, self._reroute_stop_since + wait)
+        self._reroute_sequence += 1
+        self.reroute_request_context = (self.route_version, self.index, self._reroute_sequence)
 
     def notify_reroute_failed(self, note: str = "") -> None:
         """/report_stuck が失敗した際にノード層から呼び出す。"""
-        self.route_active = False
-        self.avoid_active = False
-        self.avoid_subgoals.clear()
-        self.reroute_wait_start = None
-        self.reroute_wait_deadline = None
-        if note:
-            self.last_stagnation_reason = note
-        # リルート失敗時も road_blocked のラッチ値はここで明示的にリセットする。
-        self._clear_road_blocked_mailbox()
-        self.status = FollowerStatus.ERROR
-        self.log(f"[FollowerCore] WAITING_REROUTE failed -> ERROR note='{note}'")
+        if self.status == FollowerStatus.WAITING_REROUTE:
+            self._retry_obstacle(note or 'reroute_failed')
 
     def _check_stagnation_tick(self, exclude_stop: bool) -> bool:
         """車輪の低速・停止が所定時間続いたときに滞留とする。"""
@@ -1325,8 +1410,7 @@ class FollowerCore:
         Hint は障害物を車幅帯の外へ出すのに必要な横移動量である。実行する横移動量は
         必要量と最小オフセットの大きい方とし、WP幅・実測空き幅・大域上限の最小値に
         収まる側を優先する。どちらの側も収まらない場合に限り、上限まで切り詰めた回避を
-        不足量の小さい側で試みる。固定経路では回避不成立の再経路要求が走行終了に直結する
-        ため、避けきれない可能性があっても回避を試みる方を選ぶ。
+        不足量の小さい側で試みる。再計画の成立に依存せず、現在の許容幅内で回避を試みる。
         """
         if (math.isfinite(self._signal_queue_stop_ahead_distance())
                 and not self._signal_queue_recovery_allowed()):
@@ -1404,7 +1488,7 @@ class FollowerCore:
         self.avoid_plan_version = self.route_version
         self.avoid_plan_index = self.index
         self.avoid_completed = False
-        self.avoid_attempt_count = min(self.avoid_attempt_count + 1, self.max_avoidance_attempts_per_wp)
+        self.avoid_attempt_count += 1
         self.last_applied_offset_m = -offset if side == "L" else offset
         self.last_target = p1
         self.log(f"[FollowerCore] Start avoidance: side={side} offset={offset:.2f}m")

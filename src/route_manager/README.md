@@ -94,7 +94,7 @@ ros2 launch route_manager route_manager.launch.py \
 | `WAITING_REROUTE` | 滞留中で再計画実行中 |
 | `UPDATING` | 明示的な `/update_route` 応答待ち |
 | `COMPLETED` | ルート完走（follower から完了通報） |
-| `ERROR` | サービス失敗・タイムアウト・例外・再計画の全段階失敗 |
+| `ERROR` | 初期経路取得・明示的な部分更新の失敗・タイムアウト・例外 |
 
 ### 配信する状態
 
@@ -111,8 +111,8 @@ ros2 launch route_manager route_manager.launch.py \
 `/manager_status` には上表の `state` と `decision`（none / replan_first / update / shift /
 skip / road_blocked_fixed / failed / start_selected / task_a_failed_exit）を出力します。
 
-再計画が全段階失敗した場合、公開状態は `holding` になる一方で FSM は `ERROR` へ遷移し、
-以降の `/report_stuck` を受け付けません。詳細は
+再計画が全段階失敗した場合、公開状態は`holding`、FSMは`ACTIVE`となり、
+次の`/report_stuck`を受け付けます。再計画の無応答・例外も現在の経路を保持して失敗を返します。詳細は
 [詳細設計](docs/route_manager_詳細設計書.md)の 6.4 節を参照してください。
 
 開始点選択後はFSMが `ACTIVE`、公開状態は `idle` で待機し、同じ世代のfollowerの `RUNNING` または `ALIGNING_STOP` を受けて `running` にする。
@@ -134,10 +134,10 @@ skip / road_blocked_fixed / failed / start_selected / task_a_failed_exit）を�
 停止属性のない現在点の `ROAD_BLOCKED` は別分岐で、固定区間は現行経路を再配信し、可変区間はplanner再計画だけを試します。
 この場合はshift／skipを行いません。[詳細設計](docs/route_manager_詳細設計書.md)を参照してください。
 
-停止点で失敗した場合はfollowerが `ERROR` になり、操作者による周囲・停止点の確認と、
-開始点の明示設定・新しい開始操作が必要になる。停止点の自動変更拒否はCore試験に加え、
-実follower・navigator・managerと同梱simulatorの隔離DDS試験で確認する。
-実機での復帰操作は未検証である。
+停止点の再計画が失敗してもfollowerは経路を保持し、不明として通常20秒・待機列60秒で
+局所回避を再評価する。未解除停止点を越える候補は拒否し、到達後の手動・信号解除条件を保つ。
+停止点の自動変更拒否はCore試験と隔離DDS試験、失敗後の再試行は模擬時計のCore試験で確認する。
+繰り返し回避を含む実機走行は未検証である。
 
 ## 動作確認手順
 1. `route_planner` を起動し、`/get_route` `/update_route` サービスが利用可能であることを確認する。

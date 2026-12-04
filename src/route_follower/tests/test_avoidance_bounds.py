@@ -1,4 +1,4 @@
-"""許容幅を超える回避を生成せず、成立しない閉塞では再計画待ちを維持する。"""
+"""許容幅を超える回避を生成せず、成立しない閉塞では待機を維持する。"""
 import math
 
 import pytest
@@ -54,7 +54,7 @@ def test_required_shift_beyond_every_limit_falls_back_to_truncated_avoidance(
         side, waypoint_limit, required, global_limit, expected):
     """どちらの側も必要量が上限を超える場合、上限まで切り詰めた回避を試みる.
 
-    固定経路では回避不成立の再経路要求が走行終了に直結するため、再経路要求へは移らない。
+    許容幅内の回避を優先し、再経路要求へは移らない。
     """
     widths = {'left': 0., 'right': 0.}
     hints = {'left': 0., 'right': 0.}
@@ -132,7 +132,7 @@ def test_selects_only_feasible_side_with_smaller_offset(left, right, hint_left, 
 def test_blocked_without_a_feasible_side_keeps_waiting_without_reroute(monkeypatch, left, right):
     """回避の候補が無い場合、再経路を要求せず現在の目標のまま待機を続ける.
 
-    固定経路では回避不成立の再経路要求が走行終了に直結するため、障害物が動くのを待つ。
+    障害物が動けば現在の目標への追従を再開できるため、経路を保持する。
     """
     core, waypoint = prepared_core(left, right)
     core.stagnation_grace_until = 0.

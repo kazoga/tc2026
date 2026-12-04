@@ -211,20 +211,29 @@ class RouteManagerFSM:
         return SimpleServiceResult(False, getattr(res, "message", ""))
 
     async def _on_report_stuck(self, data: Optional[Any]) -> SimpleServiceResult:
-        """スタック通知。Replanを実行し、成功でACTIVE、失敗でERROR。"""
+        """スタック通知。再計画の成否によらず、次の通知を受け付けるACTIVEへ戻る。"""
         self._logger("[FSM] on_report_stuck: begin")
         await self._transition(self.S_WAITING_REROUTE)
         if self._replan_cb is None:
-            await self._transition(self.S_ERROR)
-            self._logger("[FSM] on_report_stuck: replan_cb not set -> ERROR")
+            await self._transition(self.S_ACTIVE)
+            self._logger("[FSM] on_report_stuck: replan_cb not set -> keep route for retry")
             return SimpleServiceResult(False, "Replan callback not set")
 
-        res = await self._await_with_timeout(self._replan_cb(data), self._replan_timeout)
+        try:
+            res = await self._await_with_timeout(self._replan_cb(data), self._replan_timeout)
+        except asyncio.TimeoutError:
+            await self._transition(self.S_ACTIVE)
+            self._logger("[FSM] on_report_stuck: timeout -> keep route for retry")
+            return SimpleServiceResult(False, "Timeout")
+        except Exception as exc:
+            await self._transition(self.S_ACTIVE)
+            self._logger(f"[FSM] on_report_stuck: exception -> keep route for retry: {exc}")
+            return SimpleServiceResult(False, f"Exception: {exc}")
         self._logger(f"[FSM] on_report_stuck: replan result success={getattr(res,'success',False)} msg='{getattr(res,'message','')}'")
         if getattr(res, "success", False):
             await self._transition(self.S_ACTIVE)
             return SimpleServiceResult(True, getattr(res, "message", ""))
-        await self._transition(self.S_ERROR)
+        await self._transition(self.S_ACTIVE)
         return SimpleServiceResult(False, getattr(res, "message", ""))
 
     async def _on_update_route(self, data: Optional[Any]) -> SimpleServiceResult:

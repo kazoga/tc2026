@@ -35,5 +35,7 @@ def test_failed_avoidance_is_cancelled_not_completed():
     wp = Waypoint('1', Pose(10., 0.), left_open=1.)
     core.update_route(Route(1, [wp])); core.update_pose(Pose(0., 0.)); core.tick()
     core._start_avoidance_sequence(wp, core.current_pose, .5, 0.)
+    core._enter_waiting_reroute()
     core.notify_reroute_failed('failed')
     assert core._make_state_dict()['avoid_phase'] == 'cancelled'
+    assert core.status == FollowerStatus.WAITING_OBSTACLE

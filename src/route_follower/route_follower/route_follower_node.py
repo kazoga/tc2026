@@ -291,6 +291,8 @@ class RouteFollowerNode(Node):
         self._report_stuck_pending: bool = False
         self._report_stuck_result: Optional[ReportStuck.Response] = None
         self._report_stuck_result_ready: bool = False
+        self._report_stuck_context = None
+        self._report_stuck_future = None
 
         # Timer
         self._last_pub_target_pose = None
@@ -603,15 +605,33 @@ class RouteFollowerNode(Node):
             self.core.submit_advice(decision, reason, context)
 
     def _process_report_stuck_result(self) -> None:
+        obsolete_future = None
         with self._report_lock:
-            if not self._report_stuck_result_ready:
-                return
-            res = self._report_stuck_result
-            self._report_stuck_result = None
-            self._report_stuck_result_ready = False
+            current = (self.core.status == FollowerStatus.WAITING_REROUTE
+                       and self._report_stuck_context == self.core.reroute_request_context)
+            if not current:
+                obsolete_future = self._report_stuck_future
+                self._report_stuck_future = None
+                self._report_stuck_context = None
+                self._report_stuck_pending = False
+                self._report_stuck_result = None
+                self._report_stuck_result_ready = False
+            if not current or not self._report_stuck_result_ready:
+                res = None
+                ready = False
+            else:
+                res = self._report_stuck_result
+                self._report_stuck_result = None
+                self._report_stuck_result_ready = False
+                ready = True
+        if obsolete_future is not None and not obsolete_future.done():
+            obsolete_future.cancel()
+        if not ready:
+            return
 
         if res is None:
             self.get_logger().warn("report_stuck call returned no response.")
+            self.core.notify_reroute_failed('report_stuck_no_response')
             return
 
         self.get_logger().info(
@@ -685,7 +705,7 @@ class RouteFollowerNode(Node):
         msg.front_clearance_m = float(state.get("front_clearance_m", 0.0))
         msg.left_offset_m = float(state.get("left_offset_m", 0.0))
         msg.right_offset_m = float(state.get("right_offset_m", 0.0))
-        msg.avoidance_attempt_count = int(state["avoid_count"])
+        msg.avoidance_attempt_count = min(int(state["avoid_count"]), (1 << 31) - 1)
         msg.last_stagnation_reason = str(state["reason"])
         msg.segment_length_m = float(state.get("segment_length_m", 0.0))
         msg.active_target_distance_m = float(self._compute_active_target_distance(output))
@@ -762,14 +782,18 @@ class RouteFollowerNode(Node):
 
     def _handle_stuck_report(self) -> None:
         """WAITING_REROUTE遷移時に report_stuck サービスを呼び出す."""
+        context = self.core.reroute_request_context
+        if self.core.status != FollowerStatus.WAITING_REROUTE or context is None:
+            return
         if not self.cli_report_stuck.service_is_ready():
             self.get_logger().warn(f"{self.report_stuck_service_name} not ready.")
             return
 
         with self._report_lock:
-            if self._report_stuck_pending:
+            if self._report_stuck_context == context:
                 return
             self._report_stuck_pending = True
+            self._report_stuck_context = context
 
         req = ReportStuck.Request()
         req.route_version = int(self.core.route_version)
@@ -785,11 +809,18 @@ class RouteFollowerNode(Node):
         normalized_reason = self._normalize_reason_label(reason_label)
         req.reason_code = int(self._convert_reason_code(normalized_reason))
         req.reason_detail = normalized_reason or reason_label
-        req.avoid_trial_count = int(self.core.avoid_attempt_count)
+        req.avoid_trial_count = min(int(self.core.avoid_attempt_count), (1 << 32) - 1)
         req.last_hint_blocked = bool(self.core.get_hint_front_blocked())
         req.last_applied_offset_m = float(self.core.last_applied_offset_m)
 
-        future = self.cli_report_stuck.call_async(req)
+        try:
+            future = self.cli_report_stuck.call_async(req)
+        except Exception as exc:  # noqa: BLE001
+            self.get_logger().error(f"{self.report_stuck_service_name} call failed: {exc}")
+            self.core.notify_reroute_failed('report_stuck_call_failed')
+            return
+        with self._report_lock:
+            self._report_stuck_future = future
 
         def _cb_done(fut):
             try:
@@ -800,6 +831,8 @@ class RouteFollowerNode(Node):
                 self.get_logger().error(f"{self.report_stuck_service_name} call failed: {exc}")
                 res = None
             with self._report_lock:
+                if context != self._report_stuck_context:
+                    return
                 self._report_stuck_pending = False
                 self._report_stuck_result = res
                 self._report_stuck_result_ready = True

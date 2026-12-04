@@ -105,6 +105,14 @@ def test_missing_target_is_invalid_even_when_state_allows_motion(status):
     assert states[-1].target == PoseStamped()
 
 
+def test_unlimited_internal_attempt_count_cannot_overflow_state_message():
+    node, _, _, states, _ = publisher()
+    result = output()
+    result.state['avoid_count'] = 1 << 50
+    publish(node, result)
+    assert states[-1].avoidance_attempt_count == (1 << 31) - 1
+
+
 def test_manual_start_reissues_same_target_with_new_directive_stamp():
     node, clock, targets, states, controls = publisher()
     publish(node, output())
