@@ -127,14 +127,14 @@ def recorded_tsukuba_route():
     return Route(101, waypoints)
 
 
-def test_tsukuba_recorded_303_rejoins_304_instead_of_370():
+def test_tsukuba_recorded_299_rejoins_300_instead_of_354():
     c = core()
     r = recorded_tsukuba_route()
     # 2026-11-07 12:40:13 JST、左回避完了時に記録されたmap座標。
     p = Pose(209.97052986586823, 47.86831982550825, .365)
-    assert r.waypoints[303].label == 'WP0813'
-    assert r.waypoints[370].label == 'E05'
-    assert c._decide_rejoin_index_after_avoidance(p, r, 303) == 304
+    assert r.waypoints[299].label == 'WP0813'
+    assert r.waypoints[354].label == 'E05'
+    assert c._decide_rejoin_index_after_avoidance(p, r, 299) == 300
 
 
 def test_completed_avoidance_publishes_the_bounded_rejoin_target():
@@ -144,14 +144,14 @@ def test_completed_avoidance_publishes_the_bounded_rejoin_target():
     p = Pose(209.97052986586823, 47.86831982550825, .365)
     c.update_pose(p)
     c.tick()
-    c.index = 303
+    c.index = 299
     c.status = FollowerStatus.AVOIDING
     c.avoid_active = True
     c.avoid_subgoals.append(('avoid_forward_L', p))
     result = c.tick()
     assert result.state['status'] == 'RUNNING'
-    assert c.index == 304 and not c.avoid_active
-    assert result.target_pose == r.waypoints[304].pose
+    assert c.index == 300 and not c.avoid_active
+    assert result.target_pose == r.waypoints[300].pose
 
 
 def test_ros_node_accepts_startup_limits_with_correct_types_and_rejects_live_changes():

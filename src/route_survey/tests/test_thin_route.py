@@ -52,7 +52,7 @@ def test_all_generated_segments_keep_geometry_attributes_and_sources():
                 assert i-1 in indices and i in indices
         if path.parts[0] == 'fixed':
             count += len(result)
-    assert count == 1525
+    assert count == 1442
 
 
 @pytest.mark.parametrize('task_a', [False, True])
@@ -75,7 +75,7 @@ def test_default_cards_build_thinned_route_with_stops_and_task_a(task_a):
         gate = labels.index('G')
         assert labels[gate-1] == 'WP0738'
     else:
-        assert len(route) == 1525
+        assert len(route) == 1442
     xy = np.array([(w.pose.position.x, w.pose.position.y) for w in route])
     assert max(np.linalg.norm(np.diff(xy, axis=0), axis=1)) <= 5.000001
 

@@ -77,7 +77,7 @@ GUIと`icp_route.launch.py`の初期値は共通である。ルート・地図�
 
 |設定|初期設定・配置先|
 |---|---|
-|記録ルート|`maps/tsukuba2026_registered_5m/route/`：つくば1,525点の間引きルートを採取session付きの形式へ配置したもの|
+|記録ルート|`maps/tsukuba2026_registered_5m/route/`：つくば1,442点の間引きルートを採取session付きの形式へ配置したもの|
 |地図manifest|`maps/tsukuba2026_base/map_manifest.json`|
 |small_gicpディレクトリ|`icp_backend_python_path`で指定する既存のPython拡張配置先。実行PythonのABIとの一致が必要|
 |走行設定の保存先|`auto`：ルートの場所に対応した `maps/inagi/runs/日時/session/` または `maps/tsukuba/runs/日時/session/`|

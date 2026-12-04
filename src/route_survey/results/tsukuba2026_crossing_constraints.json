@@ -2,7 +2,7 @@
   "schema": 1,
   "source_commit": "c2bbd37",
   "source_csv": "src/route_survey/results/tsukuba2026_waypoints.csv",
-  "source_csv_sha256": "db763dac384bd852ff78266fa8b260436413943a6ecb2584ce5281a62ddbf41d",
+  "source_csv_sha256": "c89bd3f30755e4851974ad73a76f9da6a8b9239f44db4cc3f4dfae1c50ffc4d2",
   "geometry_sha256": "61854ec6eea84af93c603f394d555b965182fd11bfb64e3c851550a6523c7353",
   "regions_sha256": "22bb3b514f04a5563e1f1fa42af4fda9d18bd0ccea5c702edfdcc3dc0016403f",
   "projection": {
@@ -21,104 +21,189 @@
   "conditions": "build_route.py: enu_to_llh_on_ground with ground_altitude=origin_altitude, latitude/longitude rounded to 11 decimal places. Per-point rounding plus numerical error <=1 micrometre; accumulated edge-distance error <=2*(3704-1)*1 micrometre=0.007406m. Every crossing boundary is >0.14m from the nearest waypoint. Source time and unblended positive region widths cannot be reconstructed.",
   "widths_before_crossing_constraint": [
     {
-      "label": "WP0547",
-      "left_is_open": "0.4",
-      "right_is_open": "1.0"
+      "label": "WP0569",
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
-      "label": "WP0548",
-      "left_is_open": "0.3",
-      "right_is_open": "0.7"
+      "label": "WP0570",
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
-      "label": "E02",
-      "left_is_open": "0.2",
-      "right_is_open": "0.5"
+      "label": "WP0571",
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
-      "label": "WP0550",
-      "left_is_open": "0.1",
-      "right_is_open": "0.2"
+      "label": "WP0572",
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
+    },
+    {
+      "label": "WP0573",
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
+    },
+    {
+      "label": "WP0574",
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
+    },
+    {
+      "label": "WP0575",
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
       "label": "WP0576",
-      "left_is_open": "0.1",
-      "right_is_open": "0.1"
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
       "label": "WP0577",
-      "left_is_open": "0.4",
-      "right_is_open": "0.4"
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
       "label": "WP0578",
-      "left_is_open": "0.7",
-      "right_is_open": "0.7"
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
       "label": "WP0579",
-      "left_is_open": "0.8",
-      "right_is_open": "0.8"
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
       "label": "WP0580",
-      "left_is_open": "1.1",
-      "right_is_open": "1.1"
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
     },
     {
       "label": "WP0581",
-      "left_is_open": "1.3",
-      "right_is_open": "1.3"
+      "left_is_open": "2.0",
+      "right_is_open": "2.0"
+    },
+    {
+      "label": "WP1147",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1148",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1149",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1150",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1151",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1152",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1153",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1154",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1155",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1156",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1157",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP1158",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP1159",
-      "left_is_open": "0.1",
-      "right_is_open": "0.0"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP1160",
-      "left_is_open": "0.2",
-      "right_is_open": "0.0"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP1161",
-      "left_is_open": "0.3",
-      "right_is_open": "0.0"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP1162",
-      "left_is_open": "0.4",
-      "right_is_open": "0.0"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP2935",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
+    },
+    {
+      "label": "WP2936",
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP2937",
-      "left_is_open": "0.1",
-      "right_is_open": "0.0"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP2938",
-      "left_is_open": "0.2",
-      "right_is_open": "0.1"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP2939",
-      "left_is_open": "0.2",
-      "right_is_open": "0.1"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP2940",
-      "left_is_open": "0.2",
-      "right_is_open": "0.1"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP2941",
-      "left_is_open": "0.3",
-      "right_is_open": "0.1"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     },
     {
       "label": "WP2942",
-      "left_is_open": "0.4",
-      "right_is_open": "0.1"
+      "left_is_open": "1.5",
+      "right_is_open": "1.5"
     }
   ]
 }

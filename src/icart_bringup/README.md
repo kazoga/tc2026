@@ -155,7 +155,7 @@ GUIの「実機／自律走行」で自己位置「ICPのみ」または「ICP�
 信号用画像は `/usb_cam/image_raw` の640×480を使い、実機設定のカメラ有効化が必要である。
 推論と判定は `/recog_flag=1` の間だけ有効になる。信号処理の環境解決・設定は
 [信号認識README](../traffic_signal_recognizer/README.md)を参照する。
-通常版のICPプリセットには、つくば1,525点の間引きルートを採取session付きの形式へ配置した
+通常版のICPプリセットには、つくば1,442点の間引きルートを採取session付きの形式へ配置した
 `maps/tsukuba2026_registered_5m/route/`・ワークスペース内のFIX拘束地図・既存の
 small_gicpライブラリを初期設定する。ICP本体・起動ファイル・GUIを通常の`install`へ
 ビルドして利用する。記録ルート・地図・ログはGit管理外であり、別PCでは一式を配置する。
