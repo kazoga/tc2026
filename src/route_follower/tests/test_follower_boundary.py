@@ -85,13 +85,28 @@ def test_avoidance_is_not_started_when_allowed_width_is_too_narrow() -> None:
 
 
 def test_avoidance_offset_stays_within_the_allowed_width() -> None:
-    """許可幅が最小オフセット以上なら、その幅を超えない横移動を生成する."""
+    """必要量が許可幅に収まれば、必要量どおりの横移動を生成する."""
     core = FollowerCore(_NullLogger())
     allowed_m = 0.5
 
     started = core._start_avoidance_sequence(
-        Waypoint('narrow', Pose(2, 0), left_open=allowed_m), Pose(0, 0), 2.0, 0
+        Waypoint('narrow', Pose(2, 0), left_open=allowed_m), Pose(0, 0), 0.45, 0
     )
 
     assert started is True
-    assert abs(core.last_applied_offset_m) == pytest.approx(allowed_m)
+    assert abs(core.last_applied_offset_m) == pytest.approx(0.45)
+
+
+def test_avoidance_beyond_the_allowed_width_is_truncated_as_a_last_resort() -> None:
+    """必要量が許可幅を超え、他に成立する側が無い場合は許可幅で回避を試みる.
+
+    固定経路では再経路要求が走行終了に直結するため、許可幅を超えない範囲で試みる。
+    """
+    core = FollowerCore(_NullLogger())
+
+    started = core._start_avoidance_sequence(
+        Waypoint('narrow', Pose(2, 0), left_open=0.5), Pose(0, 0), 2.0, 0
+    )
+
+    assert started is True
+    assert abs(core.last_applied_offset_m) == pytest.approx(0.5)

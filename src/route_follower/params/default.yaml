@@ -9,7 +9,7 @@ route_follower:
     resend_interval_sec: 1.0
     start_immediately: false
     target_frame: "map"
-    avoid_back_offset_m: 0.75
+    avoid_back_offset_m: 0.5
     avoid_rejoin_max_waypoints: 5
     avoid_rejoin_max_distance_m: 15.0
 

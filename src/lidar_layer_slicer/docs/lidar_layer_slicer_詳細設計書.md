@@ -177,9 +177,9 @@ ROS パラメータは README 5 章の表と `params/default.yaml` を正とす�
   0 とする。
 
 既定値は車体全幅 0.6 m、左右余裕 0.1 m、前方 2.0 m、横移動量の上限 3.0 m、
-評価から除外する近距離 0.15 m である。車体全幅は `obstacle_monitor` の `robot_width_m`
-と同じ値を既定にしている。左右余裕 0.1 m は車体幅に対する片側の余裕であり、実測から
-得た値ではない。前方 2.0 m は `obstacle_monitor` の `max_obstacle_distance_m`（1.5 m）
+評価から除外する近距離 0.15 m である。車体全幅と両側の余裕の合計 0.8 m は、
+`obstacle_monitor` の判定帯の全幅 `robot_width_m` と一致する。左右余裕 0.1 m は車体幅に
+対する片側の余裕であり、実測から得た値ではない。前方 2.0 m は `obstacle_monitor` の `max_obstacle_distance_m`（1.5 m）
 より長く、回避の横移動が完了するまでの区間を含める意図で選んだ。横移動量の上限 3.0 m は
 `obstacle_monitor` の上限と揃えている。
 

@@ -1,4 +1,4 @@
-"""隔離DDSで停止境界の回避拒否からmanager停止応答までを実ノードで確認する。"""
+"""隔離DDSで停止境界の回避拒否・待機継続・前方開通時の再開を確認する。"""
 
 from copy import deepcopy
 import json
@@ -61,11 +61,14 @@ def boundary_worker(out_dir):
         stack.peer.create_subscription(ManagerStatus, 'manager_status', statuses.append, 10)
         stack.peer.create_subscription(Route, 'active_route', observed_routes.append, 10)
         hint_pub = stack.peer.create_publisher(ObstacleAvoidanceHint, 'obstacle_avoidance_hint', 10)
+        front_blocked = True
+        stack.follower.core.stagnation_duration_sec = .5
 
         def publish_hint():
             hint = ObstacleAvoidanceHint()
             hint.header.stamp = stack.peer.get_clock().now().to_msg()
-            hint.front_blocked, hint.front_clearance_m = True, .25
+            hint.front_blocked = front_blocked
+            hint.front_clearance_m = .25 if front_blocked else 10.0
             hint.left_offset_m, hint.right_offset_m = .8, .6
             hint_pub.publish(hint)
 
@@ -96,19 +99,18 @@ def boundary_worker(out_dir):
         stack.spin_until(lambda: stack.state.state == 'RUNNING')
         stack.spin_until(lambda: stack.navigation.state == 'obstacle_stop'
                         and stack.navigator._target_guard.valid)
-        stack.spin_until(lambda: stack.state.state == 'ERROR', 25.0)
-        stack.spin_until(lambda: any(s.decision == 'failed' and s.last_cause == 'stop_waypoint_blocked'
-                                    for s in statuses), 3.0)
-        stack.spin_for(.4)
+        stack.spin_until(lambda: stack.follower.core.last_stagnation_reason == 'no_space', 5.0)
+        stack.spin_for(1.2)
 
         states = [message.state for seconds, message in stack.state_samples if seconds >= start_seconds]
-        assert 'WAITING_REROUTE' in states and 'AVOIDING' not in states
+        assert set(states) == {'RUNNING'}
         assert stack.state.active_waypoint_index == 1 and stack.state.active_waypoint_label == 'E06'
         assert stack.state.route_version == 700
         assert stack.follower.core.avoid_plan_sequence == 0
         assert stack.follower.core.avoid_attempt_count == 0
         assert manager.core.route_model == original
-        assert manager.core.current_status == 'holding'
+        assert manager.core.current_status != 'holding'
+        assert not any(s.decision == 'failed' for s in statuses)
         assert len(observed_routes) == baseline_route_count
         commands = [row for row in stack.rows if row['event'] == 'command' and row['seconds'] >= start_seconds]
         assert commands and all(row['linear_x'] == row['angular_z'] == 0.0 for row in commands)
@@ -116,15 +118,27 @@ def boundary_worker(out_dir):
         maximum_motion = max(math.hypot(p.position.x - initial_x, p.position.y - initial_y)
                              for p in positions)
         assert maximum_motion < 1e-6
+        front_blocked = False
+        clear_seconds = time.monotonic() - stack.started
+        stack.spin_until(lambda: any(
+            row['event'] == 'command' and row['seconds'] >= clear_seconds
+            and row['linear_x'] > 0.0 for row in stack.rows), 5.0)
+        stack.spin_until(lambda: math.hypot(stack.pose.position.x - initial_x,
+                                          stack.pose.position.y - initial_y) > .001, 5.0)
+        assert stack.follower.core.route_active
+        assert stack.state.route_version == 700
+        assert stack.state.active_waypoint_index == 1
+        assert stack.follower.core.avoid_plan_sequence == 0
+        assert len(observed_routes) == baseline_route_count
         summary = dict(
             passed=True, ros_domain_id=188, localhost_only=True, namespace=stack.namespace,
             network_namespace=os.readlink('/proc/self/ns/net'),
             ipc_namespace=os.readlink('/proc/self/ns/ipc'),
             scope='Real follower, navigator, manager service and bundled simulator connected by DDS.',
-            fixture='Recorded E06 approach pose and route points; synthetic continuously blocked front hint.',
+            fixture='Recorded E06 approach pose and route points; synthetic blocked then clear front hint; 0.5 s stagnation threshold.',
             limitations='Obstacle hint is injected; perception and real collision geometry are not simulated.',
             state_sequence=list(dict.fromkeys(states)),
-            manager_decision='failed', manager_reason='stop_waypoint_blocked',
+            manager_failed=False, resumed_after_front_clear=True,
             route_version=700, route_unchanged=manager.core.route_model == original,
             route_republish_count=len(observed_routes) - baseline_route_count,
             avoidance_plan_count=stack.follower.core.avoid_plan_sequence,

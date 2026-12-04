@@ -34,9 +34,10 @@ def setup_stop(distance=1.0, yaw=0.0, current_stop=True, signal=True):
 @pytest.mark.parametrize('yaw', [0.0, math.pi / 2.0, math.pi, -math.pi / 2.0, 0.37])
 @pytest.mark.parametrize('current_stop', [True, False])
 @pytest.mark.parametrize('signal', [True, False])
-def test_current_or_upcoming_stop_cannot_be_crossed_at_any_heading(yaw, current_stop, signal):
+@pytest.mark.parametrize('hints', [(0.6, 0.8), (1.2, 1.3)])
+def test_current_or_upcoming_stop_cannot_be_crossed_at_any_heading(yaw, current_stop, signal, hints):
     core = setup_stop(yaw=yaw, current_stop=current_stop, signal=signal)
-    assert not core._start_avoidance_sequence(core.get_current_waypoint(), core.current_pose, 0.6, 0.8)
+    assert not core._start_avoidance_sequence(core.get_current_waypoint(), core.current_pose, *hints)
     assert not core.avoid_active
     assert not core.avoid_subgoals
     assert core.avoid_plan_sequence == 0
@@ -49,9 +50,10 @@ def test_ai_advice_cannot_bypass_stop_boundary():
                                               0.6, 0.8, advice)
 
 
-def test_safe_avoidance_before_farther_stop_is_allowed():
+@pytest.mark.parametrize('hints', [(0.6, 0.8), (1.2, 1.3)])
+def test_safe_avoidance_before_farther_stop_is_allowed(hints):
     core = setup_stop(distance=3.0)
-    assert core._start_avoidance_sequence(core.get_current_waypoint(), core.current_pose, 0.6, 0.8)
+    assert core._start_avoidance_sequence(core.get_current_waypoint(), core.current_pose, *hints)
     assert all(pose.x < 3.0 for _, pose in core.avoid_subgoals)
 
 
