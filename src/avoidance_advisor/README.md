@@ -3,11 +3,11 @@
 ## 概要
 
 停止時の写真履歴とLiDAR層観測をGPTへ渡し、固定物・人・ロボット・不明の分類を返すaction server。
-Codex CLIの保存済みChatGPT認証を使い、GPT-6.1 TerraのFast・low推論を要求する。
+Codex CLIの保存済みChatGPT認証を使う。分類はGPT-6.1 TerraのFast・low、最終回復はGPT-6.1 SolのFast・mediumを要求する。
 固定物は回避提案、人・ロボット・不明は待機提案へ正規化する。静止した人やロボットも待つ。
 信号停止点の一つ前の停止線への接近区間では、対象の種類によらず待機提案を60秒に正規化する。人・ロボットと分類された場合だけsignal_wait_queue=trueとする。
 列の追越し禁止は走行側が経路条件でも検査する。
-回避方向と移動量はroute_followerが最新の観測から決める。
+通常回避の方向と移動量はroute_followerが最新の観測から決める。最終回復では最大3個の自由点と既存復帰点1個を提案し、走行側で採否を検査する。
 固定物の分類とは別にnearby_actor_possibleを返す。直前10秒の近い進行帯に人・ロボットがいて、
 通過を確認できなければtrueとし、固定物と分類されても待機を優先する。待機は通常20秒、待機列60秒とする。
 
@@ -62,6 +62,16 @@ request_idでaction結果と照合できる。既定の保存先はOSの一時�
 空出力・拒否・異常終了・低確信度はadvice_valid=falseを返す。
 走行側は停止確認から10秒で回答待ちを終え、失敗時も通常20秒・待機列60秒で再評価する。待機列では固定物・不明の場合に回避を検討し、人・ロボットの追越しは抑止する。
 このノード単独では走行指令を出さない。
+
+待機列再評価ではprevious_actor_absentを返す。以前の待機対象の退出を新しい観測で確認できた場合だけtrueとする。
+RequestAvoidanceAdviceのpurposeはclassify / queue_recheck / recovery、context_jsonは経路・路面・失敗履歴を持つ。
+recoveryのresultはrecovery_plan_jsonであり、waypoints、rejoin_index、rationaleを持つ。
+
+| 設定 | 既定値 | 動作 |
+| --- | --- | --- |
+| recovery_model | gpt-6.1-sol | 最終回復のモデル |
+| recovery_reasoning_effort | medium | 最終回復の推論強度 |
+| recovery_cli_timeout_sec | 28.0 | 最終回復のCLI打切り秒数。Fastを明示する |
 
 ## 確認
 

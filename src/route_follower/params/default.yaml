@@ -25,3 +25,16 @@ route_follower:
     signal_queue_wait_sec: 60.0
     signal_queue_approach_distance_m: 15.0
     layer_clearance_timeout_sec: 2.0
+
+    # 待機列の退出は時間だけで確定せず、間隔を空けた2回の観測で確認する。
+    queue_recheck_interval_sec: 30.0
+    recovery_enabled: true
+    recovery_failure_threshold: 3
+    recovery_no_space_sec: 60.0
+    recovery_cooldown_sec: 60.0
+    recovery_reply_timeout_sec: 30.0
+    recovery_progress_timeout_sec: 30.0
+    recovery_max_distance_m: 15.0
+    recovery_robot_radius_m: 0.55
+    recovery_scan_frame: "laser"
+    recovery_scan_offset_x_m: 0.075

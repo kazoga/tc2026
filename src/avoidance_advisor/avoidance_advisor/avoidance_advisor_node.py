@@ -41,6 +41,8 @@ from avoidance_advisor.cli_core import (PROMPT_PLACEHOLDER, STATUS_CANCELED,
                                         STATUS_DONE, STATUS_TIMEOUT, CliConfig,
                                         CliRunner, DEFAULT_COMMAND, CLASSIFICATION_INSTRUCTIONS)
 from avoidance_advisor.history_core import PoseSample, build_scan_history, target_view_sequence
+from avoidance_advisor.recovery_core import (RECOVERY_INSTRUCTIONS, recovery_schema,
+    parse_recovery, build_recovery_prompt, recovery_cli_config)
 import math
 
 LAYER_IMAGE_NAME = 'layers.png'
@@ -64,6 +66,9 @@ class AvoidanceAdvisorNode(Node):
         # CLI のコマンド列。`{prompt}` を要求文へ置換する。実行環境に合わせて変更する。
         self.declare_parameter('cli_command', list(DEFAULT_COMMAND))
         self.declare_parameter('cli_timeout_sec', 8.0)
+        self.declare_parameter('recovery_model', 'gpt-6.1-sol')
+        self.declare_parameter('recovery_reasoning_effort', 'medium')
+        self.declare_parameter('recovery_cli_timeout_sec', 28.0)
         # 作業ディレクトリの親。空ならシステムの一時ディレクトリ配下を使う。
         # リポジトリ内で CLI を起動すると、リポジトリの設定や指示を読み込むため避ける。
         self.declare_parameter('workspace_root', '')
@@ -114,6 +119,10 @@ class AvoidanceAdvisorNode(Node):
                                                 qos_event)
 
         self._runner = CliRunner(self._cli_config())
+        self._recovery_runner = CliRunner(recovery_cli_config(
+            self._cli_config(), str(self.get_parameter("recovery_model").value),
+            str(self.get_parameter("recovery_reasoning_effort").value),
+            float(self.get_parameter("recovery_cli_timeout_sec").value)))
         self._server = ActionServer(
             self, RequestAvoidanceAdvice, 'request_avoidance_advice',
             execute_callback=self._execute,
@@ -208,7 +217,7 @@ class AvoidanceAdvisorNode(Node):
         if not bool(self.get_parameter('enabled').value):
             self.get_logger().warn('助言は無効化されている。要求を拒否する。')
             return GoalResponse.REJECT
-        if self._runner.busy:
+        if self._runner.busy or self._recovery_runner.busy:
             self.get_logger().warn('前の問い合わせが実行中のため要求を拒否する。')
             return GoalResponse.REJECT
         return GoalResponse.ACCEPT
@@ -248,8 +257,9 @@ class AvoidanceAdvisorNode(Node):
                   for message in (layer_image, camera_image, layers)]
         if max(stamps) - min(stamps) > float(self.get_parameter('observation_max_skew_sec').value):
             return self._finish(goal_handle, None, 'observation_time_mismatch', '')
-        files['advice_schema.json'] = json.dumps(advice_schema()).encode('utf-8')
-        files['classification_instructions.txt'] = CLASSIFICATION_INSTRUCTIONS.encode('utf-8')
+        recovery = getattr(goal, 'purpose', '') == 'recovery'
+        files['advice_schema.json'] = json.dumps(recovery_schema() if recovery else advice_schema()).encode('utf-8')
+        files['classification_instructions.txt'] = (RECOVERY_INSTRUCTIONS if recovery else CLASSIFICATION_INSTRUCTIONS).encode('utf-8')
         camera_history = []
         for message, name in zip(camera_frames[:-1], ('camera_older.png', 'camera_before.png', 'camera_approach.png')):
             if self._encode_image(message, files, name):
@@ -282,10 +292,16 @@ class AvoidanceAdvisorNode(Node):
             'target_views': target_views,
             'layers': list(request.context_lines),
         }, ensure_ascii=False).encode('utf-8')
-        prompt = build_prompt(request, layer_name, camera_name, camera_history)
+        if recovery:
+            prompt = build_recovery_prompt(goal.context_json, request.context_lines, camera_history)
+        else:
+            prompt = build_prompt(request, layer_name, camera_name, camera_history)
+            if getattr(goal, 'purpose', '') == 'queue_recheck':
+                prompt += '\n信号待機列を再評価する。以前の対象の退出を確認できるか答える。\n'+goal.context_json
 
         self._publish_feedback(goal_handle, 'invoking', started)
-        invocation = self._runner.start(prompt, files=files)
+        runner = self._recovery_runner if recovery else self._runner
+        invocation = runner.start(prompt, files=files)
         if invocation is None:
             return self._finish(goal_handle, None, REASON_BUSY, '')
 
@@ -318,7 +334,8 @@ class AvoidanceAdvisorNode(Node):
                                 invocation.request_id)
 
         self._publish_feedback(goal_handle, 'parsing', started)
-        advice, reason = parse_advice(result.stdout, request, self._policy())
+        advice, reason = (parse_recovery(result.stdout) if recovery else
+                          parse_advice(result.stdout, request, self._policy()))
         if advice is None:
             self.get_logger().warn('助言を採用しない: %s' % reason)
         return self._finish(goal_handle, advice, reason, invocation.request_id)
@@ -444,6 +461,9 @@ class AvoidanceAdvisorNode(Node):
             message.obstacle_class = advice.obstacle_class
             message.rationale = advice.rationale
             message.signal_wait_queue = advice.signal_wait_queue
+            message.nearby_actor_possible = advice.nearby_actor_possible
+            message.previous_actor_absent = advice.previous_actor_absent
+            message.recovery_plan_json = advice.recovery_plan_json
         else:
             message.action = ACTION_UNKNOWN
         result.advice = message

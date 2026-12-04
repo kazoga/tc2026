@@ -30,3 +30,7 @@ string obstacle_class   # cone / pole / grass / fixed / robot / person / unknown
 string rationale        # 判断根拠（情報項目）
 string request_id       # 要求と助言、保存した入力画像を対応付ける識別子
 bool signal_wait_queue  # 経路上の信号待機列区間でperson/robotと分類された。走行側でも経路を照合する
+
+bool nearby_actor_possible      # 近傍の人・ロボットが通過未確認
+bool previous_actor_absent      # 再評価で以前の待機対象の退出を確認
+string recovery_plan_json       # 最終回復のみ。0〜3個の自由点と既存の復帰点index

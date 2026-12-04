@@ -441,6 +441,7 @@ class RobotNavigator(Node):
             self.integral_w = self.prev_yaw_error = 0.0
             self._within_goal_pos_tolerance = self._within_goal_ang_tolerance = False
         self._follower_control_state = msg.state
+        self._recovery_motion = getattr(msg, 'obstacle_phase', '') == 'recovery_executing'
         self._resume_target_gate.update_follower(msg.route_version, msg.state)
         RobotNavigator._accept_follower_target(self, target)
 
@@ -898,6 +899,10 @@ class RobotNavigator(Node):
         # 角度差に応じたスケール（旧実装：1 - |yaw|/pi を下限0でクリップ）
         angle_scaling = max(0.0, 1.0 - (angle_diff / math.pi))
         v_scaled = v_ref * angle_scaling
+        if getattr(self, '_recovery_motion', False):
+            # 観測で検査した直線に向きを合わせてから低速で進む。
+            v_scaled = min(v_scaled, .2) if abs(yaw_error) <= .10 else 0.
+            w_desired = max(-.3, min(.3, w_desired))
 
         # Stop at the target centre, allowing the existing position tolerance
         # to issue zero earlier. Include a control cycle plus pipeline budget.

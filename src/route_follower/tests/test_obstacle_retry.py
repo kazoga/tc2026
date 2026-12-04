@@ -15,6 +15,8 @@ class Scenario:
         monkeypatch.setattr('route_follower.follower_core.time.time', lambda: self.now)
         self.core = FollowerCore(NS(info=lambda *_: None))
         self.core.use_ai_advice = ai
+        # 最終回復を使わない構成で、通常再試行の契約を検証する。
+        self.core.recovery_enabled = False
         waypoints = [Waypoint('target', Pose(10., 0.), left_open=2., right_open=2., line_stop=queue)]
         if queue:
             waypoints.append(Waypoint('signal', Pose(20., 0.), signal_stop=True))

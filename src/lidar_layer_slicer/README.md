@@ -96,6 +96,15 @@ python3 src/lidar_layer_slicer/tools/analyze_bag_layers.py <bag のディレク�
 scan層は計測時刻が1秒を超えて古い場合、点を出さない。
 層画像の発行時刻が新しくても、古いscanを観測済みとして保持しない。
 
+## 路面支持
+
+同時刻のlocalization/pose_enuとMID-360のXYZIから、obstacle/ground_support（nav_msgs/OccupancyGrid）を配信する。
+0は実測路面候補、100は障害物・材質・粗面・段差などの拒否、-1は未観測である。
+座標系は自己位置と同じで、header.stampは点群の観測時刻。BEST_EFFORT / VOLATILE / depth 1で最大5Hz。
+点群のintensityがない、TF・自己位置がない、時刻差が大きい場合は配信しない。
+走行側が車体半径で領域を縮小する。route_surveyの路面判定を利用し、NumPy/SciPyを必要とする。
+路面支持の存在は舗装の意味分類やすべての轍の検出保証ではない。
+
 ## 8. 関連文書
 - [詳細設計書](docs/lidar_layer_slicer_詳細設計書.md)
 - [トピック通信規約](../../docs/トピック通信規約.md)

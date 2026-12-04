@@ -18,7 +18,11 @@ class DrivingStatus:
 CLASSES = {'person': '人', 'robot': 'ロボット', 'cone': 'カラーコーン（固定）',
            'pole': 'ポール（固定）', 'grass': '草木（固定）',
            'fixed': '固定障害物', 'unknown': '不明'}
-PHASES = {'classifying': '障害物を判定中', 'waiting': '障害物の通過待ち',
+PHASES = {'queue_rechecking': '待機列の状況を再確認中',
+          'recovery_planning': 'とっておきの回避経路をGPTが検討中',
+          'recovery_wait': 'とっておきの再試行を待機中',
+          'recovery_executing': 'とっておきの経路で回復中',
+          'classifying': '障害物を判定中', 'waiting': '障害物の通過待ち',
           'avoiding': '障害物を回避中', 'retry_wait': '回避を再試行します',
           'sensor_wait': 'LiDAR情報を待っています', 'no_space': '回避できる空間を確認中',
           'queue_hold': '信号待機列で前が空くのを待っています', 'replanning': '経路を再計画中'}
@@ -62,13 +66,17 @@ def driving_status(snapshot) -> DrivingStatus:
         target = '固定障害物' if follower.obstacle_class in ('cone', 'pole', 'grass', 'fixed') else name or '障害物'
         headline = f'{target}を回避中'
         tone = 'active'
+    elif phase == 'recovery_executing':
+        tone = 'active'
     elif phase == 'waiting' and name:
         headline = f'{name}と判定して待機中'
     remaining = follower.obstacle_wait_remaining_sec
     timing = ''
-    if headline and phase != 'avoiding':
+    if headline and phase not in ('avoiding', 'recovery_executing'):
         if phase == 'queue_hold':
             timing = '前が空けば進みます。列内の人・ロボットは追い越しません。'
+            if math.isfinite(remaining) and remaining >= 0.:
+                timing += f' 状況の再確認まで {math.ceil(remaining)} 秒'
         elif math.isfinite(remaining) and remaining >= 0.:
             timing = (f'{"判定期限" if phase == "classifying" else "次の判断"}まで {math.ceil(remaining)} 秒'
                       if remaining > 0. else '待機時間は経過済み。計測と通行幅を確認しています。')

@@ -6,6 +6,9 @@
 #       goal にはクランプ条件・観測ヒント・信号待機列の経路条件を渡す。client は回答期限で goal を
 #       cancel し、server は起動中の CLI プロセスを終了する。
 
+string purpose                   # classify / queue_recheck / recovery
+string context_json              # 再評価の履歴、または要求時座標系・復帰候補・失敗履歴
+
 string waypoint_label            # 要求時に追従していた waypoint のラベル
 float32 waypoint_left_open_m     # waypoint が許す左の開放幅 [m]。0 以下は不可
 float32 waypoint_right_open_m    # waypoint が許す右の開放幅 [m]。0 以下は不可

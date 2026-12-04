@@ -49,3 +49,7 @@ avoidance_advisor:
     observation_max_skew_sec: 2.0
     camera_max_age_sec: 2.0
     scan_offset_x_m: 0.075
+
+    recovery_model: gpt-6.1-sol
+    recovery_reasoning_effort: medium
+    recovery_cli_timeout_sec: 28.0

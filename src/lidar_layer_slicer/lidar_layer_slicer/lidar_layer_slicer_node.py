@@ -22,6 +22,9 @@ from rclpy.node import Node
 from rclpy.qos import (QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy,
                        qos_profile_sensor_data)
 from sensor_msgs.msg import Image, LaserScan, PointCloud2
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from nav_msgs.msg import OccupancyGrid
+from lidar_layer_slicer.ground_core import GroundSupport
 from sensor_msgs_py import point_cloud2
 from tc_diagnostics import DiagnosticReporter, report_alive
 from tc_perception_msgs.msg import ObstacleLayer, ObstacleLayers
@@ -95,6 +98,12 @@ class LidarLayerSlicerNode(Node):
         self._tf_buffer = Buffer()
         self._tf_listener = TransformListener(self._tf_buffer, self)
 
+        self._ground = GroundSupport()
+        self._ground_poses = deque(maxlen=60)
+        self._ground_last_stamp = -math.inf
+        self.sub_ground_pose = self.create_subscription(
+            PoseWithCovarianceStamped, "localization/pose_enu", self._ground_poses.append, qos_stream)
+        self.pub_ground = self.create_publisher(OccupancyGrid, "obstacle/ground_support", qos_stream)
         self._latest_scan: Optional[LaserScan] = None
         self._cloud_frames: Deque[Tuple[float, np.ndarray]] = deque()
         self._cloud_frame_id: str = ''
@@ -169,12 +178,53 @@ class LidarLayerSlicerNode(Node):
         points = point_cloud2.read_points_numpy(msg, field_names=('x', 'y', 'z'),
                                                 skip_nans=True)
         self._store_cloud(msg.header.frame_id, np.asarray(points, dtype=np.float32))
+        if any(field.name == 'intensity' for field in msg.fields):
+            values = point_cloud2.read_points(msg, field_names=('x','y','z','intensity'), skip_nans=True)
+            xyzi = np.column_stack([values[name].reshape(-1) for name in ('x','y','z','intensity')])
+            self._publish_ground(msg.header, xyzi)
 
     def _on_custom_cloud(self, msg: 'CustomMsg') -> None:
         if not msg.points:
             return
         points = np.asarray([(p.x, p.y, p.z) for p in msg.points], dtype=np.float32)
         self._store_cloud(msg.header.frame_id, points)
+        xyzi = np.asarray([(p.x,p.y,p.z,p.reflectivity) for p in msg.points],dtype=float)
+        self._publish_ground(msg.header, xyzi)
+
+    def _publish_ground(self, header, xyzi):
+        stamp = header.stamp.sec+header.stamp.nanosec*1e-9
+        if not header.frame_id or not self._ground_poses or not 0 <= self._now_sec()-stamp <= .5 or stamp-self._ground_last_stamp < .2:
+            return
+        pose = min(self._ground_poses, key=lambda msg: abs(
+            msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9-stamp))
+        pose_stamp=pose.header.stamp.sec+pose.header.stamp.nanosec*1e-9
+        if (not pose.header.frame_id or abs(pose_stamp-stamp) > .15
+                or not all(math.isfinite(v) and v >= 0 for v in (pose.pose.covariance[0],pose.pose.covariance[7]))
+                or max(pose.pose.covariance[0],pose.pose.covariance[7]) > .25):
+            return
+        p,q=pose.pose.pose.position,pose.pose.pose.orientation
+        if (not all(math.isfinite(v) for v in (p.x,p.y,p.z,q.x,q.y,q.z,q.w))
+                or abs(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w-1.) > 1e-3):
+            return
+        base=self._transform_to_base(header.frame_id,xyzi[:,:3])
+        if base is None:
+            return
+        self._ground_last_stamp=stamp
+        xyzi=xyzi.copy();xyzi[:,:3]=base
+        data,origin,reason=self._ground.update(xyzi,(p.x,p.y,p.z),_quaternion_to_matrix(q),stamp)
+        cfg=self._ground.config
+        grid=OccupancyGrid()
+        grid.header.stamp=header.stamp
+        grid.header.frame_id=pose.header.frame_id
+        grid.info.resolution=cfg.resolution
+        grid.info.width,grid.info.height=data.shape[1],data.shape[0]
+        c,s=math.cos(origin[2]),math.sin(origin[2])
+        grid.info.origin.position.x=origin[0]+c*cfg.xmin-s*cfg.ymin
+        grid.info.origin.position.y=origin[1]+s*cfg.xmin+c*cfg.ymin
+        grid.info.origin.orientation.z=math.sin(origin[2]/2)
+        grid.info.origin.orientation.w=math.cos(origin[2]/2)
+        grid.data=data.ravel().tolist()
+        self.pub_ground.publish(grid)
 
     def _store_cloud(self, frame_id: str, points: np.ndarray) -> None:
         """センサ座標の点群を base_link へ変換して累積する."""

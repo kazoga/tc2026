@@ -28,7 +28,10 @@ from rcl_interfaces.msg import ParameterDescriptor
 
 from builtin_interfaces.msg import Time
 from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped, Pose, Quaternion
-from nav_msgs.msg import Odometry
+from nav_msgs.msg import Odometry, OccupancyGrid
+from sensor_msgs.msg import LaserScan
+from route_follower.recovery_behavior import RECOVERY_DEFAULTS
+from route_follower.recovery_core import RecoveryScan, GroundGrid
 from std_msgs.msg import Header, Bool, Int32
 from tc_route_msgs.msg import (  # type: ignore
     AvoidanceAdvice,
@@ -132,6 +135,11 @@ class RouteFollowerNode(Node):
         self.declare_parameter("signal_queue_approach_distance_m", 15.0)
         self.declare_parameter("layer_clearance_timeout_sec", 2.0)
 
+        for name, default in RECOVERY_DEFAULTS.items():
+            self.declare_parameter(name, default, ParameterDescriptor(read_only=True))
+        self.declare_parameter("recovery_scan_offset_x_m", .075)
+        self.declare_parameter("recovery_scan_frame", "laser")
+
         arrival_threshold = float(self.get_parameter("arrival_threshold").value)
         control_rate = float(self.get_parameter("control_rate_hz").value)
         if control_rate <= 0.0:
@@ -155,6 +163,9 @@ class RouteFollowerNode(Node):
 
         self.core = FollowerCore(self.get_logger())
         self._voice_session = uuid.uuid4().hex
+        for name in RECOVERY_DEFAULTS:
+            setattr(self.core, name, self.get_parameter(name).value)
+        self.core.validate_recovery_parameters()
         self.core.arrival_threshold = arrival_threshold
         self.core.stop_alignment_yaw_tolerance_rad = float(
             self.get_parameter("stop_alignment_yaw_tolerance_rad").value)
@@ -255,6 +266,11 @@ class RouteFollowerNode(Node):
         self.sub_layers = self.create_subscription(
             ObstacleLayers, obstacle_layers_topic, self._on_obstacle_layers, self.qos_be
         )
+
+        self.sub_ground = self.create_subscription(
+            OccupancyGrid, "obstacle/ground_support", self._on_ground_support, self.qos_be)
+        self.sub_recovery_scan = self.create_subscription(
+            LaserScan, 'scan', self._on_recovery_scan, self.qos_be)
 
         self.pub_target = self.create_publisher(PoseStamped, active_target_topic, self.qos_vol)
         self.pub_state = self.create_publisher(FollowerState, follower_state_topic, self.qos_vol)
@@ -390,6 +406,36 @@ class RouteFollowerNode(Node):
         )
         self.core.update_pose(pose)
 
+    def _on_ground_support(self, msg: OccupancyGrid) -> None:
+        age=self.get_clock().now().nanoseconds*1e-9-(msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9)
+        p,q=msg.info.origin.position,msg.info.origin.orientation
+        if (msg.header.frame_id != self.target_frame or not 0 <= age <= .5
+                or not all(math.isfinite(v) for v in (p.x,p.y,q.x,q.y,q.z,q.w))
+                or abs(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w-1.) > 1e-3):
+            self.core.update_ground_support(None)
+            return
+        self.core.update_ground_support(GroundGrid((p.x,p.y,self._yaw_from_quat(q)),
+            float(msg.info.resolution),int(msg.info.width),int(msg.info.height),tuple(msg.data)).inflated(
+                self.core.recovery_robot_radius_m), observed_age=age)
+
+    def _on_recovery_scan(self, msg: LaserScan) -> None:
+        pose = self._latest_pose_stamped
+        stamp = lambda header: header.stamp.sec+header.stamp.nanosec*1e-9
+        now = self.get_clock().now().nanoseconds*1e-9
+        if (pose is None or not 0 <= now-stamp(msg.header) <= 1.0
+                or not 0 <= now-stamp(pose.header) <= 1.0
+                or abs(stamp(msg.header)-stamp(pose.header)) > .2
+                or msg.header.frame_id != self.get_parameter('recovery_scan_frame').value
+                or pose.header.frame_id != self.target_frame):
+            self.core.update_recovery_scan(None)
+            return
+        p = pose.pose.position
+        scan = RecoveryScan((p.x,p.y,self._yaw_from_quat(pose.pose.orientation)),
+                            tuple(msg.ranges), float(msg.angle_min), float(msg.angle_increment),
+                            float(msg.range_min), float(msg.range_max),
+                            float(self.get_parameter('recovery_scan_offset_x_m').value))
+        self.core.update_recovery_scan(scan, observed_age=now-stamp(msg.header))
+
     def _on_hint(self, msg: ObstacleAvoidanceHint) -> None:
         """障害物回避ヒントトピック受信時の処理."""
         sample = HintSample(
@@ -485,6 +531,8 @@ class RouteFollowerNode(Node):
             return
 
         goal = RequestAvoidanceAdvice.Goal()
+        goal.purpose = request.purpose
+        goal.context_json = request.context_json
         goal.waypoint_label = request.waypoint_label
         goal.waypoint_left_open_m = float(request.waypoint_left_open_m)
         goal.waypoint_right_open_m = float(request.waypoint_right_open_m)
@@ -497,9 +545,7 @@ class RouteFollowerNode(Node):
 
         with self._advice_lock:
             self._advice_context = context
-            elapsed = (time.time() - self.core._advice_stop_since
-                       if self.core._advice_stop_since is not None else 0.0)
-            self._advice_deadline = time.monotonic() + max(0.0, self.core.advice_wait_limit_sec - elapsed)
+            self._advice_deadline = time.monotonic() + request.timeout_sec
         try:
             future = self.advice_client.send_goal_async(goal)
             future.add_done_callback(lambda result: self._on_advice_goal_response(result, context))
@@ -563,6 +609,9 @@ class RouteFollowerNode(Node):
             request_id=str(advice.request_id),
             signal_wait_queue=bool(advice.signal_wait_queue),
             rationale=str(advice.rationale),
+            nearby_actor_possible=bool(advice.nearby_actor_possible),
+            previous_actor_absent=bool(advice.previous_actor_absent),
+            recovery_plan_json=str(advice.recovery_plan_json),
         )
 
     def _store_advice_result(self, decision: Optional[AdviceDecision],

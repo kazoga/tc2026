@@ -1,0 +1,229 @@
+"""最終回復の発動、頻度、経路検査、成功・再失敗と待機列の再評価。"""
+import json
+import math
+from types import SimpleNamespace as NS
+import pytest
+from route_follower.follower_core import FollowerCore, Pose, Route, Waypoint, AdviceDecision
+from route_follower.recovery_core import RecoveryScan, GroundGrid, validate_plan, scan_path_clear
+
+
+class Scene:
+    def __init__(self, monkeypatch, queue=False, width=2.):
+        self.now=100.
+        monkeypatch.setattr('route_follower.follower_core.time.time',lambda:self.now)
+        self.core=FollowerCore(NS(info=lambda *_:None));self.core.use_ai_advice=True
+        wps=[Waypoint('goal',Pose(5,0),left_open=width,right_open=width,line_stop=queue)]
+        if queue:wps.append(Waypoint('signal',Pose(7,0),signal_stop=True))
+        self.core.update_route(Route(1,wps));self.core.update_pose(Pose(0,0));self.core.tick()
+        self.scan=RecoveryScan((0,0,0),tuple([20.]*721),-math.pi,math.pi/360,.05,20.)
+        self.ground=GroundGrid((-5,-5,0),.25,80,80,tuple([0]*6400))
+        self.advance(2.2)
+
+    def advance(self, duration, blocked=True, sensors=True, pose=None):
+        end=self.now+duration
+        while self.now<end-1e-8:
+            self.now=min(end,self.now+.1)
+            c=self.core
+            if pose is not None:c.update_pose(pose)
+            else:c.update_pose(c.current_pose)
+            c.update_wheel_odometry(0.,0.)
+            if sensors:
+                c.update_hint_stat(blocked,.8,.9,True)
+                c.update_recovery_scan(self.scan);c.update_ground_support(self.ground)
+            c.tick()
+
+    def require_recovery(self):
+        self.core._recovery_failures=3
+        self.advance(.1)
+        return self.core.take_advice_request()
+
+    def answer(self, request, points=(), index=0):
+        decision=AdviceDecision(recovery_plan_json=json.dumps({'waypoints':list(points),
+            'rejoin_index':index,'rationale':'tested'}))
+        assert self.core.submit_advice(decision,context=request.context)
+        self.advance(.1)
+
+
+def test_three_actual_failures_escalate_but_two_do_not(monkeypatch):
+    s=Scene(monkeypatch);c=s.core
+    for failure in range(3):
+        c._start_avoidance_sequence(c.route.waypoints[0],c.current_pose,.8,.9)
+        c._retry_obstacle('avoidance_failed')
+        s.advance(.1)
+        assert c._recovery_failures==failure+1
+        assert c._recovery_required == (failure==2)
+    r=c.take_advice_request();assert r.purpose=='recovery'
+    assert len(json.loads(r.context_json)['failed_attempts'])==3
+
+
+def test_no_space_sixty_seconds_and_no_earlier(monkeypatch):
+    s=Scene(monkeypatch,width=0);c=s.core
+    c._keep_waiting_without_room();s.advance(59.8)
+    assert not c._recovery_required
+    s.advance(.3);assert c._recovery_required
+    assert c.take_advice_request().purpose=='recovery'
+
+
+def test_failure_and_timeout_are_rate_limited_without_total_limit(monkeypatch):
+    s=Scene(monkeypatch);r=s.require_recovery();c=s.core
+    for i in range(5):
+        if i:r=c.take_advice_request()
+        assert r and r.purpose=='recovery'
+        c.submit_advice(None,'server_unavailable',r.context);s.advance(.1)
+        s.advance(59.7);assert c.take_advice_request() is None
+        s.advance(.3)
+    assert c._recovery_required
+
+
+def test_request_timeout_invalidates_late_result(monkeypatch):
+    s=Scene(monkeypatch);r=s.require_recovery();s.advance(30.1)
+    assert s.core.advice_request_context is None
+    assert not s.core.submit_advice(AdviceDecision(),context=r.context)
+    assert s.core.take_advice_request() is None
+
+
+def test_plan_execution_rejoins_existing_stop_without_releasing_it(monkeypatch):
+    s=Scene(monkeypatch);c=s.core;c.route.waypoints[0].line_stop=True
+    r=s.require_recovery();s.answer(r,[{'x':1,'y':1},{'x':3,'y':1}])
+    assert c._recovery_active and len(c.avoid_subgoals)==3
+    for point in (Pose(1,1),Pose(3,1),Pose(5,0)):
+        s.advance(.1,pose=point)
+    assert not c._recovery_active
+    assert c.status.name in ('ALIGNING_STOP','WAITING_STOP')
+    assert c.index==0
+
+
+@pytest.mark.parametrize('failure',['ground','scan','stagnation'])
+def test_failed_rescue_retains_history_and_retries_after_cooldown(monkeypatch,failure):
+    s=Scene(monkeypatch);c=s.core;r=s.require_recovery();s.answer(r,[{'x':1,'y':1}])
+    assert c._recovery_active
+    if failure=='ground':
+        s.ground=GroundGrid((-5,-5,0),.25,80,80,tuple([-1]*6400));s.advance(.1)
+    elif failure=='scan':
+        s.scan=RecoveryScan((0,0,0),tuple([.2]*721),-math.pi,math.pi/360,.05,20.);s.advance(.1)
+    else:s.advance(30.2)
+    assert not c._recovery_active and c._recovery_required
+    assert c._recovery_history[-1]['kind']=='recovery'
+    assert c.take_advice_request() is None
+
+
+@pytest.mark.parametrize('change', ['route','front_clear'])
+def test_obsolete_reply_cannot_restart_recovery(monkeypatch,change):
+    s=Scene(monkeypatch);r=s.require_recovery();c=s.core
+    if change=='route':c.update_route(Route(2,[Waypoint('new',Pose(8,0))],require_manual_start=True))
+    s.advance(.1,blocked=change!='front_clear')
+    assert not c.submit_advice(AdviceDecision(),context=r.context)
+    assert not c._recovery_required
+
+
+def test_known_actor_blocks_rescue_and_is_rechecked_at_sixty_then_thirty(monkeypatch):
+    s=Scene(monkeypatch,queue=True);c=s.core;r=c.take_advice_request()
+    c.submit_advice(AdviceDecision(obstacle_class='person',confidence=.9,action='wait'),context=r.context)
+    s.advance(.1);c._recovery_failures=5
+    s.advance(59.6);assert c.take_advice_request() is None
+    s.advance(.5);r=c.take_advice_request();assert r.purpose=='queue_recheck'
+    absent=AdviceDecision(obstacle_class='fixed',confidence=.9,previous_actor_absent=True)
+    c.submit_advice(absent,context=r.context);s.advance(.1)
+    assert c._advice_queue_actor and not c._recovery_required
+    s.advance(29.7);assert c.take_advice_request() is None
+    s.advance(.4);r=c.take_advice_request();assert r.purpose=='queue_recheck'
+    c.submit_advice(absent,context=r.context);s.advance(.1)
+    assert not c._advice_queue_actor
+    assert c._recovery_required
+
+
+@pytest.mark.parametrize('answer',[None,AdviceDecision(obstacle_class='unknown',confidence=.9),
+    AdviceDecision(obstacle_class='fixed',confidence=.9,previous_actor_absent=True,nearby_actor_possible=True),
+    AdviceDecision(obstacle_class='fixed',confidence=.4,previous_actor_absent=True)])
+def test_unknown_error_nearby_actor_or_low_confidence_never_releases_queue(monkeypatch,answer):
+    s=Scene(monkeypatch,queue=True);c=s.core;r=c.take_advice_request()
+    c.submit_advice(AdviceDecision(obstacle_class='robot',confidence=.9,action='wait'),context=r.context)
+    s.advance(61)
+    for _ in range(3):
+        r=c.take_advice_request();assert r.purpose=='queue_recheck'
+        c.submit_advice(answer,'failure' if answer is None else '',r.context)
+        s.advance(30.1)
+    assert c._advice_queue_actor and not c.avoid_active
+
+
+@pytest.mark.parametrize('points,index,reason',[
+    ([{'x':1,'y':1}]*4,0,'schema'),([{'x':float('nan'),'y':0}],0,'coordinates'),
+    ([{'x':1,'y':1}],1,'rejoin'),([{'x':16,'y':1}],0,'range'),
+    ([{'x':6,'y':1}],0,'stop_boundary')])
+def test_invalid_plans_do_not_publish_motion(monkeypatch,points,index,reason):
+    s=Scene(monkeypatch);c=s.core;c.route.waypoints[0].line_stop=True
+    r=s.require_recovery();s.answer(r,points,index)
+    assert not c._recovery_active
+    assert c.status.name=='WAITING_OBSTACLE'
+    assert any(reason in item['reason'] for item in c._recovery_history)
+
+
+def test_outside_nominal_width_requires_observed_ground(monkeypatch):
+    s=Scene(monkeypatch,width=.4);c=s.core
+    cells=list(s.ground.cells)
+    for row in range(18,23):
+        for col in range(26,30):cells[row*80+col]=100
+    s.ground=GroundGrid(s.ground.origin,.25,80,80,tuple(cells))
+    r=s.require_recovery()
+    # ノミナル幅外も観測済みの連続路面なら採用できる。
+    s.answer(r,[{'x':1,'y':1.2},{'x':3,'y':1.2}]);assert c._recovery_active
+
+
+def test_unobserved_ground_blocks_even_a_geometrically_clear_plan(monkeypatch):
+    s=Scene(monkeypatch);r=s.require_recovery()
+    cells=list(s.ground.cells);cells[20*80+30]=-1
+    s.ground=GroundGrid(s.ground.origin,.25,80,80,tuple(cells))
+    s.advance(.1);s.answer(r)
+    assert not s.core._recovery_active
+    assert any(i['reason']=='recovery_unsupported_ground' for i in s.core._recovery_history)
+
+
+def test_no_current_measurements_means_no_paid_recovery_request(monkeypatch):
+    s=Scene(monkeypatch);s.core._recovery_failures=3;s.advance(2.,sensors=False)
+    assert s.core._recovery_required and s.core.take_advice_request() is None
+
+
+def test_ray_shadow_and_out_of_fov_are_not_free_space():
+    scan=RecoveryScan((0,0,0),tuple([1.]*181),-math.pi/2,math.pi/180,.05,10.)
+    assert not scan_path_clear([(0,0),(3,0)],scan,.55)
+    assert not scan_path_clear([(0,0),(-1,0)],scan,.55)
+
+
+@pytest.mark.parametrize('field', ['angle_min','range_min','offset_x'])
+def test_nonfinite_scan_metadata_is_rejected(field):
+    from dataclasses import replace
+    scan=RecoveryScan((0,0,0),tuple([20.]*721),-math.pi,math.pi/360,.05,20.)
+    assert not scan_path_clear([(0,0),(1,0)],replace(scan,**{field:math.nan}),.55)
+
+
+def test_ground_inflation_keeps_vehicle_away_from_rut():
+    cells=[0]*400
+    for row in range(20):cells[row*20+10]=100
+    grid=GroundGrid((0,0,0),.1,20,20,tuple(cells)).inflated(.2)
+    assert grid.supports((.5,1.))
+    assert not grid.supports((.85,1.))
+    assert not grid.supports((1.05,1.))
+
+
+def test_sensor_freshness_uses_observation_time(monkeypatch):
+    s=Scene(monkeypatch);c=s.core
+    c.update_ground_support(s.ground,observed_age=.45)
+    c.update_recovery_scan(s.scan,observed_age=.95)
+    assert c._fresh_ground() and c._fresh_recovery_scan()
+    s.now+=.1
+    assert c._fresh_ground() is None and c._fresh_recovery_scan() is None
+
+
+def test_normal_actor_latch_does_not_become_permanent_queue_hold(monkeypatch):
+    s=Scene(monkeypatch);s.core._advice_queue_actor=True
+    assert s.require_recovery().purpose=='recovery'
+
+
+
+def test_rejoin_a_later_stop_uses_its_stop_condition_immediately(monkeypatch):
+    s=Scene(monkeypatch);c=s.core
+    c.route.waypoints.append(Waypoint('stop',Pose(8,0),left_open=2.,right_open=2.,line_stop=True))
+    r=s.require_recovery();s.answer(r,[{'x':3.,'y':1.}],index=1)
+    assert c._recovery_active
+    s.advance(.1,pose=Pose(3,1));s.advance(.1,pose=Pose(8,0))
+    assert c.index==1 and c.status.name in ('ALIGNING_STOP','WAITING_STOP')

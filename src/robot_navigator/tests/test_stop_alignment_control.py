@@ -136,3 +136,16 @@ def test_timer_reports_alignment_braking_and_follower_timeout_revokes_rotation()
     assert node._follower_control_state == ''
     assert node._target_guard.recovery_required
     assert node.statuses[-1].reason == 'follower_timeout'
+
+
+@pytest.mark.parametrize('yaw', [0., .05, .11, 1., -1.])
+def test_last_resort_moves_slowly_only_after_aligning_to_verified_segment(yaw):
+    node = controller()
+    node._follower_control_state = 'AVOIDING'
+    node._recovery_motion = True
+    velocity = Twist();velocity.linear.x = .4
+    cmd, _ = RobotNavigator.compute_time_optimal_cmd_vel(node,pose(yaw=yaw),velocity,pose(3,0))
+    assert abs(cmd.angular.z) <= .3
+    assert 0 <= cmd.linear.x <= .2
+    if abs(yaw) > .1:
+        assert cmd.linear.x == 0.
