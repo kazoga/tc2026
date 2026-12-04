@@ -609,7 +609,10 @@ Coreの呼び出し時に不正な設定を検出した場合も、探索を広�
 
 最終回復の発動と路面条件は[AI助言による障害物回避](../../../docs/AI助言による障害物回避.md)4.5・4.6節を正とする。
 通常回避3回失敗または候補なし60秒で最終回復へ進み、回答失敗後も60秒以上の間隔で再提案する。
-要求の経路世代・追従点・連番を照合し、旧要求や前方開通後の結果を破棄する。センサー欠測で走行を許可しない。
+要求の経路世代・追従点・連番を照合し、旧要求や前方開通後の結果を破棄する。
+最終回復の路面・全区間scanの事前検査は行わない。自己位置・前方ヒントの鮮度、navigatorの入力監視は維持する。
+実際の障害物停止はnavigation_status（RELIABLE/VOLATILE）のobstacle_stopと車輪停止で確認する。
+要求時の同一進行区間から近いWPへ直接復帰し、復帰中も止まれば最短60秒間隔の再提案へ戻る。
 
 設定はparams/default.yamlで与える。
 queue_recheck_interval_sec=30、recovery_enabled=true、recovery_failure_threshold=3、
@@ -617,7 +620,7 @@ recovery_no_space_sec=60、recovery_cooldown_sec=60、recovery_reply_timeout_sec
 recovery_progress_timeout_sec=30、recovery_max_distance_m=15、recovery_robot_radius_m=0.55。
 recovery_scan_frame=laserとrecovery_scan_offset_x_m=0.075はURGの取付と合わせる。
 obstacle/ground_support（nav_msgs/OccupancyGrid）は0が路面候補、100が不可、-1が未観測である。
-自己位置と同じ座標系で受け取り、走行側の車体半径で縮小する。最新scanはヘッダ時刻と自己位置時刻を照合する。
+自己位置と同じ座標系で受け取り、走行側の車体半径で縮小する。最新scanはヘッダ時刻と自己位置時刻を照合する。これらはGPTへ渡す参考情報であり、案を棄却する条件ではない。
 
 ## 8. 並行性・周期・起動・依存関係
 

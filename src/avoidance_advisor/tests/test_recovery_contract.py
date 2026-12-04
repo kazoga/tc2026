@@ -27,7 +27,7 @@ def test_recovery_uses_sol_medium_and_explicit_fast_mode():
     assert 'model_reasoning_effort="medium"' in command and cfg.timeout_sec==28.
 
 
-def test_prompt_preserves_preferred_width_ground_proof_and_staged_revalidation():
+def test_prompt_uses_observations_as_context_and_returns_on_obstacle_stop():
     prompt=build_recovery_prompt('{}',[])
-    for term in ('自由点は0〜3個','幅内','幅外','路面支持','再観測','重複させない','failed_attempts'):
+    for term in ('自由点は0〜3個','幅内','幅外','terrain_precheck=false','同じ進行区間','途中で止まったら','重複させない','failed_attempts'):
         assert term in prompt

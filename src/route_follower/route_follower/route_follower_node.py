@@ -37,6 +37,7 @@ from tc_route_msgs.msg import (  # type: ignore
     AvoidanceAdvice,
     AvoidanceStatus,
     FollowerState,
+    NavigationStatus,
     ObstacleAvoidanceHint,
     Route,
     Waypoint,
@@ -273,6 +274,9 @@ class RouteFollowerNode(Node):
         self.sub_recovery_scan = self.create_subscription(
             LaserScan, 'scan', self._on_recovery_scan, self.qos_be)
 
+        self.sub_navigation_status = self.create_subscription(
+            NavigationStatus, 'navigation_status', self._on_navigation_status, self.qos_vol)
+
         self.pub_target = self.create_publisher(PoseStamped, active_target_topic, self.qos_vol)
         self.pub_state = self.create_publisher(FollowerState, follower_state_topic, self.qos_vol)
         # recog_flag は値変化時のみ送るため、標準のVolatile QoSを使用する。
@@ -406,6 +410,13 @@ class RouteFollowerNode(Node):
             orientation_w=float(getattr(pose_stamped.pose.orientation, "w", 1.0)),
         )
         self.core.update_pose(pose)
+
+    def _on_navigation_status(self, msg: NavigationStatus) -> None:
+        age=self.get_clock().now().nanoseconds*1e-9-(msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9)
+        if not 0 <= age <= .5:
+            self.core.update_navigation_status(None)
+            return
+        self.core.update_navigation_status(msg.state,observed_age=age)
 
     def _on_ground_support(self, msg: OccupancyGrid) -> None:
         age=self.get_clock().now().nanoseconds*1e-9-(msg.header.stamp.sec+msg.header.stamp.nanosec*1e-9)

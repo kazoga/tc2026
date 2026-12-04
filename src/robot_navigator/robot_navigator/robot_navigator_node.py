@@ -441,7 +441,7 @@ class RobotNavigator(Node):
             self.integral_w = self.prev_yaw_error = 0.0
             self._within_goal_pos_tolerance = self._within_goal_ang_tolerance = False
         self._follower_control_state = msg.state
-        self._recovery_motion = getattr(msg, 'obstacle_phase', '') == 'recovery_executing'
+        self._recovery_motion = getattr(msg, 'obstacle_phase', '') in ('recovery_executing','recovery_returning')
         self._resume_target_gate.update_follower(msg.route_version, msg.state)
         RobotNavigator._accept_follower_target(self, target)
 

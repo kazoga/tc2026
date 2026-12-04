@@ -66,6 +66,9 @@ request_idでaction結果と照合できる。既定の保存先はOSの一時�
 待機列再評価ではprevious_actor_absentを返す。以前の待機対象の退出を新しい観測で確認できた場合だけtrueとする。
 RequestAvoidanceAdviceのpurposeはclassify / queue_recheck / recovery、context_jsonは経路・路面・失敗履歴を持つ。
 recoveryのresultはrecovery_plan_jsonであり、waypoints、rejoin_index、rationaleを持つ。
+terrain_precheck=falseでは路面・scanを参考情報として扱い、未観測や路面支持不足だけで案を断念しない。
+復帰indexは、走行側がルート順と進行方向で限定したrejoin_candidatesから選ぶ。
+走行側は障害物停止時に同じ進行区間の近いWPへ復帰する。
 
 | 設定 | 既定値 | 動作 |
 | --- | --- | --- |

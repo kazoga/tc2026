@@ -31,6 +31,7 @@ def sample(phase='none', kind='', **fields):
     ('queue_rechecking', 'robot', 'warning', '再確認中'),
     ('recovery_planning', 'unknown', 'warning', 'GPTが検討中'),
     ('recovery_wait', 'unknown', 'warning', '再試行を待機中'),
+    ('recovery_returning', 'unknown', 'active', '同じ進行区間'),
     ('recovery_executing', 'fixed', 'active', '経路で回復中'),
     ('classifying', '', 'warning', '判定中'),
     ('waiting', 'person', 'warning', '人と判定'),

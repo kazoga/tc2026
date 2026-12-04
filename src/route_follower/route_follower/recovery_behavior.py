@@ -4,7 +4,7 @@ import json
 import math
 import time
 
-from route_follower.recovery_core import local_point, world_point, validate_plan, scan_path_clear, supported_route_within_width
+from route_follower.recovery_core import local_point, world_point, validate_plan, recovery_route_indices, nearest_recovery_waypoint
 
 
 RECOVERY_DEFAULTS = {
@@ -26,6 +26,7 @@ class RecoveryBehavior:
             setattr(self, name, value)
         self._recovery_next_call = 0.0
         self._queue_next_check = 0.0
+        self._navigation_status = None
         self._ground_grid = None
         self._ground_grid_time = None
         self._recovery_scan = None
@@ -39,6 +40,8 @@ class RecoveryBehavior:
         self._recovery_no_space_since = None
         self._recovery_required = False
         self._recovery_active = False
+        self._recovery_returning = False
+        self._recovery_segment_since = None
         self._recovery_request_data = None
         self._recovery_history = deque(maxlen=8)
         self._recovery_rejoin = None
@@ -70,6 +73,19 @@ class RecoveryBehavior:
         with self._hint_lock:
             self._ground_grid = grid
             self._ground_grid_time = time.time()-observed_age if grid is not None else None
+
+    def update_navigation_status(self, state, observed_age=0.):
+        with self._hint_lock:
+            self._navigation_status = (state,time.time()-observed_age) if state else None
+
+    def _recovery_obstacle_stopped(self):
+        with self._hint_lock:
+            report=self._navigation_status
+        started=self._recovery_segment_since
+        return (report is not None and report[0]=='obstacle_stop'
+                and started is not None and time.time()-started >= 2.
+                and report[1] >= started+.2 and 0 <= time.time()-report[1] <= .5
+                and self._is_currently_stopped())
 
     def _fresh_ground(self):
         with self._hint_lock:
@@ -124,7 +140,8 @@ class RecoveryBehavior:
         if (self.recovery_enabled and self._recovery_required and not self._recovery_active
                 and self.status.name == 'WAITING_OBSTACLE'
                 and time.time() >= self._recovery_next_call and self._is_currently_stopped()
-                and self._fresh_recovery_scan() is not None and self._fresh_ground() is not None
+                and self._pose_received_time is not None
+                and 0 <= time.time()-self._pose_received_time <= 1.
                 and self._advice_hint_fresh()
                 and self._get_hint_snapshot()[3] and not self._queue_actor_blocks_recovery()):
             self._recovery_next_call = time.time()+self.recovery_cooldown_sec
@@ -144,12 +161,10 @@ class RecoveryBehavior:
             corridor.append({'x': x, 'y': y, 'left': self._positive_clearance(previous.left_open), 'right': self._positive_clearance(previous.right_open)})
         else:
             corridor.append({'x': -1.0, 'y': 0.0, 'left': self._positive_clearance(wp.left_open), 'right': self._positive_clearance(wp.right_open)})
-        distance, previous_pose = 0.0, pose
-        for index in range(self.index, min(len(self.route.waypoints), self.index+self.avoid_rejoin_max_waypoints+1)):
+        indices = recovery_route_indices(self.route.waypoints,self.index,origin[:2],
+                                         self.avoid_rejoin_max_waypoints,self.recovery_max_distance_m)
+        for index in indices:
             item = self.route.waypoints[index]
-            distance += self._euclid_xy(previous_pose, item.pose)
-            if distance > self.recovery_max_distance_m:
-                break
             x, y = local_point((item.pose.x, item.pose.y), origin)
             point = {'index': index, 'label': item.label, 'x': x, 'y': y,
                      'left': self._positive_clearance(item.left_open),
@@ -159,7 +174,6 @@ class RecoveryBehavior:
             corridor.append(point)
             if point['stop']:
                 break
-            previous_pose = item.pose
         scan = self._fresh_recovery_scan()
         rays = []
         if scan:
@@ -195,10 +209,10 @@ class RecoveryBehavior:
                 'signal_queue': math.isfinite(self._signal_queue_stop_ahead_distance()),
                 'failure_count': self._recovery_failures, 'failed_attempts': history,
                 'allow_outside_corridor': True, 'ground_support': support,
+                'terrain_precheck': False, 'return_on_obstacle_stop': True,
                 'scan_rays_angle_range': rays, 'scan_origin_map': scan.pose if scan else None,
                 'scan_offset_x_m': scan.offset_x if scan else 0.,
                 'stop_elapsed_sec': max(0., time.time()-(self._advice_stop_since or time.time()))}
-        context['allow_outside_corridor'] = ground is not None and not supported_route_within_width(ground,context)
         return context
 
     def _consume_special_result(self):
@@ -257,12 +271,6 @@ class RecoveryBehavior:
             [(self.current_pose.x,self.current_pose.y)]+positions[:-1],positions)]
         if self._avoidance_crosses_pending_stop(self.route.waypoints[self.index],self.current_pose,tuple(goals)):
             return 'recovery_stop_boundary'
-        ground = self._fresh_ground()
-        if ground is None or not ground.path_supported([(self.current_pose.x,self.current_pose.y)]+positions):
-            return 'recovery_unsupported_ground'
-        scan = self._fresh_recovery_scan()
-        if scan is None or not scan_path_clear([(self.current_pose.x,self.current_pose.y),positions[0]],scan,self.recovery_robot_radius_m):
-            return 'recovery_path_unobserved_or_blocked'
         # 失敗した経路の再提出は、周辺観測が変わっていてもこの停止場面では繰り返さない。
         if any(item.get('kind') == 'recovery' and item.get('points_map')
                and len(item['points_map']) == len(positions)
@@ -271,6 +279,8 @@ class RecoveryBehavior:
             return 'recovery_repeated_plan'
         self._discard_advice()
         self._recovery_active = True
+        self._recovery_returning = False
+        self._recovery_segment_since = time.time()
         self._recovery_rejoin = payload['rejoin_index']
         self._recovery_plan = positions
         self.avoid_subgoals = deque((f'recovery_{i+1}',p) for i,p in enumerate(goals))
@@ -288,6 +298,34 @@ class RecoveryBehavior:
         self._recovery_best_distance = self._euclid_xy(self.current_pose,goals[0])
         self.last_stagnation_reason = 'recovery_executing'
         return ''
+
+    def _return_from_recovery_obstacle(self):
+        context=self._recovery_request_data
+        if (context is None or context['route_version'] != self.route_version
+                or context['waypoint_index'] != self.index):
+            return self._retry_obstacle('recovery_return_context_changed')
+        indices=[p['index'] for p in context['rejoin_candidates']]
+        index=nearest_recovery_waypoint(self.route.waypoints,indices,
+                                       (self.current_pose.x,self.current_pose.y))
+        if index is None:
+            return self._retry_obstacle('recovery_return_unavailable')
+        self._remember_failed_maneuver('recovery_obstacle_stop')
+        self._recovery_active = True
+        self._recovery_returning = True
+        self._recovery_rejoin = index
+        goal=self.route.waypoints[index].pose
+        self.avoid_subgoals=deque([('recovery_return',goal)])
+        self.avoid_active=True
+        self._obstacle_retry_pending=False
+        self.last_target=goal
+        self.avoid_plan_sequence+=1
+        self.avoid_selected_side='recovery'
+        self._recovery_segment_since=time.time()
+        self._recovery_progress_since=time.time()
+        self._recovery_best_distance=self._euclid_xy(self.current_pose,goal)
+        self.status=type(self.status).AVOIDING
+        self.last_stagnation_reason='recovery_returning'
+        return self._recovery_output()
 
     def _tick_recovery(self, blocked, enough):
         """通常の分岐より先に最終回復を扱う。Noneなら通常の制御を続ける。"""
@@ -324,12 +362,11 @@ class RecoveryBehavior:
                 distance = self._euclid_xy(self.current_pose,goal)
                 self._recovery_best_distance = math.inf
                 self._recovery_progress_since = time.time()
-            ground = self._fresh_ground()
-            if ground is None or not ground.path_supported([(self.current_pose.x,self.current_pose.y),(goal.x,goal.y)]):
-                return self._retry_obstacle('recovery_ground_changed')
-            scan = self._fresh_recovery_scan()
-            if scan is None or not scan_path_clear([(self.current_pose.x,self.current_pose.y),(goal.x,goal.y)],scan,self.recovery_robot_radius_m):
-                return self._retry_obstacle('recovery_path_changed')
+                self._recovery_segment_since = time.time()
+            if self._recovery_obstacle_stopped():
+                if self._recovery_returning:
+                    return self._retry_obstacle('recovery_return_blocked')
+                return self._return_from_recovery_obstacle()
             if distance < self._recovery_best_distance-.15:
                 self._recovery_best_distance = distance
                 self._recovery_progress_since = time.time()

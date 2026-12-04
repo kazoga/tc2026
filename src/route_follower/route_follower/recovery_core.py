@@ -182,3 +182,53 @@ def supported_route_within_width(grid, context):
             return True
         queue.extend(((x+1,y),(x-1,y),(x,y+1),(x,y-1)))
     return False
+
+
+def recovery_route_indices(waypoints, start, origin, max_waypoints=5, max_distance=15.):
+    """未通過の同一進行区間を固定する。近接する復路・再訪・STOPの先へ飛ばさない。"""
+    if not 0 <= start < len(waypoints):
+        return []
+    def xy(index):
+        p=waypoints[index].pose
+        return p.x,p.y
+    def vector(a,b):
+        dx,dy=b[0]-a[0],b[1]-a[1]
+        length=math.hypot(dx,dy)
+        return (dx/length,dy/length) if math.isfinite(length) and length>1e-6 else None
+    anchor=xy(start)
+    incoming=next((v for i in range(start-1,-1,-1)
+                   if (v:=vector(xy(i),anchor)) is not None),None)
+    if incoming is None:
+        incoming=next((v for i in range(start+1,len(waypoints))
+                       if (v:=vector(anchor,xy(i))) is not None),None)
+    if incoming is None:
+        incoming=vector(origin,anchor) or (math.cos(waypoints[start].pose.yaw),math.sin(waypoints[start].pose.yaw))
+    def opposite(v):
+        return v is not None and v[0]*incoming[0]+v[1]*incoming[1] < -1e-6
+    result=[];distance=math.dist(origin,anchor)
+    for i in range(start,min(len(waypoints),start+max_waypoints+1)):
+        p=xy(i)
+        if not all(math.isfinite(v) for v in p):
+            break
+        if i>start:
+            distance+=math.dist(xy(i-1),p)
+            if opposite(vector(xy(i-1),p)) or any(math.dist(xy(j),p)<.05 for j in result):
+                break
+        if not math.isfinite(distance) or distance>max_distance:
+            break
+        stop=waypoints[i].line_stop or waypoints[i].signal_stop
+        outgoing=next((v for j in range(i+1,len(waypoints))
+                       if (v:=vector(p,xy(j))) is not None),None)
+        if i>start and not stop and opposite(outgoing):
+            break
+        result.append(i)
+        if stop or opposite(outgoing):
+            break
+    return result
+
+
+def nearest_recovery_waypoint(waypoints, indices, position):
+    """候補を広げず、同じ進行区間のWPを距離・経路順で選ぶ。車体の旋回方位は使わない。"""
+    valid=[i for i in indices if 0<=i<len(waypoints)
+           and all(math.isfinite(v) for v in (waypoints[i].pose.x,waypoints[i].pose.y))]
+    return min(valid,key=lambda i:(math.dist(position,(waypoints[i].pose.x,waypoints[i].pose.y)),i)) if valid else None

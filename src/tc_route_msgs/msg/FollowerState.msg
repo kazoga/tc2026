@@ -33,7 +33,7 @@ float32 right_offset_m           # ObstacleAvoidanceHint サンプルの右オ�
 string obstacle_class           # cone/pole/grass/fixed/robot/person/unknown
 float32 obstacle_confidence     # モデルの自己申告。未取得は-1
 string obstacle_rationale       # 分類の理由、または判定不能の理由
-string obstacle_phase           # none/classifying/waiting/avoiding/retry_wait/sensor_wait/no_space/queue_hold/replanning/queue_rechecking/recovery_planning/recovery_wait/recovery_executing
+string obstacle_phase           # none/classifying/waiting/avoiding/retry_wait/sensor_wait/no_space/queue_hold/replanning/queue_rechecking/recovery_planning/recovery_wait/recovery_executing/recovery_returning
 float32 obstacle_wait_remaining_sec  # 次の判断までの秒数。期限なし・対象外は-1
 float32 obstacle_stop_elapsed_sec
 bool obstacle_signal_queue

@@ -35,6 +35,7 @@ ros2 launch route_follower route_follower.launch.py \
 | `/ypspur_ros/odom`（内部名 `odom`） | `nav_msgs/Odometry` | 車輪の並進・角速度による停止判定。launch の `odom_topic` で選ぶ。 | BEST_EFFORT / VOLATILE |
 | `/obstacle_avoidance_hint` | `tc_route_msgs/ObstacleAvoidanceHint` | 障害物回避ヒント。最新値を統計化し滞留判定に利用。 | BEST_EFFORT / VOLATILE |
 | `/obstacle/layers` | `tc_perception_msgs/ObstacleLayers` | 水平スライス層の観測値。回避幅の上限に使う。未受信でも動作する。 | BEST_EFFORT / VOLATILE |
+| `/navigation_status` | `tc_route_msgs/NavigationStatus` | 最終回復中の実際の障害物停止を確認し、同じ進行区間の近いWPへ復帰する。 | RELIABLE / VOLATILE |
 | `/road_blocked` | `std_msgs/Bool` | 道路封鎖入力。Coreで最新状態を保持する。 | RELIABLE / VOLATILE |
 | `/manual_start` | `std_msgs/Bool` | TRUE 受信で開始・停止点からの再開を要求。FALSE は開始入力の解除であり、走行停止ではない。 | RELIABLE / VOLATILE |
 | `/sig_recog` | `std_msgs/Int32` | 信号認識結果（1=GO, 2=NOGO 等）。 | RELIABLE / VOLATILE |
@@ -283,6 +284,9 @@ AI助言も同じ範囲内でのみ採用する。必要量・Waypoint幅・使�
 
 信号待機列は60秒後から30秒間隔で再評価し、退出確認が2回連続した場合に保持判定を解除する。
 通常回避が3回失敗、または候補なし60秒の場合は最終回復を要求する。最短60秒間隔、自由点最大3個と既存復帰点1個。
-WP幅外は、幅内の観測済み路面で復帰できず、外側に連続した路面支持がある場合のみ候補にできる。
-路面支持・新鮮なscan・自己位置が必要である。現在の状況と次の問い合わせまでの秒数は走行状況へ表示する。
+WP幅は優先条件として渡し、必要なら幅外も候補にする。路面支持・未観測・全区間scanによる事前棄却は行わない。
+新鮮な自己位置・前方ヒント・車輪停止を要求し、navigatorの障害物停止と入力監視を維持する。
+途中で障害物停止したら自由点を取消し、要求時に固定した同じ進行区間の近い既存WPへ復帰する。
+候補は現在index以降の前方5区間・累積15m以内、最初のSTOPまでとし、逆向き・再訪区間へ飛ばさない。
+復帰も止まった場合は最短60秒間隔の再提案へ戻る。復帰中も0.2m/s以下とし、状態を走行状況へ表示する。
 [全体方針](../../docs/AI助言による障害物回避.md)と[詳細設計書](docs/route_follower_詳細設計書.md)を参照する。

@@ -69,7 +69,7 @@ def tag(x,y,value,color=BLUE):
 
 text(30,40,'障害物回避の全体フロー',22)
 text(30,61,'初回判断 → 通常回避 → 10秒リトライ → 最終回復 → 元ルートへ',10.5)
-text(W-30,78,'実装基準：ba4a7a4  /  2026-12-04',8.2,'#526875',align='right')
+text(W-30,78,'既定条件 / 路面事前検査なし・同一進行区間へ復帰',8.2,'#526875',align='right')
 box(30,88,W-60,38,[
  '待機中に前方が開けば、GPTの回答・待機期限を待たず追従を再開。',
  '停止線・信号停止点の解除条件を優先。列内の認識済み人・ロボットは追い越さない。'],
@@ -115,21 +115,21 @@ arrow([(280,582),(304,582),(304,432),(315,432)],ORANGE)
 text(L,707,'10秒は、失敗後の停止確認から数え直す。',8.6)
 
 box(R,399,BW,65,['3回失敗、または候補なし60秒で発動',
- '最新観測が必須／列の追い越し禁止',
+ '観測を参考に実行／列の追い越し禁止',
  '依頼間隔は最短60秒（失敗・無応答も含む）'],fill='#FBF6EB',stroke=ORANGE,size=9.5)
 arrow([(440,464),(440,487)],ORANGE)
 box(R,487,BW,47,['Sol Fast：最新状況＋失敗履歴を渡す',
  '自由WP最大3個＋既存復帰WP1個／期限30秒'],fill='#FBF6EB',stroke=ORANGE,size=9.5)
 arrow([(440,534),(440,548)],ORANGE)
-box(R,548,BW,79,['全区間の路面支持・点数・STOPを検査',
- '通常の回避幅を優先。幅内で成立しない時だけ幅外へ',
- '幅外も観測済みの連続した路面が必須',
- '轍・段差・障害物・未観測領域を含む案は拒否'],size=9.0,leading=16)
+box(R,548,BW,79,['路面・未観測の事前検査なしで実行',
+ '通常幅を優先／難しければ幅外も候補',
+ '最大0.2m/s／走行中の障害物停止は維持',
+ '成功 → ⑤／障害物で停止 → 下の復帰処理'],size=9.6,leading=16)
 arrow([(440,627),(440,641)],ORANGE)
-box(R,641,BW,49,['区間ごとに再検査／最大0.2m/sで実行',
- '成功 → ⑤／案なし・失敗 → ④を反復'],fill='#EDF5F2',stroke=TEAL,size=9.9)
+box(R,641,BW,49,['同じ進行区間の近い既存WPへ復帰',
+ '往復路・STOPを保護／復帰も失敗 → ④'],fill='#EDF5F2',stroke=TEAL,size=9.9)
 arrow([(565,665),(576,665),(576,431),(565,431)],ORANGE)
-text(R,707,'観測途絶・閉塞・30秒進捗なしも停止して再提案。',8.6)
+text(R,707,'案なし・復帰失敗・30秒進捗なしは60秒間隔で再提案。',8.6)
 
 box(30,723,W-60,39,['⑤ 既存ルートへ復帰',
  '復帰先のSTOP・信号条件を適用し、通常追従へ戻る。'],fill='#EDF5F2',stroke=TEAL,size=11,leading=15)
@@ -142,7 +142,7 @@ reader=PdfReader(OUT/'obstacle_avoidance_flow_A4.pdf')
 assert len(reader.pages)==1
 assert abs(float(reader.pages[0].mediabox.width)-W)<1
 extracted=reader.pages[0].extract_text()
-for term in ['10秒','60秒','Sol Fast','轍','最大3個','退出']:
+for term in ['10秒','60秒','Sol Fast','同じ進行区間','最大3個','退出']:
  assert term in extracted,term
 print(OUT/'obstacle_avoidance_flow_A4.pdf')
 

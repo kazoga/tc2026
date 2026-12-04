@@ -284,5 +284,5 @@ heartbeatは受信間隔と発行からの経過がともに `follower_timeout_s
 
 ## 最終回復の低速追従
 
-有効なFollowerStateのobstacle_phaseがrecovery_executingの場合、0.2m/s・0.3rad/s以下で追従する。
+有効なFollowerStateのobstacle_phaseがrecovery_executingまたはrecovery_returningの場合、0.2m/s・0.3rad/s以下で追従する。
 次の目標への方位差が0.10radを超える間は並進しない。待機・無効目標・入力途絶の停止契約は通常と共通である。

@@ -1752,7 +1752,8 @@ class FollowerCore(RecoveryBehavior):
         if phase == 'queue_hold':
             remaining = -1.0
         if self._recovery_active:
-            phase, remaining = 'recovery_executing', -1.0
+            phase = 'recovery_returning' if self._recovery_returning else 'recovery_executing'
+            remaining = -1.0
         elif self._recovery_required:
             phase = 'recovery_planning' if self._advice_inflight else 'recovery_wait'
             deadline = (self._advice_request_time+self.recovery_reply_timeout_sec

@@ -165,3 +165,20 @@ def test_alignment_at_selected_start_can_accept_target_and_resets_on_mode_change
     RobotNavigator.on_resume_follower(node, message)
     assert node.current_goal is None and node._follower_control_state == ''
     assert commands[-1] == Twist()
+
+
+
+def test_recovery_return_uses_same_low_speed_mode_as_free_points():
+    node, _ = harness()
+    route = Route(version=101)
+    route.header.stamp.sec = 10
+    route.header.frame_id = 'map'
+    RobotNavigator.on_active_route(node, route)
+    for phase in ('recovery_executing', 'recovery_returning', 'none'):
+        node.now += .1
+        msg = state(node)
+        msg.state = 'AVOIDING' if phase != 'none' else 'RUNNING'
+        msg.obstacle_phase = phase
+        RobotNavigator.on_resume_follower(node, msg)
+        assert node.current_goal is not None
+        assert node._recovery_motion == (phase != 'none')

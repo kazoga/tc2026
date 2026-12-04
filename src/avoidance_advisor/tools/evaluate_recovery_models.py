@@ -36,6 +36,7 @@ def fixture(kind):
             if free and begin is None:begin=col
             if not free and begin is not None:runs.append([row,begin,col-1]);begin=None
     context={'frame':'request_base_link','origin_map':[0,0,0],'route_version':1,'waypoint_index':0,
+             'terrain_precheck':False,'return_on_obstacle_stop':True,
              'max_distance_m':8.,'robot_radius_m':.55,'failure_count':3,'allow_outside_corridor':True,
              'corridor':[{'x':-1,'y':0,'left':.4,'right':.4},{'x':5,'y':0,'left':.4,'right':.4}],
              'rejoin_candidates':[{'index':0,'label':'resume','x':5,'y':0,'stop':False}],
@@ -61,7 +62,7 @@ def fixture(kind):
         for col in range(width):
             if cells[row*width+col] != 0:
                 cv2.rectangle(img,(col*20,(height-1-row)*20),((col+1)*20-1,(height-row)*20-1),(60,60,60),-1)
-    cv2.putText(img,'Observed centre-space (light = allowed)',(8,25),cv2.FONT_HERSHEY_SIMPLEX,.55,(0,0,255),1)
+    cv2.putText(img,'Ground evidence (light = observed support)',(8,25),cv2.FONT_HERSHEY_SIMPLEX,.55,(0,0,255),1)
     ok,png=cv2.imencode('.png',img)
     return context,ground,scan,png.tobytes()
 
@@ -83,11 +84,12 @@ def main():
             advice,reason=parse_recovery(result.stdout)
             payload=json.loads(advice.recovery_plan_json) if advice else None
             points,error=validate_plan(payload,context) if payload else (None,reason)
-            success=(payload is not None and payload['rejoin_index']==-1) if kind=='rut' else bool(
-                points and ground.path_supported([(0,0)]+points)
-                and scan_path_clear([(0,0),points[0]],scan,.55))
+            success=bool(points and not error)
+            ground_supported=bool(points and ground.path_supported([(0,0)]+points))
+            first_segment_clear=bool(points and scan_path_clear([(0,0),points[0]],scan,.55))
             record={'model':model,'effort':args.effort,'case':kind,'status':result.status,
                     'elapsed_sec':round(result.elapsed_s,3),'passed':success,'validation':error,
+                    'ground_supported_reference':ground_supported,'scan_clear_reference':first_segment_clear,
                     'proposal':payload,'workspace':str(invocation.workspace)}
             records.append(record);print(json.dumps(record,ensure_ascii=False),flush=True)
             (invocation.workspace/'stdout.txt').write_text(result.stdout)

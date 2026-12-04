@@ -51,3 +51,18 @@ def test_scan_boundary_rejects_wrong_time_or_frame(invalid):
     scan,kw=received[-1]
     if invalid:assert scan is None
     else:assert kw['observed_age']==pytest.approx(.2)
+
+
+@pytest.mark.parametrize('age',[.2,.6,-.1])
+def test_navigator_status_uses_observation_age(age):
+    from tc_route_msgs.msg import NavigationStatus
+    node,received=harness()
+    node.core.update_navigation_status=lambda value,**kw:received.append((value,kw))
+    msg=NavigationStatus();msg.state='obstacle_stop'
+    stamp=100.-age;msg.header.stamp.sec=int(stamp)
+    msg.header.stamp.nanosec=round((stamp-int(stamp))*1e9)
+    RouteFollowerNode._on_navigation_status(node,msg)
+    value,kw=received[-1]
+    if 0<=age<=.5:
+        assert value=='obstacle_stop' and kw['observed_age']==pytest.approx(age)
+    else:assert value is None
