@@ -478,7 +478,7 @@ class RouteFollowerNode(Node):
             return
         context = request.context
         if not self.advice_client.server_is_ready():
-            self.get_logger().warn("分類serverが未接続。停止確認から合計20秒で回避を検討する。")
+            self.get_logger().warn("分類serverが未接続。停止確認から通常20秒・信号待機列60秒で再評価する。")
             self.core.submit_advice(None, "server_unavailable", context)
             return
 
@@ -597,7 +597,7 @@ class RouteFollowerNode(Node):
         if not current:
             return
         if expired:
-            self.get_logger().warn("GPTの回答期限切れ。停止確認から合計20秒で回避を検討する。")
+            self.get_logger().warn("GPTの回答期限切れ。停止確認から通常20秒・信号待機列60秒で再評価する。")
             self.core.submit_advice(None, "timeout", context)
         else:
             self.core.submit_advice(decision, reason, context)

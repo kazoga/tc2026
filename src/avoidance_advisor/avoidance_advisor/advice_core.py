@@ -81,7 +81,7 @@ class AdvicePolicy:
         min_confidence (float): 採用に必要な確信度の下限.
         default_wait_sec (float): 待機時間が得られなかった場合に使う値 [s].
         max_wait_sec (float): 通常の待機時間 [s].
-        signal_queue_wait_sec (float): 信号待機列の人・ロボットの再評価期限 [s].
+        signal_queue_wait_sec (float): 信号待機列の全分類の待機時間 [s].
     """
 
     min_confidence: float = 0.5
@@ -189,12 +189,13 @@ def parse_advice(text: str, request: AdviceRequest,
     # 分類による待機方針を上書きさせない。未知の種類も待機として扱う。
     if advice.obstacle_class not in OBSTACLE_CLASSES:
         advice.obstacle_class = 'unknown'
+    queue_context = math.isfinite(request.signal_queue_stop_ahead_m) and request.signal_queue_stop_ahead_m >= 0.
     advice.signal_wait_queue = (
         advice.obstacle_class in ('person', 'robot')
-        and math.isfinite(request.signal_queue_stop_ahead_m) and request.signal_queue_stop_ahead_m >= 0.)
-    if advice.obstacle_class not in FIXED_CLASSES or advice.nearby_actor_possible:
+        and queue_context)
+    if queue_context or advice.obstacle_class not in FIXED_CLASSES or advice.nearby_actor_possible:
         advice.action = ACTION_WAIT
-        advice.wait_sec = policy.signal_queue_wait_sec if advice.signal_wait_queue else policy.max_wait_sec
+        advice.wait_sec = policy.signal_queue_wait_sec if queue_context else policy.max_wait_sec
         return advice, ''
     advice.action = ACTION_AVOID
 
@@ -295,8 +296,9 @@ def build_prompt(request: AdviceRequest, layer_image: Optional[str],
         '投影校正がないことだけを理由にunknownにはしない。矛盾や遮蔽で対象が曖昧ならunknownとする。',
         '- 固定障害物はcone/pole/grass/fixed。人はperson、他のロボットはrobot。静止中も種類は変わらない。',
         '- 近い進行帯で人と固定物が重なる、停止原因の対象が不明、判別できない場合はunknownとして待つ。',
-        '- 人・ロボット・不明の待機は停止確認から合計20秒。解消しなければ走行側が最新のLiDARで回避を検討する。',
-        '- 信号待機列の区間は走行側が経路から判定する。この区間の人・ロボットだけ60秒で再評価する。'
+        '- 通常区間の人・ロボット・不明は停止確認から合計20秒待つ。信号待機列区間は種類にかかわらず合計60秒待つ。',
+        '- 信号待機列の区間は走行側が経路から判定する。この区間の固定物・不明は60秒後に最新のLiDARで回避を検討し、'
+        '人・ロボットと認識した対象は追い越さず前方開通を待つ。'
         '区間判定や回避方向は提案せず、対象の種類と近傍の人・ロボットの可能性を回答する。',
         '- is_moving は種類の代わりに使わない。1枚の写真だけで運動を断定しない。',
         '- 運動が不明でも、コーンなどの外観から固定障害物の種類を判定できる。',

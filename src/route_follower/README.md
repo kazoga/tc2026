@@ -66,7 +66,7 @@ ros2 launch route_follower route_follower.launch.py \
 ### action クライアント
 | 名称 | 型 | 説明 |
 |------|----|------|
-| `/request_avoidance_advice` | `tc_route_msgs/action/RequestAvoidanceAdvice` | `use_ai_advice` が true のとき、停止中に回避の助言を要求する。server未起動・無応答・不採用も停止確認から合計20秒で局所回避を検討する。 |
+| `/request_avoidance_advice` | `tc_route_msgs/action/RequestAvoidanceAdvice` | `use_ai_advice` が true のとき、停止中に回避の助言を要求する。server未起動・無応答・不採用も通常20秒・待機列60秒で局所回避を検討する。 |
 
 ## パラメータ
 | 名称 | 型 | 既定値 | 概要 |
@@ -85,13 +85,13 @@ ros2 launch route_follower route_follower.launch.py \
 | `avoid_rejoin_max_distance_m` | double | `15.0` | 現在の追従WPから復帰候補までの累積経路長の上限[m]。0でスキップ無効。起動時に設定し、変更には再起動が必要。 |
 | `use_ai_advice` | bool | `false`（YAMLは`true`） | 停止時にGPTで分類する。falseでは従来の滞留回避を使う。 |
 | `advice_trigger_hold_sec` | double | `0.0` | 車輪停止と前方閉塞の確認後、要求までの追加待機[s]。 |
-| `advice_wait_limit_sec` | double | `10.0` | 停止確認からの回答期限[s]。以後は不明として合計20秒まで待つ。 |
+| `advice_wait_limit_sec` | double | `10.0` | 停止確認からの回答期限[s]。以後は不明として通常20秒・待機列60秒まで待つ。 |
 | `advice_cooldown_sec` | double | `0.0` | 前回の要求から再要求までの時間[s]。 |
 | `advice_cooldown_m` | double | `3.0` | 前回の要求地点からの移動距離[m]。時間かこの距離のどちらかで再要求できる。 |
 | `advice_budget_per_min` | int | `0` | 直近60秒の要求回数の上限。0で無制限。 |
 | `advice_budget_total` | int | `0` | 走行全体の要求回数の上限。0で無制限。 |
 | `max_obstacle_wait_sec` | double | `20.0` | 人・ロボット・不明・通信失敗・無応答の通常待機上限[s]。 |
-| `signal_queue_wait_sec` | double | `60.0` | 信号待機列にいる人・ロボットの再評価期限[s]。 |
+| `signal_queue_wait_sec` | double | `60.0` | 信号待機列の全分類・通信失敗・無応答の待機期限[s]。 |
 | `signal_queue_approach_distance_m` | double | `15.0` | 信号直前の停止線への経路沿い適用距離[m]。0なら接近区間全体。 |
 | `layer_clearance_timeout_sec` | double | `2.0` | 実測空き幅を回避幅の上限に使う鮮度[s]。 |
 | `road_blocked_confirmation_sec` | double | `5.0` | `/road_blocked` の封鎖継続を確認する時間[s]。負の場合は 0.0 に補正。 |
@@ -132,7 +132,7 @@ Coreの回避幅は `avoid_min_offset_m=0.35`、`avoid_max_offset_m=5.0`、
 | `ALIGNING_STOP` | 停止半径内で並進を止め、停止点の登録方位へその場旋回する。 |
 | `WAITING_STOP` | 停止点の方位合わせと車輪停止確認の後に待機。待機開始後のmanual_startで再開し、信号停止はsig_recog=1でも再開。 |
 | `STAGNATION_DETECTED` | 滞留検知後の判断中。AI助言待ちでは複数周期続き、走行目標は無効とする。 |
-| `WAITING_OBSTACLE` | 人・ロボット・不明・回答失敗の通過待ち。新鮮な前方開通で保持目標へ、停止確認から合計20秒で回避を検討する。 |
+| `WAITING_OBSTACLE` | 人・ロボット・不明・回答失敗の通過待ち。新鮮な前方開通で保持目標へ、通常は停止確認から合計20秒、待機列では60秒で再評価する。 |
 | `AVOIDING` | 回避サブゴール（横オフセットなど）を実行中。 |
 | `WAITING_REROUTE` | 再計画待ち。新しい `/active_route` の適用で再開する。 |
 | `FINISHED` | 最終 Waypoint へ到達。 |
@@ -218,8 +218,9 @@ GPT分類が無効、または同じ停止場面で分類後の回避が成立�
 前方が開いた場合、車輪が動いた場合、経路・目標・状態が切り替わった場合は
 滞留の継続時間を数え直す。ヒント不足が続く場合は停止継続後に `no_hint` で再計画を要求する。
 自己位置は目標の到達・復帰位置の判断に使い、位置の揺れを車輪の動きとして扱わない。
-GPT分類も同じ車輪停止判定を使う。有効時は停止確認で要求し、固定物は回答後すぐ、人・ロボット・不明・通信失敗は合計20秒で回避を検討する。近傍の人・ロボットが通過未確認なら固定物と分類されても待機する。信号停止点の一つ前の停止線への接近区間で、人・ロボットと認識した場合のみ60秒で再評価する。
-列の区間では横回避を抑止して追越しを防ぎ、前方開通で前進する。停止線での手動再開条件は維持する。
+GPT分類も同じ車輪停止判定を使う。有効時は停止確認で要求し、通常区間の固定物は回答後すぐ、人・ロボット・不明・通信失敗は合計20秒で回避を検討する。近傍の人・ロボットが通過未確認なら固定物と分類されても待機する。信号停止点の一つ前の停止線への接近区間で、種類・通信状態によらず60秒待つ。
+60秒後、固定物・不明なら最新のヒント・幅・停止点境界で回避を検討する。
+人・ロボットと認識済みなら追い越さず前方開通を待つ。途中で前方開通すれば期限を待たず前進する。停止線での手動再開条件は維持する。
 回答期限は10秒。実機での回避走行は未検証である。
 
 ## デバッグのヒント

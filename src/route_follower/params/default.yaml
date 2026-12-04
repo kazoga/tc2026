@@ -13,7 +13,7 @@ route_follower:
     avoid_rejoin_max_waypoints: 5
     avoid_rejoin_max_distance_m: 15.0
 
-    # 通常・通信失敗・無応答は20秒、信号待機列の人・ロボットは60秒で再評価する。
+    # 通常・通信失敗・無応答は20秒、信号待機列は全分類・無応答とも60秒で再評価する。
     use_ai_advice: true
     advice_trigger_hold_sec: 0.0
     advice_wait_limit_sec: 10.0

@@ -139,7 +139,8 @@ class OfflineStopStack:
         return RouteFollowerNode._compute_recog_flag(self.follower)
 
 
-@pytest.mark.parametrize('release', ['front_clear', 'twenty_second_deadline', 'signal_queue_sixty'])
+@pytest.mark.parametrize('release', ['front_clear', 'twenty_second_deadline', 'signal_queue_sixty',
+                                    'signal_queue_fixed','signal_queue_unknown','signal_queue_no_response'])
 def test_classification_wait_stops_navigator_and_resumes_without_manual_start(monkeypatch, release):
     from route_follower.follower_core import AdviceDecision
 
@@ -152,7 +153,8 @@ def test_classification_wait_stops_navigator_and_resumes_without_manual_start(mo
     wp.line_stop = False
     wp.left_open = wp.right_open = 2.
     wp.pose = Pose(10., 0.)
-    if release == 'signal_queue_sixty':
+    in_queue=release.startswith('signal_queue')
+    if in_queue:
         from route_follower.follower_core import Waypoint
         wp.line_stop = True
         stack.core.route.waypoints.append(Waypoint('signal',Pose(20.,0.),signal_stop=True))
@@ -163,11 +165,14 @@ def test_classification_wait_stops_navigator_and_resumes_without_manual_start(mo
         stack.step()
     request = stack.core.take_advice_request()
     assert request is not None
-    stack.core.submit_advice(AdviceDecision(action='wait', obstacle_class='robot', confidence=.9,
-                                         signal_wait_queue=release=='signal_queue_sixty'),
-                             context=request.context)
+    if release!='signal_queue_no_response':
+        kind='cone' if release=='signal_queue_fixed' else 'unknown' if release=='signal_queue_unknown' else 'robot'
+        stack.core.submit_advice(AdviceDecision(action='avoid' if kind=='cone' else 'wait',
+                                               obstacle_class=kind,confidence=.9,
+                                               signal_wait_queue=release=='signal_queue_sixty'),
+                                 context=request.context)
     until = stack.core._advice_stop_since + (
-        5. if release=='front_clear' else 59.9 if release=='signal_queue_sixty' else 19.9)
+        5. if release=='front_clear' else 59.9 if in_queue else 19.9)
     while stack.seconds < until:
         stack.core.update_hint_stat(True, .8, .9, True)
         assert stack.step() == Twist()

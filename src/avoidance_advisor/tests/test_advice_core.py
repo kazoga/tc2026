@@ -70,7 +70,7 @@ def test_signal_queue_extension_requires_actor_class_and_route_section(kind,queu
     advice,reason=parse_advice(advice_json(obstacle_class=kind,signal_wait_queue=True),request,POLICY)
     assert reason == ''
     assert advice.signal_wait_queue is expected
-    if expected:
+    if queue_distance==5.:
         assert advice.action == ACTION_WAIT and advice.wait_sec == 60.
 
 

@@ -255,6 +255,7 @@ class FollowerCore:
         self.advice_request_context: Optional[Tuple[int, int, int]] = None
         self._advice_failure_reason: str = ""
         self._advice_episode_done = False
+        self._advice_queue_actor = False
         # 呼び出しの抑制に使う履歴
         self._advice_call_times: Deque[float] = deque()
         self._advice_call_total: int = 0
@@ -533,6 +534,7 @@ class FollowerCore:
         self._discard_advice()
         self._advice_stop_since = None
         self._advice_episode_done = False
+        self._advice_queue_actor = False
         self._advice_failure_reason = ''
         self.obstacle_wait_until = None
         self.last_stagnation_reason = ""
@@ -1057,6 +1059,7 @@ class FollowerCore:
         if not self.use_ai_advice or not eligible or (fresh and not fb_major):
             self._advice_stop_since = None
             self._advice_episode_done = False
+            self._advice_queue_actor = False
             self._advice_failure_reason = ''
             self._discard_advice()
             return
@@ -1069,12 +1072,13 @@ class FollowerCore:
         if self.status in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING):
             self._advice_stop_since = None
             self._advice_episode_done = False
+            self._advice_queue_actor = False
             self._advice_failure_reason = ''
             self._discard_advice()
 
     def _tick_obstacle_advice(self, wp: Waypoint, pose: Pose, blocked: bool,
                               left: float, right: float, enough: bool) -> Optional[FollowerOutput]:
-        """通常は20秒、信号待機列の人・ロボットは60秒で再評価する。"""
+        """通常は20秒、待機列は60秒。待機列で認識済みの人・ロボットは追い越さない。"""
         if not self.use_ai_advice:
             return None
         waiting = self.status in (FollowerStatus.STAGNATION_DETECTED,
@@ -1098,17 +1102,26 @@ class FollowerCore:
             return FollowerOutput(self.last_target, self._make_state_dict())
 
         now = time.time()
+        in_queue = math.isfinite(self._signal_queue_stop_ahead_distance())
+        default_wait = self.signal_queue_wait_sec if in_queue else self.max_obstacle_wait_sec
         deadline = (self.obstacle_wait_until if self.obstacle_wait_until is not None
-                    else self._advice_stop_since + self.max_obstacle_wait_sec)
+                    else self._advice_stop_since + default_wait)
+        if in_queue:
+            deadline = max(deadline, self._advice_stop_since + self.signal_queue_wait_sec)
+            if self.obstacle_wait_until is not None:
+                self.obstacle_wait_until = deadline
         decision = self._take_advice_for_current_waypoint()
-        fixed = (decision is not None and decision.action == 'avoid' and decision.confidence >= 0.5
+        if (decision is not None and decision.confidence >= .5
+                and decision.obstacle_class in ('person', 'robot')):
+            self._advice_queue_actor = True
+        fixed = (not in_queue and decision is not None and decision.action == 'avoid' and decision.confidence >= 0.5
                  and now - self._advice_stop_since < self.advice_wait_limit_sec
                  and decision.obstacle_class in ('cone', 'pole', 'grass', 'fixed'))
         if fixed or now >= deadline:
             self._advice_episode_done = True
             self._discard_advice()
             self.obstacle_wait_until = None
-            if math.isfinite(self._signal_queue_stop_ahead_distance()):
+            if in_queue and not self._signal_queue_recovery_allowed():
                 self.status = FollowerStatus.WAITING_OBSTACLE
                 self.last_stagnation_reason = 'signal_queue_blocked'
                 return FollowerOutput(self.last_target, self._make_state_dict())
@@ -1194,11 +1207,10 @@ class FollowerCore:
         """
         if self._advice_stop_since is None:
             self._advice_stop_since = time.time()
-        limit = self.max_obstacle_wait_sec
-        if (advice.obstacle_class in ('person', 'robot')
-                and advice.confidence >= .5
-                and math.isfinite(self._signal_queue_stop_ahead_distance())):
-            limit = self.signal_queue_wait_sec
+        if advice.obstacle_class in ('person', 'robot') and advice.confidence >= .5:
+            self._advice_queue_actor = True
+        limit = (self.signal_queue_wait_sec if math.isfinite(self._signal_queue_stop_ahead_distance())
+                 else self.max_obstacle_wait_sec)
         self.obstacle_wait_until = self._advice_stop_since + limit
         wait_sec = max(0.0, self.obstacle_wait_until - time.time())
         self.status = FollowerStatus.WAITING_OBSTACLE
@@ -1228,6 +1240,12 @@ class FollowerCore:
                 break
             previous = waypoint.pose
         return math.inf
+
+    def _signal_queue_recovery_allowed(self) -> bool:
+        """停止確認から60秒後、認識済みの人・ロボットがいない場面の回避を許可する。"""
+        return (self.use_ai_advice and not self._advice_queue_actor
+                and self._advice_stop_since is not None
+                and time.time()-self._advice_stop_since >= self.signal_queue_wait_sec)
 
     # ========================= 補助：滞留・回避・状態遷移 =========================
     def _keep_waiting_without_room(self) -> FollowerOutput:
@@ -1310,7 +1328,8 @@ class FollowerCore:
         不足量の小さい側で試みる。固定経路では回避不成立の再経路要求が走行終了に直結する
         ため、避けきれない可能性があっても回避を試みる方を選ぶ。
         """
-        if math.isfinite(self._signal_queue_stop_ahead_distance()):
+        if (math.isfinite(self._signal_queue_stop_ahead_distance())
+                and not self._signal_queue_recovery_allowed()):
             self.log('[FollowerCore] Signal queue approach: keep lane and wait for front clearance')
             return False
         try:

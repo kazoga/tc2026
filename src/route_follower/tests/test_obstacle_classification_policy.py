@@ -141,7 +141,7 @@ def test_only_recognized_actors_in_signal_queue_wait_sixty_then_hold_without_ove
     ('person',False,10.,True,.9),
     ('unknown',True,10.,True,.9),('cone',True,10.,True,.9),
     ('robot',True,10.,True,.4)])
-def test_queue_extension_requires_actor_class_and_queue_stop_section(
+def test_queue_wait_applies_to_every_class_in_queue_stop_section(
         monkeypatch,kind,signal,distance,queue,confidence):
     s=Scenario(monkeypatch)
     s.core.route.waypoints[0].line_stop=signal
@@ -151,7 +151,7 @@ def test_queue_extension_requires_actor_class_and_queue_stop_section(
     s.core.submit_advice(AdviceDecision(action='wait',obstacle_class=kind,confidence=confidence,
                                      signal_wait_queue=queue),context=s.request.context)
     s.advance(.1)
-    assert s.core.obstacle_wait_until == pytest.approx(s.confirmed+20.)
+    assert s.core.obstacle_wait_until == pytest.approx(s.confirmed+(60. if signal else 20.))
 
 
 def test_queue_context_uses_the_stop_before_signal_and_excludes_other_sections(monkeypatch):
@@ -166,19 +166,87 @@ def test_queue_context_uses_the_stop_before_signal_and_excludes_other_sections(m
     assert s.core._signal_queue_stop_ahead_distance() == float('inf')
 
 
-@pytest.mark.parametrize('response', ['unknown','network_failure','cone'])
-def test_queue_section_never_uses_timeout_or_fixed_class_to_overtake(monkeypatch,response):
+@pytest.mark.parametrize('response', ['cone','pole','grass','fixed','unknown',
+                                      'low_confidence','network_failure','no_response'])
+def test_queue_fixed_unknown_and_unavailable_wait_sixty_then_avoid(monkeypatch,response):
     s=Scenario(monkeypatch)
     s.core.route.waypoints[0].line_stop=True
     s.core.route.waypoints.append(Waypoint('signal',Pose(20.,0.),signal_stop=True))
-    if response=='network_failure':
-        s.core.submit_advice(None,'cli_failed',s.request.context)
-    else:
-        s.core.submit_advice(AdviceDecision(action='avoid' if response=='cone' else 'wait',
+    s.advance(5.)
+    if response in ('network_failure','low_confidence'):
+        s.core.submit_advice(None,'cli_failed' if response=='network_failure' else response,s.request.context)
+    elif response!='no_response':
+        s.core.submit_advice(AdviceDecision(action='avoid' if response!='unknown' else 'wait',
                                          obstacle_class=response,confidence=.9),context=s.request.context)
-    s.advance(80.)
+    s.advance(54.7)
     assert s.core.status == FollowerStatus.WAITING_OBSTACLE
     assert not s.core.avoid_active
+    assert s.core.obstacle_wait_until==pytest.approx(s.confirmed+60.)
+    s.advance(.4)
+    assert s.core.status == FollowerStatus.AVOIDING
+    assert s.core.last_stagnation_reason == 'wait_timeout'
+
+
+@pytest.mark.parametrize('blocked', [True,False])
+def test_queue_recovery_requires_fresh_lidar_and_front_clearance_resumes_early(monkeypatch,blocked):
+    s=Scenario(monkeypatch)
+    s.core.route.waypoints[0].line_stop=True
+    s.core.route.waypoints.append(Waypoint('signal',Pose(20.,0.),signal_stop=True))
+    s.core.submit_advice(AdviceDecision(action='wait',obstacle_class='unknown',confidence=.9),context=s.request.context)
+    s.advance(.1)
+    if not blocked:
+        s.advance(1.,blocked=False)
+        assert s.core.status == FollowerStatus.RUNNING
+        assert s.now-s.confirmed<60.
+    else:
+        s.advance(61.,hints=False)
+        assert not s.core.avoid_active
+        s.advance(.1)
+        assert s.core.status == FollowerStatus.AVOIDING
+
+
+@pytest.mark.parametrize('width,stop_distance', [(0.,10.),(2.,.7)])
+def test_queue_recovery_cannot_bypass_width_or_stop_boundary(monkeypatch,width,stop_distance):
+    s=Scenario(monkeypatch,width=width)
+    s.core.route.waypoints[0].line_stop=True
+    s.core.route.waypoints[0].pose=Pose(stop_distance,0.)
+    s.core.route.waypoints.append(Waypoint('signal',Pose(20.,0.),signal_stop=True))
+    s.advance(60.1)
+    assert not s.core.avoid_active
+    assert s.core.last_stagnation_reason == 'no_space'
+
+
+def test_known_actor_state_is_cleared_when_front_opens_for_a_new_stop(monkeypatch):
+    s=Scenario(monkeypatch)
+    s.core.route.waypoints[0].line_stop=True
+    s.core.route.waypoints.append(Waypoint('signal',Pose(20.,0.),signal_stop=True))
+    s.core.submit_advice(AdviceDecision(action='wait',obstacle_class='robot',confidence=.9),context=s.request.context)
+    s.advance(.1)
+    assert s.core._advice_queue_actor
+    s.advance(.1,blocked=False)
+    assert not s.core._advice_queue_actor
+    s.advance(.1)
+    request=s.core.take_advice_request()
+    assert request is not None
+    s.core.submit_advice(AdviceDecision(action='wait',obstacle_class='unknown',confidence=.9),context=request.context)
+    s.advance(60.1)
+    assert s.core.status == FollowerStatus.AVOIDING
+
+
+def test_localization_entering_queue_uses_original_stop_time_without_sticking(monkeypatch):
+    s=Scenario(monkeypatch)
+    s.core.route.waypoints[0].pose=Pose(16.,0.)
+    s.core.route.waypoints[0].line_stop=True
+    s.core.route.waypoints.append(Waypoint('signal',Pose(20.,0.),signal_stop=True))
+    s.core.submit_advice(AdviceDecision(action='wait',obstacle_class='unknown',confidence=.9),context=s.request.context)
+    s.advance(.1)
+    assert s.core.obstacle_wait_until==pytest.approx(s.confirmed+20.)
+    s.core.update_pose(Pose(1.1,0.))
+    s.advance(59.6)
+    assert s.core.obstacle_wait_until==pytest.approx(s.confirmed+60.)
+    assert s.core.status == FollowerStatus.WAITING_OBSTACLE
+    s.advance(.4)
+    assert s.core.status == FollowerStatus.AVOIDING
 
 
 def test_route_section_defines_queue_wait_even_without_visual_queue_flag(monkeypatch):
