@@ -825,11 +825,14 @@ class RobotNavigator(Node):
         dy = ty - cy
         distance_error = math.hypot(dx, dy)
         aligning_stop = getattr(self, '_follower_control_state', '') == 'ALIGNING_STOP'
+        recovery_motion = getattr(self, '_recovery_motion', False)
+        # followerの自由点到達半径0.25mより内側まで位置追従を続ける。
+        position_tolerance = min(self.pos_tol, .20) if recovery_motion else self.pos_tol
         yaw_tolerance = (self.stop_alignment_yaw_tolerance_rad
                          if aligning_stop else self.ang_tol)
 
         if (not aligning_stop and not self._within_goal_pos_tolerance
-                and distance_error <= self.pos_tol):
+                and distance_error <= position_tolerance):
             # 位置許容内に初めて入ったタイミングでフラグを設定する。
             # フラグの解除は新しい有効なfollower目標を受信した際にのみ行う。
             self._within_goal_pos_tolerance = True
@@ -899,7 +902,6 @@ class RobotNavigator(Node):
         # 角度差に応じたスケール（旧実装：1 - |yaw|/pi を下限0でクリップ）
         angle_scaling = max(0.0, 1.0 - (angle_diff / math.pi))
         v_scaled = v_ref * angle_scaling
-        recovery_motion = getattr(self, '_recovery_motion', False)
         motion_yaw_tolerance = .10 if recovery_motion else yaw_tolerance
         if recovery_motion:
             # 最終回復の直線区間に向きを合わせてから低速で進む。

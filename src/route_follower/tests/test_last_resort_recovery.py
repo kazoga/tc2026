@@ -300,3 +300,22 @@ def test_nearest_return_does_not_release_stop(monkeypatch):
     assert c._recovery_returning and c._recovery_rejoin==0
     s.advance(.1,pose=Pose(5,0))
     assert not c._recovery_active and c.index==0 and c.status.name in ('WAITING_STOP','ALIGNING_STOP')
+
+
+def test_recovery_free_point_is_not_cut_short_by_route_arrival_radius(monkeypatch):
+    s=Scene(monkeypatch);c=s.core
+    r=s.require_recovery();s.answer(r,[{'x':1.,'y':1.},{'x':3.,'y':1.}])
+    s.advance(.1,pose=Pose(.7,1.))
+    assert len(c.avoid_subgoals)==3
+    assert c.last_target.x==1. and c.last_target.y==1.
+    s.advance(.1,pose=Pose(.8,1.))
+    assert len(c.avoid_subgoals)==2
+    assert c.last_target.x==3.
+
+
+def test_recovery_final_route_point_keeps_normal_arrival_radius(monkeypatch):
+    s=Scene(monkeypatch);c=s.core;c.route.waypoints[0].line_stop=True
+    r=s.require_recovery();s.answer(r,[{'x':1.,'y':1.}])
+    s.advance(.1,pose=Pose(1.,1.));s.advance(.1,pose=Pose(4.5,0.))
+    assert not c._recovery_active
+    assert c.status.name in ('WAITING_STOP','ALIGNING_STOP')

@@ -174,3 +174,24 @@ def test_aligned_recovery_still_reports_obstacle_stop():
         node, pose(yaw=.09), Twist(), pose(3, 0))
     assert command == Twist()
     assert debug['obstacle_stop']
+
+
+@pytest.mark.parametrize('distance', [.21, .3, .49])
+def test_recovery_reaches_free_points_inside_follower_quarter_metre_radius(distance):
+    node = controller()
+    node._follower_control_state = 'AVOIDING'
+    node._recovery_motion = True
+    command, debug = RobotNavigator.compute_time_optimal_cmd_vel(
+        node, pose(), Twist(), pose(distance, 0.))
+    assert command.linear.x > 0.
+    assert not node._within_goal_pos_tolerance
+    assert not debug['target_reached']
+
+
+def test_normal_navigation_keeps_configured_half_metre_tolerance():
+    node = controller()
+    node._follower_control_state = 'RUNNING'
+    command, debug = RobotNavigator.compute_time_optimal_cmd_vel(
+        node, pose(), Twist(), pose(.3, 0.))
+    assert command == Twist()
+    assert debug['target_reached']
