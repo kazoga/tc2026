@@ -131,6 +131,76 @@ def test_zero_is_a_valid_start_index(dialog):
     assert dialog.selected == 0 and dialog.apply_button.isEnabled()
 
 
+def test_number_selection_remains_available_while_start_request_is_pending(dialog):
+    s = scene()
+    dialog.update_snapshot(s)
+    calls, starts = [], []
+    dialog.select_start_requested.connect(lambda *args: calls.append(args))
+    dialog.start_requested.connect(starts.append)
+    dialog.select_index(1)
+    dialog.apply_button.click()
+    s.route_resume = dict(index=1, pending=True)
+    dialog.update_snapshot(s)
+    assert dialog.number_input.isEnabled() and dialog.number_button.isEnabled()
+    dialog.number_input.setText('3')
+    dialog.number_button.click()
+    assert dialog.selected == 3
+    assert 'point 3' in dialog.details.text()
+    assert not dialog.apply_button.isEnabled() and not dialog.start_button.isEnabled()
+    dialog.apply_button.click()
+    assert calls == [(100, 1)] and not starts
+
+
+def test_number_button_explains_missing_route_and_recovers_on_receive(dialog):
+    dialog.update_snapshot(ConsoleSnapshot())
+    assert dialog.number_input.isEnabled() and dialog.number_button.isEnabled()
+    dialog.number_input.setText('3')
+    dialog.number_button.click()
+    assert 'ルート' in dialog.status.text()
+    assert not dialog.apply_button.isEnabled() and not dialog.start_button.isEnabled()
+    dialog.update_snapshot(scene())
+    dialog.number_button.click()
+    assert dialog.selected == 3 and dialog.apply_button.isEnabled()
+
+
+@pytest.mark.parametrize('pending_visible', [False, True])
+def test_editing_during_request_keeps_reply_tracking_but_requires_new_apply(dialog, pending_visible):
+    s = scene()
+    dialog.update_snapshot(s)
+    dialog.number_input.setText('3')
+    dialog.number_button.click()
+    dialog.apply_button.click()
+    if pending_visible:
+        s.route_resume = dict(index=3, pending=True)
+        dialog.update_snapshot(s)
+    dialog.number_button.click()
+    assert dialog.selected == 3 and not dialog.apply_button.isEnabled()
+    s.route_state = replace(s.route_state, route_version=101, geometry_version=101)
+    s.route_resume = dict(index=3, pending=False, success=True, version=101, message='設定済み')
+    s.follower_state = FollowerView(state='IDLE', route_version=101, active_waypoint_index=3,
+                                    updated_at=datetime.now(timezone.utc))
+    dialog.update_snapshot(s)
+    assert not dialog._awaiting_result and not dialog.start_button.isEnabled()
+    dialog.number_button.click()
+    assert dialog.selected == 3 and dialog.apply_button.isEnabled()
+    assert not dialog.start_button.isEnabled()
+
+
+def test_unexpected_success_version_does_not_leave_request_waiting(dialog):
+    s = scene()
+    dialog.update_snapshot(s)
+    dialog.select_index(1)
+    dialog.apply_button.click()
+    s.route_resume = dict(index=1, expected_version=100, pending=False, success=True,
+                         version=102, message='設定済み')
+    s.route_state = replace(s.route_state, route_version=102, geometry_version=102)
+    dialog.update_snapshot(s)
+    assert not dialog._awaiting_result and not dialog.start_button.isEnabled()
+    dialog.number_input.setText('1')
+    dialog.number_button.click()
+    assert dialog.apply_button.isEnabled()
+
+
 def test_enter_selects_number_without_applying_or_starting(dialog):
     from PyQt5 import QtCore, QtTest
     dialog.update_snapshot(scene())
@@ -163,13 +233,36 @@ def test_editing_number_clears_previously_confirmed_start(dialog):
 
 def test_far_number_can_be_inspected_but_cannot_be_applied(dialog):
     s = scene()
-    s.route_state.waypoints[3] = replace(s.route_state.waypoints[3], y_m=31.)
+    s.route_state.waypoints[3] = replace(s.route_state.waypoints[3], y_m=100.000001)
     dialog.update_snapshot(s)
     dialog.number_input.setText('3')
     dialog.number_button.click()
     assert dialog.selected == 3
-    assert '30 m以内' in dialog.details.text()
+    assert '100 m以内' in dialog.details.text()
     assert not dialog.apply_button.isEnabled()
+
+
+@pytest.mark.parametrize('distance', [31., 50., 100.])
+def test_numbered_start_accepts_extended_distance(dialog, distance):
+    s = scene()
+    s.route_state.waypoints[3] = replace(s.route_state.waypoints[3], y_m=distance)
+    dialog.update_snapshot(s)
+    dialog.number_input.setText('3')
+    dialog.number_button.click()
+    assert dialog.selected == 3 and dialog.apply_button.isEnabled()
+    assert dialog.local_map.radius >= distance
+
+
+@pytest.mark.parametrize('radius', [50, 100])
+def test_extended_candidate_range_includes_distant_points(dialog, radius):
+    s = scene()
+    s.route_state.waypoints[3] = replace(s.route_state.waypoints[3], y_m=float(radius))
+    dialog.update_snapshot(s)
+    assert 3 not in [c.index for c in dialog.candidates]
+    dialog.radius.setCurrentIndex(dialog.radius.findData(radius))
+    assert 3 in [c.index for c in dialog.candidates]
+    dialog.select_index(3)
+    assert dialog.apply_button.isEnabled()
 
 
 @pytest.mark.parametrize('invalid', ['pose', 'frame', 'version', 'coordinate'])

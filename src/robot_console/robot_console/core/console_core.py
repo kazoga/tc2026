@@ -222,12 +222,15 @@ class ConsoleCore:
 
     def select_route_start(self, version: int, index: int) -> None:
         from .task_a_recovery import recovery_start_blocked
-        if recovery_start_blocked(self.build_snapshot()):
-            return
+        blocked = recovery_start_blocked(self.build_snapshot())
         with self._lock:
             if self._route_resume.get('pending'):
                 return
-            self._route_resume = {'pending': True, 'index': index, 'message': '開始点を設定中…'}
+            self._route_resume = {'pending': True, 'index': index, 'expected_version': version,
+                                  'message': '開始点を設定中…'}
+        if blocked:
+            self.complete_route_start(False, 'A出口復帰の確認待ちです。出口復帰の状態を確認してから再設定してください。', 0)
+            return
         if self.select_route_start_client is None:
             self.complete_route_start(False, 'ROS接続がありません。', 0)
             return

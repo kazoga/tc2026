@@ -75,7 +75,7 @@ def test_guard_accepts_motion_and_checks_age_frame_distance_and_pose(core):
     samples(guard, pending=True)
     assert '復帰待ち' in guard.check(core.route_model, 1)
     samples(guard)
-    core.route_model.waypoints[1].pose.x = 40
-    assert '30 m' in guard.check(core.route_model, 1)
+    core.route_model.waypoints[1].pose.x = 101
+    assert '100 m' in guard.check(core.route_model, 1)
     now[0] = 3
     assert '未受信' in guard.check(core.route_model, 1)

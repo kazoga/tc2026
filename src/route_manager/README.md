@@ -163,7 +163,7 @@ skip / road_blocked_fixed / failed / start_selected / task_a_failed_exit）を�
 
 `select_route_start` (`tc_route_msgs/srv/SelectRouteStart`) は表示したルートの
 `expected_route_version` と0始まりの `waypoint_index` を受け取る。
-受信鮮度・速度値の妥当性・座標系・30 m以内の距離を検証し、全ウェイポイントと
+受信鮮度・速度値の妥当性・座標系・100 m以内の距離を検証し、全ウェイポイントと
 属性を保持したまま `start_index` を変更する。再計画と直列化し、処理中は拒否する。
 新しい世代のルートに `require_manual_start=true` を付け、managerはidle、
 FSMはACTIVEで待機する。完走後も選択できる。古い世代の進捗・滞留報告は受理しない。
@@ -177,7 +177,7 @@ FSMはACTIVEで待機する。完走後も選択できる。古い世代の進�
 | 各入力の検査時の受信経過 | 1秒以内。新鮮な入力が揃えば再開できる。 |
 | 各入力の計測時刻 | 過去1秒以内、未来0.2秒以内。 |
 | 出力・実測の並進・角速度 | 有限値。走行中・旋回中も開始点を設定できる。 |
-| 現在地から選択点までの距離 | 有効な同一座標系のENU位置で30 m以内。 |
+| 現在地から選択点までの距離 | 有効な同一座標系のENU位置で100 m以内。 |
 
 走行モードが自律または手動で、自律復帰待ちでないこと、followerに同じルート世代が
 反映されていることも要求する。新しい開始点のルートを受けるとfollowerがIDLEへ移り、

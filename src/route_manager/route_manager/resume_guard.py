@@ -13,7 +13,7 @@ class ResumePolicy:
     sample_timeout_sec: float = 1.0
     measurement_timeout_sec: float = 1.0
     future_tolerance_sec: float = 0.2
-    max_start_distance_m: float = 30.0
+    max_start_distance_m: float = 100.0
     task_a_max_exit_distance_m: float = 3.0
     task_a_stopped_linear_mps: float = 0.03
     task_a_stopped_angular_rps: float = 0.03

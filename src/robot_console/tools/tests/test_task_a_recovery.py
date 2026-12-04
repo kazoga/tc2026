@@ -71,6 +71,10 @@ def test_dedicated_request_never_selects_generic_or_starts_and_waits_for_ack(mon
     core.send_manual_start(True)
     core.select_route_start(10, 0)
     assert calls == [(10, 2)] and not generic and not starts
+    result = core.build_snapshot().route_resume
+    assert result['index'] == 0 and result['expected_version'] == 10
+    assert not result['pending'] and not result['success']
+    assert 'A出口復帰' in result['message']
     core.complete_task_a_exit(True, '設定済み', 11)
     core.send_manual_start(True)
     assert not starts

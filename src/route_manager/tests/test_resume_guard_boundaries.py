@@ -70,7 +70,8 @@ def test_measurement_age_has_separate_past_and_future_limits(age, allowed):
 
 
 @pytest.mark.parametrize('distance,allowed', [
-    (30., True), (30.000001, False), (float('nan'), False), (float('inf'), False),
+    (30., True), (31., True), (50., True), (100., True), (100.000001, False),
+    (float('nan'), False), (float('inf'), False),
 ])
 def test_distance_is_inclusive_and_requires_a_finite_position(distance, allowed):
     guard, _ = fresh_guard()
