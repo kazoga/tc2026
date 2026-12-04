@@ -3,7 +3,7 @@
 #
 # 配信元: avoidance_advisor (action server) / route_follower (action client)
 # 備考: 助言の入力となる点群画像・カメラ画像は server 側が購読済みの最新値から作る。
-#       goal にはクランプ条件と観測ヒントのみを渡す。client は待機上限で goal を
+#       goal にはクランプ条件・観測ヒント・信号待機列の経路条件を渡す。client は回答期限で goal を
 #       cancel し、server は起動中の CLI プロセスを終了する。
 
 string waypoint_label            # 要求時に追従していた waypoint のラベル
@@ -14,9 +14,10 @@ float32 hint_left_offset_m       # obstacle_monitor の左オフセット中央�
 float32 hint_right_offset_m      # obstacle_monitor の右オフセット中央値 [m]
 float32 min_offset_m             # 採用可能な最小オフセット [m]
 float32 max_offset_m             # 採用可能な最大オフセット [m]
+float32 signal_queue_stop_ahead_m # 次の停止点が信号直前の停止線ならその距離[m]。区間外はinf
 ---
 tc_route_msgs/AvoidanceAdvice advice
-bool advice_valid                # false なら従来回避へ退避する
+bool advice_valid                # false なら走行側の不明・無応答の待機方針に従う
 string failure_reason            # timeout / parse_error / schema_error / budget / disabled など
 ---
 string phase                     # rendering / invoking / parsing

@@ -275,7 +275,7 @@ ros2 run icart_bringup run_session --session <session.yaml> --environment real \
 `run_session` の末尾へ `key:=value` を並べると共通launchへそのまま渡る。
 `session`・`environment`・`start_ui` は `run_session` が決めるため指定できない。
 
-実機ではAI助言を使わない。`use_ai_advice:=true`を指定しても無視する。
-模擬構成では有効にでき、層観測と助言のノードを付帯起動する。
+実機・模擬ともGPT分類が既定で有効で、層観測と分類のノードを付帯起動する。
+`use_ai_advice:=false`で無効にできる。写真の外部送信、Codex認証、ネットワークを使う。
 自動記録と助言ノードの終了は走行全体の停止条件にしない。
 詳細と記録失敗時の確認方法は[共通起動設計](docs/共通起動設計.md)を参照する。

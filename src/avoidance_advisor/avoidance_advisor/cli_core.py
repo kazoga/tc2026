@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """外部 CLI を非同期に起動し、タイムアウトで確実に終了させる ROS 非依存のコア.
 
-AI の推論は `claude -p` 相当の CLI を機上 PC で起動して行う。応答は数秒から十数秒かかり、
+AI の推論は Codex CLI を機上 PC で起動して行う。応答は数秒から十数秒かかり、
 制御周期とは別の時間軸になるため、呼び出しは専用スレッドで行い、結果を取りに行く側は
 待たない。
 
@@ -21,6 +21,27 @@ import uuid
 
 # 要求文を差し込む位置を表す置換語。コマンド列のどこへ渡すかを設定で変えられるようにする。
 PROMPT_PLACEHOLDER = '{prompt}'
+IMAGES_PLACEHOLDER = '{images}'
+
+# 写真とLiDAR画像を画像入力として添付する。ファイル名だけを本文へ書く方式にしない。
+DEFAULT_COMMAND = (
+    'codex', 'exec', '--ignore-user-config', '--ignore-rules', '--ephemeral',
+    '--skip-git-repo-check', '--sandbox', 'read-only',
+    '--disable', 'shell_tool', '--disable', 'multi_agent',
+    '--disable', 'multi_agent_v2', '--disable', 'plugins', '--disable', 'skill_search',
+    '--enable', 'fast_mode', '-c', 'service_tier="fast"',
+    '-c', 'web_search="disabled"', '-c', 'model_reasoning_effort="low"',
+    '-c', 'model_instructions_file="classification_instructions.txt"',
+    '--model', 'gpt-6.1-terra', '--output-schema', 'advice_schema.json',
+    IMAGES_PLACEHOLDER, '--', PROMPT_PLACEHOLDER,
+)
+CLASSIFICATION_INSTRUCTIONS = (
+    'You classify the immediate front blocking object of an outdoor robot from supplied '
+    'camera frames and LiDAR only. Return the requested JSON, without tools or subagents. '
+    'People and robots are actors even when stationary. Compare frames relative to the '
+    'background because the observing robot moves. Use unknown for ambiguous blockers. '
+    'You have no authority to move the robot or to change files or settings.'
+)
 
 STATUS_RUNNING = 'running'
 STATUS_DONE = 'done'
@@ -52,8 +73,8 @@ class CliConfig:
         env_overrides (Dict[str, str]): 追加で与える環境変数.
     """
 
-    command: Sequence[str] = ('claude', '-p', PROMPT_PLACEHOLDER)
-    timeout_sec: float = 20.0
+    command: Sequence[str] = DEFAULT_COMMAND
+    timeout_sec: float = 8.0
     workspace_root: Path = Path('.')
     keep_workspace: bool = True
     env_overrides: Dict[str, str] = field(default_factory=dict)
@@ -107,8 +128,15 @@ class CliInvocation:
 
     def _run(self) -> None:
         started = time.monotonic()
-        command = [self._prompt if part == PROMPT_PLACEHOLDER else part
-                   for part in self._config.command]
+        command = []
+        for part in self._config.command:
+            if part == IMAGES_PLACEHOLDER:
+                for name in ('layers.png', 'scan_history.png', 'camera_target_before.png', 'camera_target.png', 'camera_older.png',
+                             'camera_before.png', 'camera_approach.png', 'camera.png'):
+                    if (self._workspace / name).is_file():
+                        command.extend(('--image', str((self._workspace / name).resolve())))
+            else:
+                command.append(self._prompt if part == PROMPT_PLACEHOLDER else part)
         environment = dict(os.environ)
         environment.update(self._config.env_overrides)
         try:

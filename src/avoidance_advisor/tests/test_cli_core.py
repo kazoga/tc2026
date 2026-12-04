@@ -139,3 +139,15 @@ def test_nonzero_exit_is_reported_as_failure(tmp_path: Path) -> None:
     invocation.wait(timeout=10.0)
 
     assert invocation.result.status == STATUS_FAILED
+
+
+def test_camera_and_lidar_are_attached_as_image_arguments(tmp_path):
+    import json
+    command = [sys.executable, '-c', 'import json,sys;print(json.dumps(sys.argv[1:]))',
+               '{images}', '--', '{prompt}']
+    runner = CliRunner(config_for(tmp_path, command))
+    invocation = runner.start('分類', files={'camera.png': b'camera', 'layers.png': b'lidar'})
+    assert invocation.wait(5.)
+    arguments = json.loads(invocation.result.stdout)
+    assert arguments == ['--image', str(invocation.workspace/'layers.png'),
+                         '--image', str(invocation.workspace/'camera.png'), '--', '分類']

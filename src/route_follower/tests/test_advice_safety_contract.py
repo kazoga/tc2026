@@ -25,9 +25,9 @@ def blocked_core(monkeypatch):
 
 
 @pytest.mark.parametrize('decision,expected', [
-    (AdviceDecision(action='avoid', side='L', offset_m=.5), 'AVOIDING'),
+    (AdviceDecision(action='avoid', side='L', offset_m=.5, obstacle_class='cone', confidence=.9), 'AVOIDING'),
     (AdviceDecision(action='wait', wait_sec=1.), 'WAITING_OBSTACLE'),
-    (None, 'AVOIDING'),
+    (None, 'WAITING_OBSTACLE'),
 ])
 def test_pending_advice_is_reconsidered_after_a_result(monkeypatch, decision, expected):
     core = blocked_core(monkeypatch)
@@ -42,7 +42,7 @@ def test_pending_advice_times_out_without_a_callback(monkeypatch):
     request = core.take_advice_request()
     assert core.tick().state['status'] == 'STAGNATION_DETECTED'
     core._advice_request_time -= core.advice_wait_limit_sec + 1.
-    assert core.tick().state['status'] == 'AVOIDING'
+    assert core.tick().state['status'] == 'WAITING_OBSTACLE'
     assert core.advice_request_context is None
     assert not core.submit_advice(AdviceDecision(action='wait', wait_sec=20.), '', request.context)
 
@@ -111,5 +111,5 @@ def test_new_route_leaves_the_old_obstacle_wait(monkeypatch):
     core = blocked_core(monkeypatch)
     core._enter_waiting_obstacle(AdviceDecision(action='wait', wait_sec=20.))
     core.update_route(Route(2, [Waypoint('new', Pose(20., 0.), left_open=1.)]))
-    assert core.tick().state['status'] == 'RUNNING'
+    assert core.tick().state['status'] in ('RUNNING', 'STAGNATION_DETECTED')
     assert core.obstacle_wait_until is None

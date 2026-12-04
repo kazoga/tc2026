@@ -17,7 +17,7 @@ from avoidance_advisor.advice_core import (ACTION_AVOID, ACTION_WAIT, REASON_CON
                                            build_prompt, clamp_offset,
                                            extract_json_object, parse_advice)
 
-POLICY = AdvicePolicy(min_confidence=0.5, default_wait_sec=10.0, max_wait_sec=30.0)
+POLICY = AdvicePolicy(min_confidence=0.5, default_wait_sec=20.0, max_wait_sec=20.0)
 REQUEST = AdviceRequest(waypoint_label='wp1', front_clearance_m=0.7,
                         min_offset_m=0.35, max_left_offset_m=1.0,
                         max_right_offset_m=0.5,
@@ -46,7 +46,7 @@ def test_valid_avoid_advice_is_accepted() -> None:
 
 def test_wait_advice_uses_clamped_wait_time() -> None:
     """待機助言の待機時間は上限で打ち切る."""
-    advice, reason = parse_advice(advice_json(action='wait', wait_sec=120.0),
+    advice, reason = parse_advice(advice_json(action='wait', obstacle_class='person', wait_sec=120.0),
                                   REQUEST, POLICY)
 
     assert reason == ''
@@ -58,7 +58,20 @@ def test_wait_advice_without_wait_time_uses_default() -> None:
     """待機時間が得られない場合は既定値を使う."""
     advice, _ = parse_advice('{"action": "wait", "confidence": 0.8}', REQUEST, POLICY)
 
-    assert advice.wait_sec == POLICY.default_wait_sec
+    assert advice.wait_sec == POLICY.max_wait_sec
+
+
+@pytest.mark.parametrize('kind,queue_distance,expected', [
+    ('person',5.,True),('robot',5.,True),('unknown',5.,False),
+    ('cone',5.,False),('person',float('inf'),False)])
+def test_signal_queue_extension_requires_actor_class_and_route_section(kind,queue_distance,expected):
+    from dataclasses import replace
+    request=replace(REQUEST,signal_queue_stop_ahead_m=queue_distance)
+    advice,reason=parse_advice(advice_json(obstacle_class=kind,signal_wait_queue=True),request,POLICY)
+    assert reason == ''
+    assert advice.signal_wait_queue is expected
+    if expected:
+        assert advice.action == ACTION_WAIT and advice.wait_sec == 60.
 
 
 def test_offset_is_clamped_to_the_side_limit() -> None:
@@ -76,19 +89,20 @@ def test_offset_is_raised_to_the_minimum() -> None:
     assert advice.offset_m == pytest.approx(REQUEST.min_offset_m)
 
 
-def test_side_without_room_is_rejected() -> None:
-    """上限が最小オフセットに満たない側の助言は採用しない.
+def test_fixed_class_without_room_keeps_classification_but_no_direction() -> None:
+    """分類と方向の成立を分け、幅不足なら方向を未指定にして分類を返す。
 
-    上限を下回る回避量では経路境界を越える恐れがあるため、丸めて採用せず不採用とする。
-    呼び出し側は従来の回避へ退避する。
+    followerが最新の左右幅と停止境界を検査して回避候補を決める。
     """
     request = AdviceRequest(min_offset_m=0.35, max_left_offset_m=0.2,
                             max_right_offset_m=0.0)
 
     advice, reason = parse_advice(advice_json(side='left'), request, POLICY)
 
-    assert advice is None
-    assert reason == REASON_NO_SPACE
+    assert reason == ""
+    assert advice.obstacle_class == "cone"
+    assert advice.side == SIDE_NONE
+    assert advice.offset_m == 0.0
 
 
 def test_low_confidence_advice_is_rejected() -> None:
@@ -180,3 +194,33 @@ def test_prompt_omits_missing_images() -> None:
     assert 'LiDAR 水平スライス画像' not in prompt
     assert '画像は取得できていない' in prompt
     assert 'front_clearance_m=0.70' in prompt
+
+
+@pytest.mark.parametrize('kind', ['person', 'robot', 'unknown', 'unrecognized'])
+def test_actor_or_unrecognized_class_cannot_request_immediate_avoidance(kind):
+    advice, reason = parse_advice(advice_json(action='avoid', obstacle_class=kind,
+                                            is_moving=False, wait_sec=0.), REQUEST, POLICY)
+    assert reason == ''
+    assert advice.action == ACTION_WAIT
+    assert advice.wait_sec == 20.
+
+
+def test_fixed_class_overrides_a_wait_recommendation():
+    advice, reason = parse_advice(advice_json(action='wait', obstacle_class='pole'), REQUEST, POLICY)
+    assert reason == ''
+    assert advice.action == ACTION_AVOID
+
+
+def test_nearby_actor_uncertainty_overrides_a_fixed_object_classification():
+    advice, reason = parse_advice(advice_json(obstacle_class='cone',nearby_actor_possible=True),REQUEST,POLICY)
+    assert reason == ''
+    assert advice.obstacle_class == 'cone'
+    assert advice.action == ACTION_WAIT
+    assert advice.wait_sec == 20.
+
+
+@pytest.mark.parametrize('confidence', [float('nan'), float('inf'), -float('inf')])
+def test_non_finite_confidence_is_rejected(confidence):
+    advice, reason = parse_advice(advice_json(confidence=confidence), REQUEST, POLICY)
+    assert advice is None
+    assert reason == REASON_SCHEMA

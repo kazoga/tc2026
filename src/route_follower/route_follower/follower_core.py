@@ -95,6 +95,7 @@ class AdviceDecision:
     confidence: float = 0.0
     obstacle_class: str = ""
     request_id: str = ""
+    signal_wait_queue: bool = False
 
 
 @dataclass
@@ -109,6 +110,7 @@ class AdviceRequestSpec:
     hint_right_offset_m: float = 0.0
     min_offset_m: float = 0.0
     max_offset_m: float = 0.0
+    signal_queue_stop_ahead_m: float = math.inf
 
 
 @dataclass
@@ -177,17 +179,19 @@ class FollowerCore:
         # AI 助言（既定は無効。有効化しない限り従来どおりの動作になる）
         self.use_ai_advice = False
         # 停止が継続してから問い合わせるまでの時間
-        self.advice_trigger_hold_sec = 3.0
+        self.advice_trigger_hold_sec = 0.0
         # 滞留検知後に助言の到着を待つ上限
-        self.advice_wait_limit_sec = 3.0
+        self.advice_wait_limit_sec = 10.0
         # 同じ障害物への連続した問い合わせを抑える条件
-        self.advice_cooldown_sec = 20.0
+        self.advice_cooldown_sec = 0.0
         self.advice_cooldown_m = 3.0
         # 呼び出し回数の上限
-        self.advice_budget_per_min = 4
-        self.advice_budget_total = 30
-        # 待機の上限（助言が返す待機時間はこの値で打ち切る）
-        self.max_obstacle_wait_sec = 30.0
+        self.advice_budget_per_min = 0
+        self.advice_budget_total = 0
+        # 通常の通過待ちと、信号待機列の再評価期限
+        self.max_obstacle_wait_sec = 20.0
+        self.signal_queue_wait_sec = 60.0
+        self.signal_queue_approach_distance_m = 15.0
 
         # road_blocked 起因のリルート抑制用ホールド時間
         self.road_blocked_confirmation_sec = 5.0
@@ -250,6 +254,7 @@ class FollowerCore:
         self._advice_sequence = 0
         self.advice_request_context: Optional[Tuple[int, int, int]] = None
         self._advice_failure_reason: str = ""
+        self._advice_episode_done = False
         # 呼び出しの抑制に使う履歴
         self._advice_call_times: Deque[float] = deque()
         self._advice_call_total: int = 0
@@ -293,6 +298,8 @@ class FollowerCore:
         self._hint_right_offset_median = 0.0
         self._hint_enough = False
         self._hint_front_clearance_latest = float('inf')
+        self._hint_received_time: Optional[float] = None
+        self.advice_hint_timeout_sec = 1.0
 
     # ========================= 受け渡しAPI（非タイマー） =========================
     def update_route(self, route: Route) -> None:
@@ -340,6 +347,7 @@ class FollowerCore:
     def update_hint_stat(self, fb_major: bool, med_l: float, med_r: float, enough: bool) -> None:
         """Hint統計の最新値をセット（Node側で統計済み）。"""
         with self._hint_lock:
+            self._hint_received_time = time.time()
             self._hint_front_blocked_majority = bool(fb_major)
             self._hint_left_offset_median = float(med_l)
             self._hint_right_offset_median = float(med_r)
@@ -359,6 +367,7 @@ class FollowerCore:
         """Hintサンプル受信時に逐次統計を更新（Core側で時間窓・多数決・中央値）。"""
         now = float(hint.t)
         with self._hint_lock:
+            self._hint_received_time = time.time()
             # 追加
             self._hint_cache.append(hint)
             self._hint_front_clearance_latest = float(hint.front_clearance)
@@ -523,6 +532,8 @@ class FollowerCore:
         self.last_applied_offset_m = 0.0
         self._discard_advice()
         self._advice_stop_since = None
+        self._advice_episode_done = False
+        self._advice_failure_reason = ''
         self.obstacle_wait_until = None
         self.last_stagnation_reason = ""
         self.reroute_wait_start = None
@@ -603,10 +614,16 @@ class FollowerCore:
         cur_pose = self.current_pose
 
         # 停止と前方遮蔽の継続を追跡する（助言の問い合わせ条件）。
-        self._update_advice_trigger(fb_major)
+        self._update_advice_trigger(fb_major, enough)
+
+        # 通常追従・回避中の障害物停止を分類する。停止点到達の処理を優先し、
+        # 判定中と通過待ちには有効な走行目標を配信しない。
+        ai_output = self._tick_obstacle_advice(cur_wp, cur_pose, fb_major, med_l, med_r, enough)
+        if ai_output is not None:
+            return ai_output
 
         # --- 1) 回避中の処理 ---
-        if self.avoid_active and self.avoid_subgoals:
+        if self.status == FollowerStatus.AVOIDING and self.avoid_active and self.avoid_subgoals:
             label, pose = self.avoid_subgoals[0]
             if self._euclid_xy(cur_pose, pose) < self.arrival_threshold:
                 self.log(f"[FollowerCore] Avoidance sub-goal reached: {label}")
@@ -684,9 +701,9 @@ class FollowerCore:
                 self.log("[FollowerCore] STOP解除 -> FINISHED (last waypoint)")
                 return FollowerOutput(None, self._make_state_dict())
 
-        # --- 2.5) WAITING_OBSTACLE：移動障害の通過待ち ---
+        # --- 2.5) AI無効時も、既に開始した通過待ちは期限まで維持する ---
         if self.status == FollowerStatus.WAITING_OBSTACLE:
-            if not fb_major:
+            if enough and self._advice_hint_fresh() and not fb_major:
                 # 前方が空いた。待機を終えてそのまま追従へ戻る。前車が動き出した場合も
                 # ここを通り、追い越さずに追従する形になる。
                 self.status = FollowerStatus.RUNNING
@@ -702,7 +719,9 @@ class FollowerCore:
 
             # 待機上限を過ぎても解消しない。従来の回避を 1 回試みる。
             self.obstacle_wait_until = None
-            _, wait_med_l, wait_med_r, _ = self._get_hint_snapshot()
+            _, wait_med_l, wait_med_r, wait_enough = self._get_hint_snapshot()
+            if not wait_enough or not self._advice_hint_fresh():
+                return FollowerOutput(self.last_target, self._make_state_dict())
             if self._start_avoidance_sequence(cur_wp, cur_pose, wait_med_l, wait_med_r):
                 self.status = FollowerStatus.AVOIDING
                 self.last_stagnation_reason = "wait_timeout"
@@ -905,7 +924,10 @@ class FollowerCore:
         """
         if not self.use_ai_advice or self._advice_inflight:
             return None
-        if self.status not in (FollowerStatus.RUNNING, FollowerStatus.STAGNATION_DETECTED):
+        if self._advice_episode_done:
+            return None
+        if self.status not in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING,
+                               FollowerStatus.STAGNATION_DETECTED):
             return None
         if self.route is None or not self.route.waypoints:
             return None
@@ -926,6 +948,7 @@ class FollowerCore:
         _, med_l, med_r, _ = self._get_hint_snapshot()
         left_max, right_max = self._effective_side_limits(wp)
         self._advice_inflight = True
+        self._advice_failure_reason = ''
         self._advice_sequence += 1
         self.advice_request_context = (self.route_version, self.index, self._advice_sequence)
         self._advice_request_time = now
@@ -947,6 +970,7 @@ class FollowerCore:
             hint_right_offset_m=med_r,
             min_offset_m=self.avoid_min_offset_m,
             max_offset_m=self.avoid_max_offset_m,
+            signal_queue_stop_ahead_m=self._signal_queue_stop_ahead_distance(),
         )
 
     def submit_advice(self, decision: Optional[AdviceDecision], reason: str = "",
@@ -1011,26 +1035,103 @@ class FollowerCore:
         """滞留検知後、助言の到着を待つ上限を過ぎたか."""
         if self._advice_request_time is None:
             return True
-        return (time.time() - self._advice_request_time) >= self.advice_wait_limit_sec
+        started = (self._advice_stop_since if self._advice_stop_since is not None
+                   else self._advice_request_time)
+        return (time.time() - min(started, self._advice_request_time)) >= self.advice_wait_limit_sec
 
-    def _update_advice_trigger(self, fb_major: bool) -> None:
-        """速度ゼロかつ前方遮蔽が継続しているかを追跡する.
+    def _advice_hint_fresh(self) -> bool:
+        with self._hint_lock:
+            stamp = self._hint_received_time
+        return stamp is not None and 0.0 <= time.time() - stamp <= self.advice_hint_timeout_sec
 
-        滞留検知（15 秒）を待たずに問い合わせを始めるための条件であり、滞留検知の
-        判定自体は変更しない。停止が短い場合は問い合わせない。
-        """
-        if not self.use_ai_advice:
+    def _update_advice_trigger(self, fb_major: bool, enough: bool = True) -> None:
+        """障害物による停止確認時に、一連の問い合わせと通過待ちを開始する。"""
+        eligible = self.status in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING,
+                                   FollowerStatus.STAGNATION_DETECTED,
+                                   FollowerStatus.WAITING_OBSTACLE)
+        if (eligible and self.status == FollowerStatus.RUNNING and self.route is not None
+                and self.current_pose is not None and not self.avoid_active):
+            eligible = self._euclid_xy(
+                self.current_pose, self.route.waypoints[self.index].pose) >= self.arrival_threshold
+        fresh = enough and self._advice_hint_fresh()
+        if not self.use_ai_advice or not eligible or (fresh and not fb_major):
             self._advice_stop_since = None
+            self._advice_episode_done = False
+            self._advice_failure_reason = ''
+            self._discard_advice()
             return
-        stopped = self._is_currently_stopped()
-        if fb_major and stopped:
+        if fresh and fb_major and self._is_currently_stopped():
             if self._advice_stop_since is None:
                 self._advice_stop_since = time.time()
             return
-        self._advice_stop_since = None
-        if not fb_major:
-            # 前方が空いたら、保持していた助言は破棄する。
+        # 判定待ち中のオドメトリ途絶で期限を延長しない。通常走行で動き出したら
+        # 次の停止は別の場面とし、過去の応答を取り消す。
+        if self.status in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING):
+            self._advice_stop_since = None
+            self._advice_episode_done = False
+            self._advice_failure_reason = ''
             self._discard_advice()
+
+    def _tick_obstacle_advice(self, wp: Waypoint, pose: Pose, blocked: bool,
+                              left: float, right: float, enough: bool) -> Optional[FollowerOutput]:
+        """通常は20秒、信号待機列の人・ロボットは60秒で再評価する。"""
+        if not self.use_ai_advice:
+            return None
+        waiting = self.status in (FollowerStatus.STAGNATION_DETECTED,
+                                   FollowerStatus.WAITING_OBSTACLE)
+        fresh = enough and self._advice_hint_fresh()
+        if waiting and fresh and not blocked:
+            self.status = (FollowerStatus.AVOIDING if self.avoid_active and self.avoid_subgoals
+                           else FollowerStatus.RUNNING)
+            self.obstacle_wait_until = None
+            self.last_stagnation_reason = ''
+            return FollowerOutput(self.last_target, self._make_state_dict())
+        if self._advice_stop_since is None or self._advice_episode_done:
+            return FollowerOutput(self.last_target, self._make_state_dict()) if waiting else None
+        if self._is_road_blocked_sustained():
+            self.last_stagnation_reason = 'road_blocked'
+            self._discard_advice()
+            self._enter_waiting_reroute()
+            return FollowerOutput(self.last_target, self._make_state_dict())
+        if not fresh or not self._is_currently_stopped():
+            self.status = FollowerStatus.STAGNATION_DETECTED
+            return FollowerOutput(self.last_target, self._make_state_dict())
+
+        now = time.time()
+        deadline = (self.obstacle_wait_until if self.obstacle_wait_until is not None
+                    else self._advice_stop_since + self.max_obstacle_wait_sec)
+        decision = self._take_advice_for_current_waypoint()
+        fixed = (decision is not None and decision.action == 'avoid' and decision.confidence >= 0.5
+                 and now - self._advice_stop_since < self.advice_wait_limit_sec
+                 and decision.obstacle_class in ('cone', 'pole', 'grass', 'fixed'))
+        if fixed or now >= deadline:
+            self._advice_episode_done = True
+            self._discard_advice()
+            self.obstacle_wait_until = None
+            if math.isfinite(self._signal_queue_stop_ahead_distance()):
+                self.status = FollowerStatus.WAITING_OBSTACLE
+                self.last_stagnation_reason = 'signal_queue_blocked'
+                return FollowerOutput(self.last_target, self._make_state_dict())
+            if self._start_avoidance_sequence(wp, pose, left, right, decision if fixed else None):
+                self.status = FollowerStatus.AVOIDING
+                self.last_stagnation_reason = 'fixed_obstacle' if fixed else 'wait_timeout'
+                return FollowerOutput(self.last_target, self._make_state_dict())
+            self.avoid_active = False
+            self.avoid_subgoals.clear()
+            self.last_target = wp.pose
+            return self._keep_waiting_without_room()
+        if self.status == FollowerStatus.WAITING_OBSTACLE:
+            return FollowerOutput(self.last_target, self._make_state_dict())
+        unavailable = (bool(self._advice_failure_reason)
+                       or not self._advice_budget_available(now)
+                       or (not self._advice_inflight and not self._advice_cooldown_elapsed(now)))
+        expired = self._advice_inflight and self._advice_wait_elapsed()
+        if decision is not None or unavailable or expired:
+            self._discard_advice()
+            return self._enter_waiting_obstacle(decision or AdviceDecision(obstacle_class='unknown'))
+        self.status = FollowerStatus.STAGNATION_DETECTED
+        self.last_stagnation_reason = 'classifying_obstacle'
+        return FollowerOutput(self.last_target, self._make_state_dict())
 
     def _is_currently_stopped(self) -> bool:
         """新鮮な車輪オドメトリの低速状態が観測窓全体に続いているかを判定する。"""
@@ -1088,16 +1189,45 @@ class FollowerCore:
     def _enter_waiting_obstacle(self, advice: AdviceDecision) -> FollowerOutput:
         """移動障害の通過待ちへ入る.
 
-        待機中は目標を変えず、前方遮蔽が解消した時点で追従へ戻る。待機時間は助言値を
-        使い、上限で打ち切る。
+        待機中は目標を変えず、前方遮蔽が解消した時点で追従へ戻る。
+        待機期限は停止確認からの合計時間とし、GPTの待機時間提案で短縮しない。
         """
-        wait_sec = min(max(float(advice.wait_sec), 0.0), self.max_obstacle_wait_sec)
-        self.obstacle_wait_until = time.time() + wait_sec
+        if self._advice_stop_since is None:
+            self._advice_stop_since = time.time()
+        limit = self.max_obstacle_wait_sec
+        if (advice.obstacle_class in ('person', 'robot')
+                and advice.confidence >= .5
+                and math.isfinite(self._signal_queue_stop_ahead_distance())):
+            limit = self.signal_queue_wait_sec
+        self.obstacle_wait_until = self._advice_stop_since + limit
+        wait_sec = max(0.0, self.obstacle_wait_until - time.time())
         self.status = FollowerStatus.WAITING_OBSTACLE
         self.last_stagnation_reason = "waiting_obstacle"
         self.log(f"[FollowerCore] Wait for moving obstacle {wait_sec:.1f}s "
                  f"class={advice.obstacle_class} id={advice.request_id}")
         return FollowerOutput(self.last_target, self._make_state_dict())
+
+    def _signal_queue_stop_ahead_distance(self) -> float:
+        """次の停止点が、信号停止点の直前の停止線なら距離を返す。"""
+        if self.route is None or self.current_pose is None:
+            return math.inf
+        distance, previous = 0.0, self.current_pose
+        for index, waypoint in enumerate(self.route.waypoints[self.index:], self.index):
+            distance += self._euclid_xy(previous, waypoint.pose)
+            if (not math.isfinite(distance)
+                    or (self.signal_queue_approach_distance_m > 0.
+                        and distance > self.signal_queue_approach_distance_m)):
+                break
+            if waypoint.signal_stop:
+                break
+            if waypoint.line_stop:
+                next_stop = next((wp for wp in self.route.waypoints[index+1:]
+                                  if wp.line_stop or wp.signal_stop), None)
+                if next_stop is not None and next_stop.signal_stop:
+                    return distance
+                break
+            previous = waypoint.pose
+        return math.inf
 
     # ========================= 補助：滞留・回避・状態遷移 =========================
     def _keep_waiting_without_room(self) -> FollowerOutput:
@@ -1180,6 +1310,9 @@ class FollowerCore:
         不足量の小さい側で試みる。固定経路では回避不成立の再経路要求が走行終了に直結する
         ため、避けきれない可能性があっても回避を試みる方を選ぶ。
         """
+        if math.isfinite(self._signal_queue_stop_ahead_distance()):
+            self.log('[FollowerCore] Signal queue approach: keep lane and wait for front clearance')
+            return False
         try:
             minimum, maximum, forward_clearance, back_offset = self.validate_avoidance_parameters()
         except ValueError as error:

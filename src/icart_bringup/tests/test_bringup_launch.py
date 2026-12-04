@@ -174,11 +174,10 @@ def _bag_recorders(actions) -> list:
             and 'icart_bringup.bag_record' in _command_text(a)]
 
 
-def test_real_run_records_a_bag_and_keeps_ai_advice_off(monkeypatch, tmp_path: Path) -> None:
+def test_real_run_records_a_bag_and_enables_gpt_by_default(monkeypatch, tmp_path: Path) -> None:
     """実機の自律走行では bag を自動記録し、AI 助言は使わない.
 
-    助言なしで回避が作動する記録を残し、後から bag 再生で助言の有効性を比べるため、
-    実機では助言を無効のまま走る。記録は操作者の開始操作に依存させない。
+    分類の有効化と走行記録を確認する。記録は操作者の開始操作に依存させない。
     """
     module, context, captured = _real_hardware_setup(monkeypatch, tmp_path)
     context.launch_configurations.update(environment='real', session='session.yaml',
@@ -188,11 +187,11 @@ def test_real_run_records_a_bag_and_keeps_ai_advice_off(monkeypatch, tmp_path: P
     actions = module.setup(context)
 
     follower = next(item for item in captured if item['package'] == 'route_follower')
-    assert _parameter(follower, 'use_ai_advice') is False
+    assert _parameter(follower, 'use_ai_advice') is True
     assert len(_bag_recorders(_all_actions(actions))) == 1
 
 
-def test_recording_can_be_turned_off_and_advice_cannot_be_turned_on(
+def test_recording_can_be_turned_off_and_real_advice_enabled(
         monkeypatch, tmp_path: Path) -> None:
     """記録は引数で止められる。実機では助言を引数で有効にできない."""
     module, context, captured = _real_hardware_setup(monkeypatch, tmp_path)
@@ -204,12 +203,12 @@ def test_recording_can_be_turned_off_and_advice_cannot_be_turned_on(
     actions = module.setup(context)
 
     follower = next(item for item in captured if item['package'] == 'route_follower')
-    assert _parameter(follower, 'use_ai_advice') is False
+    assert _parameter(follower, 'use_ai_advice') is True
     assert _bag_recorders(_all_actions(actions)) == []
 
 
-def test_external_real_drivers_still_disable_advice_and_link_recording(monkeypatch, tmp_path):
-    """外部ドライバを使う実機でも、AI禁止と起動sessionへの関連付けを維持する。"""
+def test_external_real_drivers_enable_advice_and_link_recording(monkeypatch, tmp_path):
+    """外部ドライバを使う実機でも、GPT分類と記録sessionの関連付けを維持する。"""
     module, context, captured = _real_hardware_setup(monkeypatch, tmp_path)
     data = module.load_session(None, None)
     data.pop('hardware_config')
@@ -221,8 +220,8 @@ def test_external_real_drivers_still_disable_advice_and_link_recording(monkeypat
     actions = module.setup(context)
 
     follower = next(item for item in captured if item['package'] == 'route_follower')
-    assert _parameter(follower, 'use_ai_advice') is False
-    assert not any(item['package'] in ('lidar_layer_slicer', 'avoidance_advisor')
+    assert _parameter(follower, 'use_ai_advice') is True
+    assert any(item['package'] in ('lidar_layer_slicer', 'avoidance_advisor')
                    for item in captured)
     recorder, = _bag_recorders(actions)
     assert '--session session.yaml' in _command_text(recorder)
@@ -261,7 +260,7 @@ def test_advice_nodes_are_absent_when_advice_is_disabled(monkeypatch, tmp_path: 
     monkeypatch.setenv('ROS_DOMAIN_ID', '86')
     context.launch_configurations.update(environment='simulation', session='session.yaml',
                                          start_ui='false', fusion_log='',
-                                         initial_drive_mode='autonomous')
+                                         initial_drive_mode='autonomous', use_ai_advice='false')
 
     module.setup(context)
 

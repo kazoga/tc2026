@@ -93,6 +93,9 @@ python3 src/lidar_layer_slicer/tools/analyze_bag_layers.py <bag のディレク�
 ```
 点群は場面の直前 `--accumulate-sec` 分だけを復号するため、長い bag でも数十秒で終わる。
 
+scan層は計測時刻が1秒を超えて古い場合、点を出さない。
+層画像の発行時刻が新しくても、古いscanを観測済みとして保持しない。
+
 ## 8. 関連文書
 - [詳細設計書](docs/lidar_layer_slicer_詳細設計書.md)
 - [トピック通信規約](../../docs/トピック通信規約.md)

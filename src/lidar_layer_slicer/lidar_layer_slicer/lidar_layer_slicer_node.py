@@ -249,6 +249,10 @@ class LidarLayerSlicerNode(Node):
         scan = self._latest_scan
         if scan is None:
             return np.empty((0, 2), dtype=np.float32)
+        stamp = scan.header.stamp.sec + scan.header.stamp.nanosec * 1e-9
+        age = self._now_sec() - stamp
+        if stamp <= 0.0 or not -0.2 <= age <= 1.0:
+            return np.empty((0, 2), dtype=np.float32)
         return scan_to_xy(scan.ranges, float(scan.angle_min), float(scan.angle_increment),
                           range_min=float(scan.range_min), range_max=float(scan.range_max),
                           half_fov_deg=float(self.get_parameter('scan_half_fov_deg').value))

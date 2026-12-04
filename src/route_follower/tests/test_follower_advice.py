@@ -64,6 +64,7 @@ def test_no_request_before_the_stop_hold_time() -> None:
     低速の先行車へ追い付いて短く止まる動作を繰り返す場合に、呼び出しが嵩むのを防ぐ。
     """
     core = _blocked_core()
+    core.advice_trigger_hold_sec = 3.0
     core.tick()
     core._advice_stop_since = time.time() - 0.5
 
@@ -114,6 +115,7 @@ def test_second_request_is_suppressed_while_one_is_in_flight() -> None:
 def test_request_is_suppressed_by_cooldown_after_a_result() -> None:
     """結果を受け取った直後は、時間も距離も満たさない限り再要求しない."""
     core = _blocked_core()
+    core.advice_cooldown_sec = 20.0
     _trigger_ready(core)
     core.take_advice_request()
     core.submit_advice(None, 'timeout')
@@ -131,7 +133,9 @@ def test_moving_far_enough_allows_a_new_request() -> None:
     _trigger_ready(core)
     core.take_advice_request()
     core.submit_advice(None, 'timeout')
+    core.update_wheel_odometry(0.2, 0.0)
     core.update_pose(Pose(core.advice_cooldown_m + 1.0, 0))
+    core.status = FollowerStatus.RUNNING
     core.tick()
     core._advice_stop_since = time.time() - core.advice_trigger_hold_sec - 0.1
 
@@ -228,6 +232,7 @@ def test_waiting_timeout_starts_the_legacy_avoidance() -> None:
     """待機上限を過ぎても塞がったままなら、従来の回避を試みる."""
     core = _blocked_core()
     core._enter_waiting_obstacle(AdviceDecision(action='wait', wait_sec=0.0))
+    core._advice_stop_since = time.time() - core.max_obstacle_wait_sec - 0.1
     core.obstacle_wait_until = time.time() - 0.1
 
     core.tick()
@@ -240,6 +245,7 @@ def test_waiting_timeout_without_room_keeps_waiting() -> None:
     """待機上限後に回避できる幅が無ければ、再経路を要求せず待機を続ける."""
     core = _blocked_core(left_open=0.0, right_open=0.0)
     core._enter_waiting_obstacle(AdviceDecision(action='wait', wait_sec=0.0))
+    core._advice_stop_since = time.time() - core.max_obstacle_wait_sec - 0.1
     core.obstacle_wait_until = time.time() - 0.1
 
     core.tick()

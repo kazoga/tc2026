@@ -1,76 +1,76 @@
 # avoidance_advisor
 
-## 1. 概要
-停止中の回避について、AI エージェントへ方向とオフセットの助言を求める action server。
-推論は機上 PC で `claude -p` 相当の CLI を起動して行う。
-助言は提案値であり、検証とクランプを通ったものだけを `advice_valid=true` で返す。
+## 概要
 
-## 2. 前提
-- `tc_route_msgs`、`tc_perception_msgs`、`tc_diagnostics`、`cv_bridge` を使う。
-- 入力は `lidar_layer_slicer` の層画像・層観測値と、カメラ画像である。
-  どれも受信していなくても要求は処理でき、その場合は観測値なしで判断した助言になる。
-- CLI は機上 PC に導入済みであること。導入していない環境では、要求は失敗として返る
-  （ノードは落ちない）。`enabled:=false` で起動すれば要求自体を拒否する。
-- CLI の実行にはネットワークが要る。圏外・回線不良は失敗として扱う。
-- 課金と速度制限を伴う。呼び出しの間隔と回数の制御は要求側（route_follower）が持つ。
-  本ノードは同時実行を 1 件に制限するだけである。
+停止時の写真履歴とLiDAR層観測をGPTへ渡し、固定物・人・ロボット・不明の分類を返すaction server。
+Codex CLIの保存済みChatGPT認証を使い、GPT-6.1 TerraのFast・low推論を要求する。
+固定物は回避提案、人・ロボット・不明は待機提案へ正規化する。静止した人やロボットも待つ。
+信号停止点の一つ前の停止線への接近区間で、対象が
+人・ロボットと分類された場合だけsignal_wait_queue=trueとし、60秒を再評価期限とする。
+列の追越し禁止は走行側が経路条件でも検査する。
+回避方向と移動量はroute_followerが最新の観測から決める。
+固定物の分類とは別にnearby_actor_possibleを返す。直前10秒の近い進行帯に人・ロボットがいて、
+通過を確認できなければtrueとし、固定物と分類されても20秒待機を優先する。
 
-## 3. ビルド
+
+## 起動
+
 ```bash
-colcon build --packages-select tc_route_msgs tc_perception_msgs avoidance_advisor
+colcon build --packages-select avoidance_advisor
 source install/setup.bash
-```
-
-## 4. 起動
-```bash
+codex login status
 ros2 launch avoidance_advisor avoidance_advisor.launch.py
-
-# CLI を使えない環境で、要求を必ず拒否させる
-ros2 launch avoidance_advisor avoidance_advisor.launch.py enabled:=false
 ```
 
-## 5. パラメータ
-利用者が変更しうるものを示す。全パラメータは
-[詳細設計書](docs/avoidance_advisor_詳細設計書.md) 4 章を参照する。
+共通bringupでは層ノードと一緒に既定で起動する。単独起動では層画像・層数値と
+camera_topic（既定 /usb_cam/image_raw）を供給する。認証・ネットワーク・利用枠が必要である。
+写真とLiDAR画像はクラウドの推論へ送信される。
 
-| 名前 | 型 | 既定値 | 単位 | 変更すると何が変わるか |
-| --- | --- | --- | --- | --- |
-| `enabled` | bool | `true` | - | false で要求を拒否する |
-| `cli_command` | string[] | `["claude", "-p", ...]` | - | 起動するコマンド。`{prompt}` が要求文へ置換される |
-| `cli_timeout_sec` | double | `20.0` | s | 応答を待つ上限。超えるとプロセスを終了する |
-| `workspace_root` | string | `""` | - | 作業ディレクトリの親。空なら一時ディレクトリ配下 |
-| `min_confidence` | double | `0.5` | - | これ未満の確信度の助言を採用しない |
-| `default_wait_sec` | double | `10.0` | s | 待機時間が得られない場合に使う値 |
-| `max_wait_sec` | double | `30.0` | s | 待機時間の上限 |
-| `image_max_age_sec` | double | `5.0` | s | これより古い画像は要求文へ含めない |
+## 入力と保存
 
-## 6. 確認方法
+カメラは直前約12秒から最大4枚を時刻順に選び、画像引数で直接添付する。自己位置で補正したscan履歴の画像・数値も添付する。
+最新写真は2秒以内、現在の層画像・層数値は1秒以内、現在の写真・層画像・層数値の時刻差は設定内であることを要求する。
+古い履歴写真は動きの比較に使う。さらに最大35秒前までの履歴から、
+現在の近傍反射と空間的に整合し、接近時の外観を見やすい写真と、その約2秒前の写真を最大2枚追加する。
+写真は最大6枚で、選択候補は静的な位置対応の仮説であり、物体の同一性の保証ではない。LiDARは層画像と距離・幅の数値であり、生点群全量ではない。
+入力不足・古い入力・変換失敗では分類を成立させない。
+
+要求ごとの作業ディレクトリに写真、layers.png、observations.json、advice_schema.json、
+scan_history.png、必要ならcamera_target_before.png・camera_target.png、classification_instructions.txt、prompt.txt、stdout.txt、stderr.txtを保存する。
+request_idでaction結果と照合できる。既定の保存先はOSの一時ディレクトリ配下である。
+
+## 設定
+
+実際の値はparams/default.yamlを正とする。
+
+| 設定 | 既定値 | 動作 |
+| --- | --- | --- |
+| enabled | true | falseなら要求を拒否する |
+| cli_command | Codex exec、Fast、low | {prompt}を要求文、{images}を画像引数へ展開する |
+| cli_timeout_sec | 8.0 | CLI起動・通信・推論を含む打切り秒数 |
+| workspace_root | 空 | 空ならOSの一時ディレクトリ配下 |
+| keep_workspace | true | 要求の入力と結果を保持する |
+| min_confidence | 0.5 | 分類採用の確信度下限。較正済みの精度ではない |
+| default_wait_sec | 20.0 | 互換設定。分類による待機はmax_wait_secで返す |
+| max_wait_sec | 20.0 | 人・ロボット・不明の通常待機提案値 |
+| signal_queue_wait_sec | 60.0 | 信号待機列の人・ロボットの再評価期限 |
+| image_max_age_sec | 35.0 | 履歴写真を採用する最大経過秒数 |
+| camera_max_age_sec | 2.0 | 最新写真のヘッダ時刻の最大経過秒数 |
+| observation_max_skew_sec | 2.0 | 現在の写真・層画像・層数値の最大時刻差 |
+| scan_offset_x_m | 0.075 | scan原点の車体前方位置[m]。取付位置と合わせる |
+
+分類は最大1件を非同期で実行し、取消し・期限超過で子プロセスも終了する。
+空出力・拒否・異常終了・低確信度はadvice_valid=falseを返す。
+走行側は停止確認から10秒で回答待ちを終え、失敗時も合計20秒で回避を検討する。
+このノード単独では走行指令を出さない。
+
+## 確認
+
 ```bash
-# 助言を 1 件要求する
-ros2 action send_goal /request_avoidance_advice \
-  tc_route_msgs/action/RequestAvoidanceAdvice \
-  '{waypoint_label: wp1, waypoint_left_open_m: 0.8, waypoint_right_open_m: 0.5,
-    front_clearance_m: 0.7, min_offset_m: 0.35, max_offset_m: 3.0}'
-
-# 配信された助言
-ros2 topic echo /avoidance_advice
-```
-CLI を呼ばずに動作を確かめる場合は、JSON を返すスクリプトを `cli_command` に指定する。
-
-```bash
-ros2 run avoidance_advisor avoidance_advisor \
-  --ros-args -p 'cli_command:=["/path/to/fake_cli.sh","{prompt}"]'
+python3 -m pytest src/avoidance_advisor/tests
 ```
 
-各要求の要求文、入力画像、CLI の出力は作業ディレクトリ（既定は一時ディレクトリ配下の
-`avoidance_advisor/<request_id>/`）へ残る。`request_id` は `/avoidance_advice` と
-action の result にも入るため、後から対応付けられる。
-
-単体確認は `python3 -m pytest src/avoidance_advisor/tests` で行う。
-助言の検証とクランプ、CLI のタイムアウト・取り消し・子プロセスの終了を固定している。
-実際の AI エージェントを使った判断の妥当性は確認していない。
-
-## 7. 関連文書
-- [詳細設計書](docs/avoidance_advisor_詳細設計書.md)
-- [tc_route_msgs](../tc_route_msgs/README.md)
-- [lidar_layer_slicer](../lidar_layer_slicer/README.md)
+分類から待機・回避への遷移はroute_followerの試験で確認する。
+ログでの分類・時間評価と、実機での通過成功は別の確認である。
+詳細は[詳細設計書](docs/avoidance_advisor_詳細設計書.md)と
+[AI助言による障害物回避](../../docs/AI助言による障害物回避.md)を参照する。

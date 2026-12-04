@@ -13,13 +13,15 @@ route_follower:
     avoid_rejoin_max_waypoints: 5
     avoid_rejoin_max_distance_m: 15.0
 
-    # AI 助言。false の間は従来どおりの回避だけで走る。
-    use_ai_advice: false
-    advice_trigger_hold_sec: 3.0
-    advice_wait_limit_sec: 3.0
-    advice_cooldown_sec: 20.0
+    # 通常・通信失敗・無応答は20秒、信号待機列の人・ロボットは60秒で再評価する。
+    use_ai_advice: true
+    advice_trigger_hold_sec: 0.0
+    advice_wait_limit_sec: 10.0
+    advice_cooldown_sec: 0.0
     advice_cooldown_m: 3.0
-    advice_budget_per_min: 4
-    advice_budget_total: 30
-    max_obstacle_wait_sec: 30.0
+    advice_budget_per_min: 0
+    advice_budget_total: 0
+    max_obstacle_wait_sec: 20.0
+    signal_queue_wait_sec: 60.0
+    signal_queue_approach_distance_m: 15.0
     layer_clearance_timeout_sec: 2.0

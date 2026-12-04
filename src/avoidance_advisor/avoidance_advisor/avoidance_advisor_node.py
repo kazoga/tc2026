@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """停止中の回避について、AI エージェントへ助言を求める action server.
 
-推論は機上 PC で `claude -p` 相当の CLI を起動して行う。応答は数秒から十数秒かかるため、
+推論は機上 PC で Codex CLI を起動して行う。応答は数秒から十数秒かかるため、
 goal の実行中も購読を止めないよう、callback を並行実行できる構成で動かす。
 
 助言は提案値であり、採用の可否は要求側（route_follower）が決める。本ノードは検証と
@@ -10,7 +10,11 @@ goal の実行中も購読を止めないよう、callback を並行実行でき
 
 from pathlib import Path
 from typing import List, Optional
+from collections import deque
+from dataclasses import replace
 import os
+import json
+import threading
 import tempfile
 import time
 
@@ -24,17 +28,20 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, LaserScan
+from geometry_msgs.msg import PoseWithCovarianceStamped
 from tc_diagnostics import DiagnosticReporter, report_alive
 from tc_perception_msgs.msg import ObstacleLayers
 from tc_route_msgs.action import RequestAvoidanceAdvice
 from tc_route_msgs.msg import AvoidanceAdvice
 
 from avoidance_advisor.advice_core import (ACTION_UNKNOWN, AdvicePolicy, AdviceRequest,
-                                           build_prompt, parse_advice)
+                                           advice_schema, build_prompt, parse_advice)
 from avoidance_advisor.cli_core import (PROMPT_PLACEHOLDER, STATUS_CANCELED,
                                         STATUS_DONE, STATUS_TIMEOUT, CliConfig,
-                                        CliRunner)
+                                        CliRunner, DEFAULT_COMMAND, CLASSIFICATION_INSTRUCTIONS)
+from avoidance_advisor.history_core import PoseSample, build_scan_history, target_view_sequence
+import math
 
 LAYER_IMAGE_NAME = 'layers.png'
 CAMERA_IMAGE_NAME = 'camera.png'
@@ -55,24 +62,31 @@ class AvoidanceAdvisorNode(Node):
 
         self.declare_parameter('enabled', True)
         # CLI のコマンド列。`{prompt}` を要求文へ置換する。実行環境に合わせて変更する。
-        self.declare_parameter('cli_command',
-                               ['claude', '-p', '--output-format', 'text',
-                                '--allowedTools', 'Read', PROMPT_PLACEHOLDER])
-        self.declare_parameter('cli_timeout_sec', 20.0)
+        self.declare_parameter('cli_command', list(DEFAULT_COMMAND))
+        self.declare_parameter('cli_timeout_sec', 8.0)
         # 作業ディレクトリの親。空ならシステムの一時ディレクトリ配下を使う。
         # リポジトリ内で CLI を起動すると、リポジトリの設定や指示を読み込むため避ける。
         self.declare_parameter('workspace_root', '')
         self.declare_parameter('keep_workspace', True)
 
         self.declare_parameter('min_confidence', 0.5)
-        self.declare_parameter('default_wait_sec', 10.0)
-        self.declare_parameter('max_wait_sec', 30.0)
+        self.declare_parameter('default_wait_sec', 20.0)
+        self.declare_parameter('max_wait_sec', 20.0)
+        self.declare_parameter('signal_queue_wait_sec', 60.0)
         # 入力画像をこの時間より古い場合は要求文へ含めない。
-        self.declare_parameter('image_max_age_sec', 5.0)
+        self.declare_parameter('image_max_age_sec', 35.0)
+        self.declare_parameter('observation_max_skew_sec', 2.0)
+        self.declare_parameter('camera_max_age_sec', 2.0)
+        self.declare_parameter('scan_offset_x_m', 0.075)
 
         self._bridge = CvBridge()
         self._layer_image: Optional[Image] = None
         self._camera_image: Optional[Image] = None
+        self._camera_history = deque(maxlen=96)
+        self._scan_history = deque(maxlen=180)
+        self._pose_history = deque(maxlen=480)
+        self._pose_frame = ''
+        self._camera_lock = threading.Lock()
         self._layers: Optional[ObstacleLayers] = None
 
         qos_stream = QoSProfile(reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -90,6 +104,11 @@ class AvoidanceAdvisorNode(Node):
         self.sub_layers = self.create_subscription(
             ObstacleLayers, 'obstacle/layers', self._on_layers, qos_stream,
             callback_group=callback_group)
+        self.sub_scan_history = self.create_subscription(
+            LaserScan, 'scan', self._on_scan_history, qos_stream, callback_group=callback_group)
+        self.sub_pose_history = self.create_subscription(
+            PoseWithCovarianceStamped, 'localization/pose_enu', self._on_pose_history,
+            qos_stream, callback_group=callback_group)
 
         self.pub_advice = self.create_publisher(AvoidanceAdvice, 'avoidance_advice',
                                                 qos_event)
@@ -127,6 +146,7 @@ class AvoidanceAdvisorNode(Node):
             min_confidence=float(self.get_parameter('min_confidence').value),
             default_wait_sec=float(self.get_parameter('default_wait_sec').value),
             max_wait_sec=float(self.get_parameter('max_wait_sec').value),
+            signal_queue_wait_sec=float(self.get_parameter('signal_queue_wait_sec').value),
         )
 
     # ========================= 入力 =========================
@@ -134,7 +154,51 @@ class AvoidanceAdvisorNode(Node):
         self._layer_image = msg
 
     def _on_camera_image(self, msg: Image) -> None:
-        self._camera_image = msg
+        with self._camera_lock:
+            self._camera_image = msg
+            stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+            previous = self._camera_history[-1] if self._camera_history else None
+            last = (previous.header.stamp.sec + previous.header.stamp.nanosec * 1e-9
+                    if previous is not None else None)
+            if last is None or stamp < last or stamp - last >= .4:
+                if last is not None and stamp < last:
+                    self._camera_history.clear()
+                self._camera_history.append(msg)
+
+    def _on_scan_history(self, msg: LaserScan) -> None:
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        now = self.get_clock().now().nanoseconds * 1e-9
+        if stamp <= 0 or not 0 <= now-stamp <= 1.0:
+            return
+        ranges = np.asarray(msg.ranges)
+        angles = msg.angle_min + np.arange(len(ranges)) * msg.angle_increment
+        valid = (np.isfinite(ranges) & (ranges >= max(.15, msg.range_min))
+                 & (ranges <= min(8., msg.range_max)) & (np.abs(angles) <= math.pi/2))
+        points = np.column_stack((ranges[valid]*np.cos(angles[valid])
+                                  + float(self.get_parameter('scan_offset_x_m').value),
+                                  ranges[valid]*np.sin(angles[valid])))
+        with self._camera_lock:
+            if self._scan_history and stamp < self._scan_history[-1][0]:
+                self._scan_history.clear()
+            if not self._scan_history or stamp-self._scan_history[-1][0] >= .25:
+                self._scan_history.append((stamp, points))
+
+    def _on_pose_history(self, msg: PoseWithCovarianceStamped) -> None:
+        p, q = msg.pose.pose.position, msg.pose.pose.orientation
+        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
+        values = (stamp, p.x, p.y, q.x, q.y, q.z, q.w)
+        norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w
+        if (not all(math.isfinite(v) for v in values) or stamp <= 0
+                or not msg.header.frame_id or norm <= 1e-12):
+            return
+        yaw = math.atan2(2*(q.w*q.z+q.x*q.y)/norm, 1-2*(q.y*q.y+q.z*q.z)/norm)
+        with self._camera_lock:
+            if self._pose_frame != msg.header.frame_id or (self._pose_history and stamp < self._pose_history[-1].stamp):
+                self._pose_history.clear()
+                self._scan_history.clear()
+            self._pose_frame = msg.header.frame_id
+            if not self._pose_history or stamp-self._pose_history[-1].stamp >= .1:
+                self._pose_history.append(PoseSample(stamp, p.x, p.y, yaw))
 
     def _on_layers(self, msg: ObstacleLayers) -> None:
         self._layers = msg
@@ -151,18 +215,74 @@ class AvoidanceAdvisorNode(Node):
 
     def _on_cancel(self, goal_handle) -> CancelResponse:
         self.get_logger().info('助言の要求が取り消された。CLI を終了する。')
-        self._runner.cancel()
+        # 実行callbackが自身のinvocationを取り消す。遅着した古いgoalのcancelで
+        # 次の場面の推論を終了させない。
         return CancelResponse.ACCEPT
 
     def _execute(self, goal_handle):
         goal = goal_handle.request
-        request = self._build_request(goal)
         started = time.monotonic()
+        # ROSメッセージは受信後に変更しない。参照を固定して同じ要求の観測を保存する。
+        layers, layer_image, camera_image = self._layers, self._layer_image, self._camera_image
+        with self._camera_lock:
+            history = list(self._camera_history)
+            if self._camera_image is not None and (not history or history[-1] is not self._camera_image):
+                history.append(self._camera_image)
+            camera_frames = self._select_camera_history(history)
+            scans, poses = list(self._scan_history), list(self._pose_history)
+        if not camera_frames and camera_image is not None:
+            camera_frames = [camera_image]
+        camera_image = camera_frames[-1] if camera_frames else None
+        request = self._build_request(goal, layers)
 
         files = {}
-        layer_name = self._encode_image(self._layer_image, files, LAYER_IMAGE_NAME)
-        camera_name = self._encode_image(self._camera_image, files, CAMERA_IMAGE_NAME)
-        prompt = build_prompt(request, layer_name, camera_name)
+        layer_name = self._encode_image(layer_image, files, LAYER_IMAGE_NAME)
+        camera_name = self._encode_image(camera_image, files, CAMERA_IMAGE_NAME)
+        if (not layer_name or not camera_name or layers is None or not layers.layers
+                or not any(layer.point_count > 0 for layer in layers.layers)
+                or self._message_age_sec(layers) > 1.0 or self._message_age_sec(layer_image) > 1.0):
+            return self._finish(goal_handle, None, 'missing_or_stale_observation', '')
+        if self._message_age_sec(camera_image) > float(self.get_parameter('camera_max_age_sec').value):
+            return self._finish(goal_handle, None, 'stale_camera', '')
+        stamps = [message.header.stamp.sec + message.header.stamp.nanosec * 1e-9
+                  for message in (layer_image, camera_image, layers)]
+        if max(stamps) - min(stamps) > float(self.get_parameter('observation_max_skew_sec').value):
+            return self._finish(goal_handle, None, 'observation_time_mismatch', '')
+        files['advice_schema.json'] = json.dumps(advice_schema()).encode('utf-8')
+        files['classification_instructions.txt'] = CLASSIFICATION_INSTRUCTIONS.encode('utf-8')
+        camera_history = []
+        for message, name in zip(camera_frames[:-1], ('camera_older.png', 'camera_before.png', 'camera_approach.png')):
+            if self._encode_image(message, files, name):
+                camera_history.append((name, self._message_age_sec(message)))
+        camera_history.append((CAMERA_IMAGE_NAME, self._message_age_sec(camera_image)))
+        now = self.get_clock().now().nanoseconds*1e-9
+        stamps = [m.header.stamp.sec+m.header.stamp.nanosec*1e-9 for m in history]
+        target_views = target_view_sequence(scans,poses,now,stamps)
+        extra_lines=[]
+        names = ('camera_target_before.png', 'camera_target.png') if len(target_views)>1 else ('camera_target.png',)
+        for target_view, name in zip(target_views, names):
+            message = min(history,key=lambda m:abs(m.header.stamp.sec+m.header.stamp.nanosec*1e-9-target_view['stamp']))
+            if all(abs(self._message_age_sec(message)-age)>.8 for _,age in camera_history):
+                if self._encode_image(message,files,name):
+                    camera_history.append((name,self._message_age_sec(message)))
+                    extra_lines += [f'{name} spatial_candidate={json.dumps(target_view)}',
+                        'The extra frame is selected by a static-position hypothesis with supporting LiDAR '
+                        'returns, not a confirmed object ID. Check recent people/robot motion before assigning it.']
+        camera_history.sort(key=lambda item:-item[1])
+        history_png, history_lines, history_trace = build_scan_history(
+            scans, poses, now)
+        if history_png is not None:
+            files['scan_history.png'] = history_png
+        request = replace(request, context_lines=list(request.context_lines)+history_lines+extra_lines)
+        files['observations.json'] = json.dumps({
+            'camera_stamp': camera_image.header.stamp.sec + camera_image.header.stamp.nanosec * 1e-9,
+            'lidar_stamp': layers.header.stamp.sec + layers.header.stamp.nanosec * 1e-9,
+            'camera_history_age_sec': camera_history,
+            'scan_history': history_trace,
+            'target_views': target_views,
+            'layers': list(request.context_lines),
+        }, ensure_ascii=False).encode('utf-8')
+        prompt = build_prompt(request, layer_name, camera_name, camera_history)
 
         self._publish_feedback(goal_handle, 'invoking', started)
         invocation = self._runner.start(prompt, files=files)
@@ -178,6 +298,10 @@ class AvoidanceAdvisorNode(Node):
             self._publish_feedback(goal_handle, 'invoking', started)
 
         result = invocation.result
+        if goal_handle.is_cancel_requested:
+            invocation.cancel()
+            return self._finish(goal_handle, None, REASON_CANCELED,
+                                invocation.request_id, canceled=True)
         self.get_logger().info(
             '助言の問い合わせが終了した。id=%s status=%s elapsed=%.1fs'
             % (invocation.request_id, result.status, result.elapsed_s))
@@ -200,7 +324,19 @@ class AvoidanceAdvisorNode(Node):
         return self._finish(goal_handle, advice, reason, invocation.request_id)
 
     # ========================= 補助 =========================
-    def _build_request(self, goal) -> AdviceRequest:
+    def _select_camera_history(self, messages):
+        """接近中から停止確認までの直前12秒から最大4枚を選ぶ。"""
+        usable = [message for message in messages if self._message_age_sec(message) <= 12.0]
+        selected = []
+        for target_age in (10.0, 6.0, 3.0, 0.0):
+            if not usable:
+                break
+            message = min(usable, key=lambda item: abs(self._message_age_sec(item) - target_age))
+            if all(message is not item for item in selected):
+                selected.append(message)
+        return sorted(selected, key=lambda item: -self._message_age_sec(item))
+
+    def _build_request(self, goal, layers=None) -> AdviceRequest:
         return AdviceRequest(
             waypoint_label=str(goal.waypoint_label),
             front_clearance_m=float(goal.front_clearance_m),
@@ -211,16 +347,17 @@ class AvoidanceAdvisorNode(Node):
                                   float(goal.max_offset_m)),
             max_right_offset_m=min(float(goal.waypoint_right_open_m),
                                    float(goal.max_offset_m)),
-            context_lines=self._context_lines(),
+            context_lines=self._context_lines(layers),
+            signal_queue_stop_ahead_m=float(goal.signal_queue_stop_ahead_m),
         )
 
-    def _context_lines(self) -> List[str]:
+    def _context_lines(self, layers=None) -> List[str]:
         """購読した層の観測値を、要求文へ入れる行へ整える.
 
         書式は lidar_layer_slicer の構造化テキストに合わせる。層が未受信の場合は
         その旨を 1 行で伝え、AI が観測値なしで判断していることを分かるようにする。
         """
-        layers = self._layers
+        layers = self._layers if layers is None else layers
         if layers is None or not layers.layers:
             return ['layers=unavailable']
         lines = [f'robot_width_m={layers.robot_width_m:.2f} '
@@ -252,7 +389,12 @@ class AvoidanceAdvisorNode(Node):
             self.get_logger().warn(f'{name} が古いため要求文へ含めない: {age:.1f}s')
             return None
         try:
-            image = self._bridge.imgmsg_to_cv2(message, desired_encoding='bgr8')
+            if message.encoding.lower() in ('yuyv', 'yuv422_yuy2'):
+                raw = np.frombuffer(message.data, dtype=np.uint8).reshape(message.height, message.step)
+                packed = raw[:, :message.width * 2].reshape(message.height, message.width, 2)
+                image = cv2.cvtColor(packed, cv2.COLOR_YUV2BGR_YUY2)
+            else:
+                image = self._bridge.imgmsg_to_cv2(message, desired_encoding='bgr8')
         except Exception as error:
             self.get_logger().warn(f'{name} を変換できない: {error}')
             return None
@@ -265,9 +407,10 @@ class AvoidanceAdvisorNode(Node):
     def _message_age_sec(self, message) -> float:
         stamp = message.header.stamp
         sent = stamp.sec + stamp.nanosec * 1e-9
-        if sent <= 0.0:
-            return 0.0
-        return max(self.get_clock().now().nanoseconds * 1e-9 - sent, 0.0)
+        age = self.get_clock().now().nanoseconds * 1e-9 - sent
+        if sent <= 0.0 or age < -0.2:
+            return float('inf')
+        return max(age, 0.0)
 
     def _save_output(self, workspace: Path, stdout: str, stderr: str) -> None:
         """CLI の出力を作業ディレクトリへ残す（事後の確認用）."""
@@ -300,6 +443,7 @@ class AvoidanceAdvisorNode(Node):
             message.confidence = float(advice.confidence)
             message.obstacle_class = advice.obstacle_class
             message.rationale = advice.rationale
+            message.signal_wait_queue = advice.signal_wait_queue
         else:
             message.action = ACTION_UNKNOWN
         result.advice = message

@@ -121,13 +121,15 @@ class RouteFollowerNode(Node):
 
         # AI 助言。既定は無効で、有効化しない限り従来どおりの回避だけで走る。
         self.declare_parameter("use_ai_advice", False)
-        self.declare_parameter("advice_trigger_hold_sec", 3.0)
-        self.declare_parameter("advice_wait_limit_sec", 3.0)
-        self.declare_parameter("advice_cooldown_sec", 20.0)
+        self.declare_parameter("advice_trigger_hold_sec", 0.0)
+        self.declare_parameter("advice_wait_limit_sec", 10.0)
+        self.declare_parameter("advice_cooldown_sec", 0.0)
         self.declare_parameter("advice_cooldown_m", 3.0)
-        self.declare_parameter("advice_budget_per_min", 4)
-        self.declare_parameter("advice_budget_total", 30)
-        self.declare_parameter("max_obstacle_wait_sec", 30.0)
+        self.declare_parameter("advice_budget_per_min", 0)
+        self.declare_parameter("advice_budget_total", 0)
+        self.declare_parameter("max_obstacle_wait_sec", 20.0)
+        self.declare_parameter("signal_queue_wait_sec", 60.0)
+        self.declare_parameter("signal_queue_approach_distance_m", 15.0)
         self.declare_parameter("layer_clearance_timeout_sec", 2.0)
 
         arrival_threshold = float(self.get_parameter("arrival_threshold").value)
@@ -185,6 +187,23 @@ class RouteFollowerNode(Node):
             self.get_parameter("advice_budget_total").value)
         self.core.max_obstacle_wait_sec = float(
             self.get_parameter("max_obstacle_wait_sec").value)
+        for name in ('signal_queue_wait_sec',):
+            value = float(self.get_parameter(name).value)
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f'{name}は正の有限値が必要です')
+            setattr(self.core, name, value)
+        self.core.signal_queue_approach_distance_m = float(
+            self.get_parameter("signal_queue_approach_distance_m").value)
+        if (not math.isfinite(self.core.signal_queue_approach_distance_m)
+                or self.core.signal_queue_approach_distance_m < 0.):
+            raise ValueError('signal_queue_approach_distance_mは非負の有限値が必要です')
+        if (not math.isfinite(self.core.max_obstacle_wait_sec)
+                or self.core.max_obstacle_wait_sec <= 0.0
+                or not math.isfinite(self.core.advice_wait_limit_sec)
+                or self.core.advice_wait_limit_sec <= 0.0
+                or not math.isfinite(self.core.advice_trigger_hold_sec)
+                or self.core.advice_trigger_hold_sec < 0.0):
+            raise ValueError('AIの待機上限は正の有限値、起動までの追加待機は非負の有限値が必要です')
         self.core.layer_clearance_timeout_sec = float(
             self.get_parameter("layer_clearance_timeout_sec").value)
         # 自己申告診断。生存はreporterのタイマーが回ることで表される。
@@ -459,7 +478,7 @@ class RouteFollowerNode(Node):
             return
         context = request.context
         if not self.advice_client.server_is_ready():
-            self.get_logger().warn("avoidance_advisor が応答しないため従来の回避を使う。")
+            self.get_logger().warn("分類serverが未接続。停止確認から合計20秒で回避を検討する。")
             self.core.submit_advice(None, "server_unavailable", context)
             return
 
@@ -472,10 +491,13 @@ class RouteFollowerNode(Node):
         goal.hint_right_offset_m = float(request.hint_right_offset_m)
         goal.min_offset_m = float(request.min_offset_m)
         goal.max_offset_m = float(request.max_offset_m)
+        goal.signal_queue_stop_ahead_m = float(request.signal_queue_stop_ahead_m)
 
         with self._advice_lock:
             self._advice_context = context
-            self._advice_deadline = time.monotonic() + self.core.advice_wait_limit_sec
+            elapsed = (time.time() - self.core._advice_stop_since
+                       if self.core._advice_stop_since is not None else 0.0)
+            self._advice_deadline = time.monotonic() + max(0.0, self.core.advice_wait_limit_sec - elapsed)
         try:
             future = self.advice_client.send_goal_async(goal)
             future.add_done_callback(lambda result: self._on_advice_goal_response(result, context))
@@ -537,6 +559,7 @@ class RouteFollowerNode(Node):
             confidence=float(advice.confidence),
             obstacle_class=str(advice.obstacle_class),
             request_id=str(advice.request_id),
+            signal_wait_queue=bool(advice.signal_wait_queue),
         )
 
     def _store_advice_result(self, decision: Optional[AdviceDecision],
@@ -574,7 +597,7 @@ class RouteFollowerNode(Node):
         if not current:
             return
         if expired:
-            self.get_logger().warn("AI助言が待機上限内に返らないため従来の回避を使う。")
+            self.get_logger().warn("GPTの回答期限切れ。停止確認から合計20秒で回避を検討する。")
             self.core.submit_advice(None, "timeout", context)
         else:
             self.core.submit_advice(decision, reason, context)
