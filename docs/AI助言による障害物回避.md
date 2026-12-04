@@ -98,6 +98,12 @@ signal_wait_queue=trueとする。区間・分類ごとの期限は4節に示す
 
 ### 4.3 フロー図
 
+印刷用の[A4縦1枚PDF](assets/obstacle_avoidance/obstacle_avoidance_flow_A4.pdf)と
+[閲覧用PNG](assets/obstacle_avoidance/obstacle_avoidance_flow_A4.png)を同梱する。
+PDFはA4・縦・実際のサイズ（100%）で印刷する。
+再生成は `python3 tools/render_obstacle_flow.py` を使う。必要なPythonライブラリ、
+Poppler、フォントはスクリプト冒頭に記載する。制御仕様を更新するときは、図の文言と実装基準も更新する。
+
 ```mermaid
 flowchart TD
     A[LiDARで前方閉塞を検知] --> B[減速・停止]
