@@ -987,6 +987,10 @@ class FollowerCore(RecoveryBehavior):
                 return None
             if self._advice_stop_since is None:
                 return None
+            # 通常分類は停止確認からの期限内だけ要求する。期限後の滞留や
+            # 入力欠落でも、timeout=0の要求を周期ごとに再発行しない。
+            if now - self._advice_stop_since >= self.advice_wait_limit_sec:
+                return None
             if now-self._advice_stop_since < self.advice_trigger_hold_sec:
                 return None
             if not self._advice_cooldown_elapsed(now):

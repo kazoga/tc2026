@@ -47,6 +47,20 @@ def test_pending_advice_times_out_without_a_callback(monkeypatch):
     assert not core.submit_advice(AdviceDecision(action='wait', wait_sec=20.), '', request.context)
 
 
+@pytest.mark.parametrize('elapsed', [10., 10.01, 17.65])
+def test_expired_classification_window_does_not_issue_zero_timeout_requests(monkeypatch, elapsed):
+    core = blocked_core(monkeypatch)
+    monkeypatch.setattr('route_follower.follower_core.time.time', lambda: 100.)
+    core._advice_stop_since = 100. - elapsed
+    core.status = type(core.status).STAGNATION_DETECTED
+    for _ in range(20):
+        request = core.take_advice_request()
+        if request:
+            core.submit_advice(None, 'server_unavailable', request.context)
+        assert request is None
+    assert core._advice_call_total == 0
+
+
 @pytest.mark.parametrize('change', ['route', 'waypoint', 'clear'])
 def test_delayed_advice_cannot_follow_a_changed_situation(monkeypatch, change):
     core = blocked_core(monkeypatch)

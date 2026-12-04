@@ -149,3 +149,28 @@ def test_last_resort_moves_slowly_only_after_aligning_to_verified_segment(yaw):
     assert 0 <= cmd.linear.x <= .2
     if abs(yaw) > .1:
         assert cmd.linear.x == 0.
+
+
+@pytest.mark.parametrize('yaw', [-.249, -.15, -.1001, .1001, .15, .249])
+@pytest.mark.parametrize('obstacle_distance', [.4, 1.0])
+def test_recovery_keeps_turning_until_translation_heading_tolerance(yaw, obstacle_distance):
+    node = controller()
+    node._follower_control_state = 'AVOIDING'
+    node._recovery_motion = True
+    node.obstacle_distance = obstacle_distance
+    command, debug = RobotNavigator.compute_time_optimal_cmd_vel(
+        node, pose(yaw=yaw), Twist(), pose(3, 0))
+    assert command.linear.x == 0.
+    assert command.angular.z * yaw < 0.
+    assert not debug['obstacle_stop']
+
+
+def test_aligned_recovery_still_reports_obstacle_stop():
+    node = controller()
+    node._follower_control_state = 'AVOIDING'
+    node._recovery_motion = True
+    node.obstacle_distance = .4
+    command, debug = RobotNavigator.compute_time_optimal_cmd_vel(
+        node, pose(yaw=.09), Twist(), pose(3, 0))
+    assert command == Twist()
+    assert debug['obstacle_stop']

@@ -899,9 +899,11 @@ class RobotNavigator(Node):
         # 角度差に応じたスケール（旧実装：1 - |yaw|/pi を下限0でクリップ）
         angle_scaling = max(0.0, 1.0 - (angle_diff / math.pi))
         v_scaled = v_ref * angle_scaling
-        if getattr(self, '_recovery_motion', False):
-            # 観測で検査した直線に向きを合わせてから低速で進む。
-            v_scaled = min(v_scaled, .2) if abs(yaw_error) <= .10 else 0.
+        recovery_motion = getattr(self, '_recovery_motion', False)
+        motion_yaw_tolerance = .10 if recovery_motion else yaw_tolerance
+        if recovery_motion:
+            # 最終回復の直線区間に向きを合わせてから低速で進む。
+            v_scaled = min(v_scaled, .2) if abs(yaw_error) <= motion_yaw_tolerance else 0.
             w_desired = max(-.3, min(.3, w_desired))
 
         # Stop at the target centre, allowing the existing position tolerance
@@ -922,7 +924,7 @@ class RobotNavigator(Node):
             obstacle_limited_stop = (not within_pos_tolerance and v_scaled == 0.0
                                      and (before_obstacle_limit > 0.0 or
                                           self.obstacle_distance <= self.min_obstacle_distance))
-            if v_scaled == 0.0 and abs(yaw_error) <= yaw_tolerance:
+            if v_scaled == 0.0 and abs(yaw_error) <= motion_yaw_tolerance:
                 w_desired = 0.0
 
         if self._within_goal_ang_tolerance and not aligning_stop:
