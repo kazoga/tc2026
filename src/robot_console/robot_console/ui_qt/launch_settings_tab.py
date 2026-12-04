@@ -116,12 +116,14 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         self._environment_combo.addItems(ENVIRONMENTS)
         self._drive_mode_combo = QtWidgets.QComboBox()
         self._drive_mode_combo.addItems(DRIVE_MODES)
+        self._drive_mode_combo.setCurrentText('自律走行')
         self._localization_combo = QtWidgets.QComboBox()
         self._localization_combo.addItem('GNSS・LIO融合', 'gnss')
         self._localization_combo.addItem('ICPのみ（保存済み地図照合）', 'icp')
         self._localization_combo.addItem('ICP＋RTK自動切替', 'icp_rtk')
+        self._localization_combo.setCurrentIndex(self._localization_combo.findData('icp_rtk'))
         self._localization_combo.setToolTip('ICPのみ：地図照合で自己位置を推定。ICP＋RTK：良質なRTKを優先し、条件を満たさない間はICPを使用。選択後にプリセットを適用してください。')
-        self._localization_combo.setEnabled(False)
+        self._localization_combo.setEnabled(True)
         self._localization_combo.currentTextChanged.connect(self._on_business_mode_changed)
 
         # 業務モードはプリセット適用の入力であると同時に、ダッシュボードの
@@ -370,7 +372,7 @@ class LaunchSettingsTab(QtWidgets.QWidget):
         self._drive_mode_combo.setCurrentText(mode)
         self._plan.apply_preset(get_preset(environment, mode, self._localization_combo.currentData()))
         if profile_id == 'icart_icp_route':
-            overrides = dict(overrides, rtk_primary='false')
+            overrides = dict(overrides, rtk_primary='false', task_a_enabled='false')
         self._states[profile_id].simulator_enabled = False
         self.simulator_toggled.emit(profile_id, False)
         for key, value in overrides.items():

@@ -83,8 +83,10 @@ def test_gui_and_launch_defaults_select_the_same_map_route_and_backend():
     description = m.generate_launch_description()
     defaults = {a.name: perform_substitutions(LaunchContext(), a.default_value)
                 for a in description.entities if isinstance(a, DeclareLaunchArgument)}
-    for key in ('route_directory', 'icp_map_manifest', 'icp_backend_python_path', 'output_root'):
+    for key in ('route_directory', 'icp_map_manifest', 'icp_backend_python_path', 'output_root',
+                'rtk_primary', 'task_a_enabled'):
         assert values[key] == defaults[key] and values[key]
+    assert values['rtk_primary'] == values['task_a_enabled'] == 'true'
 
 
 @pytest.mark.parametrize('rtk_primary', ['false', 'true'])

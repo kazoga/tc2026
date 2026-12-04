@@ -207,6 +207,10 @@ class _FakeConsoleCore:
         self.launch_override_calls: list = []
         self.business_mode_calls: list = []
         self.voice_commands: list = []
+        self.gpt_test_mode_calls: list = []
+
+    def request_gpt_test_mode(self, enabled):
+        self.gpt_test_mode_calls.append(enabled)
 
     def request_launch(self, profile_id: str) -> None:
         self.launched.append(profile_id)
@@ -378,11 +382,11 @@ def test_business_mode_selection_is_pushed_to_core(qt_app):
     core = _FakeConsoleCore()
     window = MainWindow(core=core)
 
-    assert core.business_mode_calls == [('実機', 'ログ記録')]
+    assert core.business_mode_calls == [('実機', '自律走行')]
 
     window.launch_settings_tab._environment_combo.setCurrentText('シミュレーション')
 
-    assert core.business_mode_calls[-1] == ('シミュレーション', 'ログ記録')
+    assert core.business_mode_calls[-1] == ('シミュレーション', '自律走行')
 
 
 def test_entry_environment_updates_both_tabs_and_core(qt_app):
@@ -483,6 +487,7 @@ def test_recording_keeps_session_context_without_park_page(qt_app, tmp_path):
     core.bag_recorder = SimpleNamespace(
         start=lambda path: calls.append(path) or True, snapshot=lambda: state)
     window = MainWindow(core=core)
+    window.launch_settings_tab.set_business_mode('実機', 'ログ記録')
     window.recording_tab.start_bag('ignored')
     assert calls == [str(tmp_path / 'bags')]
     assert json.loads(Path(str(output) + '.context.json').read_text())['session'] == str(session)

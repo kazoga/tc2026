@@ -21,6 +21,26 @@ def _make_tab() -> LaunchSettingsTab:
     return LaunchSettingsTab(LaunchProfileStore(REPO_PROFILE_PATH))
 
 
+def test_default_mode_includes_task_a_and_preserves_explicit_opt_out(qt_app):
+    tab = _make_tab()
+    assert tab.environment == '実機' and tab.drive_mode == '自律走行'
+    assert tab._localization_combo.currentData() == 'icp_rtk'
+    assert tab._localization_combo.isEnabled()
+    assert not tab.plan.ordered_profile_ids
+    tab._on_apply_preset_clicked()
+    assert tab.plan.ordered_profile_ids == ['icart_icp_route']
+    assert 'rtk_primary:=true' in tab._preview_text.toPlainText()
+    assert 'task_a_enabled:=true' in tab._preview_text.toPlainText()
+    tab._on_argument_changed('icart_icp_route', 'task_a_enabled', 'false')
+    assert 'task_a_enabled:=false' in tab._preview_text.toPlainText()
+    # 保存結果からのICPのみ構成へ、初期値のAありを持ち込まない。
+    tab.state_for('icart_icp_route').override_inputs['task_a_enabled'] = 'true'
+    tab.configure_recorded_workflow('icart_icp_route', {})
+    assert 'rtk_primary:=false' in tab._preview_text.toPlainText()
+    assert 'task_a_enabled:=false' in tab._preview_text.toPlainText()
+    tab.close()
+
+
 def test_tab_loads_all_profiles_grouped_by_category(qt_app):
     tab = _make_tab()
 
@@ -56,6 +76,7 @@ def test_apply_preset_without_existing_plan_needs_no_confirmation(qt_app):
     tab = _make_tab()
     tab._environment_combo.setCurrentText('実機')
     tab._drive_mode_combo.setCurrentText('自律走行')
+    tab._localization_combo.setCurrentIndex(tab._localization_combo.findData('gnss'))
 
     tab._on_apply_preset_clicked()
 
@@ -277,6 +298,7 @@ def test_business_mode_changed_emitted_on_combo_selection(qt_app):
     """業務モード選択は、プリセット適用を待たずConsoleCore側へ通知される。"""
 
     tab = _make_tab()
+    tab._drive_mode_combo.setCurrentText('ログ記録')
     received = []
     tab.business_mode_changed.connect(
         lambda environment, drive_mode: received.append((environment, drive_mode))

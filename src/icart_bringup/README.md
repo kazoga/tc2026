@@ -214,6 +214,9 @@ NTP未成立・喪失時のPTP継続と起動構成は自動試験対象で、�
 
 ### 選択課題Aを含む経路
 
+`icp_route.launch.py` の既定はICP＋RTK自動切替・選択課題Aありである。
+通常コースだけを走る場合は `task_a_enabled:=false` を指定する。
+ICPのみで走る場合は `rtk_primary:=false task_a_enabled:=false` を指定する。
 `task_a_enabled:=true` は、選択した記録ルートの `route_config_task_a.yaml` を使う。
 自己位置は `localization_mode:=icp`・`rtk_primary:=true` が必要で、通常経路は既定のfalseを使う。
 固定前半、Aの可変通路グラフ、固定後半をひと続きにし、参照するCSV一式を今回のsessionへ保存する。

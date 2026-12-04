@@ -89,11 +89,11 @@ profiles:
     user_arguments: [route_directory, task_a_enabled, icp_map_manifest, icp_backend_python_path, rtk_primary, master_forward_m, output_root]
     default_arguments:
       localization_mode: icp
-      task_a_enabled: 'false'
+      task_a_enabled: 'true'
       route_directory: /home/nkb/colcon_ws/maps/tsukuba2026_active/route
       icp_map_manifest: /home/nkb/colcon_ws/maps/tsukuba2026_active/map/map_manifest.json
       icp_backend_python_path: /home/nkb/colcon_ws_experiments/glim_runtime/python
-      rtk_primary: 'false'
+      rtk_primary: 'true'
       master_forward_m: '-0.044'
       output_root: auto
 
