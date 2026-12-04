@@ -41,6 +41,8 @@ class RecoveryBehavior:
         self._recovery_required = False
         self._recovery_active = False
         self._recovery_returning = False
+        self._recovery_local_attempted = False
+        self._recovery_local_wait_since = None
         self._recovery_segment_since = None
         self._recovery_request_data = None
         self._recovery_history = deque(maxlen=8)
@@ -113,6 +115,7 @@ class RecoveryBehavior:
         if self._recovery_active:
             self._recovery_required = True
             self._recovery_active = False
+            self._recovery_local_wait_since = None
         self._recovery_progress_since = None
 
     def _note_no_space(self):
@@ -162,7 +165,7 @@ class RecoveryBehavior:
         else:
             corridor.append({'x': -1.0, 'y': 0.0, 'left': self._positive_clearance(wp.left_open), 'right': self._positive_clearance(wp.right_open)})
         indices = recovery_route_indices(self.route.waypoints,self.index,origin[:2],
-                                         self.avoid_rejoin_max_waypoints,self.recovery_max_distance_m)
+                                         min(5, self.avoid_rejoin_max_waypoints),self.recovery_max_distance_m)
         for index in indices:
             item = self.route.waypoints[index]
             x, y = local_point((item.pose.x, item.pose.y), origin)
@@ -210,6 +213,7 @@ class RecoveryBehavior:
                 'failure_count': self._recovery_failures, 'failed_attempts': history,
                 'allow_outside_corridor': True, 'ground_support': support,
                 'terrain_precheck': False, 'return_on_obstacle_stop': True,
+                'local_avoidance_before_return': {'max_attempts': 1, 'left_m': .5, 'right_m': .5},
                 'scan_rays_angle_range': rays, 'scan_origin_map': scan.pose if scan else None,
                 'scan_offset_x_m': scan.offset_x if scan else 0.,
                 'stop_elapsed_sec': max(0., time.time()-(self._advice_stop_since or time.time()))}
@@ -280,6 +284,8 @@ class RecoveryBehavior:
         self._discard_advice()
         self._recovery_active = True
         self._recovery_returning = False
+        self._recovery_local_attempted = False
+        self._recovery_local_wait_since = None
         self._recovery_segment_since = time.time()
         self._recovery_rejoin = payload['rejoin_index']
         self._recovery_plan = positions
@@ -299,7 +305,8 @@ class RecoveryBehavior:
         self.last_stagnation_reason = 'recovery_executing'
         return ''
 
-    def _return_from_recovery_obstacle(self):
+    def _return_from_recovery_obstacle(self, reason='recovery_obstacle_stop'):
+        self._recovery_local_wait_since = None
         context=self._recovery_request_data
         if (context is None or context['route_version'] != self.route_version
                 or context['waypoint_index'] != self.index):
@@ -309,7 +316,7 @@ class RecoveryBehavior:
                                        (self.current_pose.x,self.current_pose.y))
         if index is None:
             return self._retry_obstacle('recovery_return_unavailable')
-        self._remember_failed_maneuver('recovery_obstacle_stop')
+        self._remember_failed_maneuver(reason)
         self._recovery_active = True
         self._recovery_returning = True
         self._recovery_rejoin = index
@@ -327,6 +334,52 @@ class RecoveryBehavior:
         self.last_stagnation_reason='recovery_returning'
         return self._recovery_output()
 
+    def _wait_for_recovery_local_avoidance(self):
+        """GPT案を保持し、停止確認後の短い待機から一度だけ通常回避へ進む。"""
+        self._recovery_local_wait_since = time.time()
+        self.status = type(self.status).WAITING_OBSTACLE
+        self.last_stagnation_reason = 'recovery_local_wait'
+        return self._recovery_output()
+
+    def _tick_recovery_local_wait(self, blocked, enough):
+        elapsed = time.time()-self._recovery_local_wait_since
+        fresh = (enough and self._advice_hint_fresh()
+                 and self._pose_received_time is not None
+                 and 0 <= time.time()-self._pose_received_time <= 1.)
+        if fresh and not blocked:
+            self._recovery_local_wait_since = None
+            self.status = type(self.status).AVOIDING
+            self._restart_recovery_segment()
+            return self._recovery_output()
+        if elapsed >= self.recovery_progress_timeout_sec and not fresh:
+            self._recovery_local_wait_since = None
+            return self._retry_obstacle('recovery_local_sensor_timeout')
+        if elapsed < self.avoidance_retry_wait_sec or not fresh or not self._is_currently_stopped():
+            return self._recovery_output()
+        from route_follower.follower_core import Waypoint
+        remaining = deque(self.avoid_subgoals)
+        target = Waypoint('recovery_local', remaining[0][1], left_open=.5, right_open=.5)
+        _, left, right, _ = self._get_hint_snapshot()
+        self._recovery_local_attempted = True
+        self._recovery_local_wait_since = None
+        if not self._start_avoidance_sequence(target, self.current_pose, left, right,
+                                              record_replaced_failure=False):
+            return self._return_from_recovery_obstacle('recovery_local_no_space')
+        self.avoid_subgoals = deque((f'recovery_local_{i}',p)
+                                   for i,(_,p) in enumerate(self.avoid_subgoals))
+        self.avoid_subgoals.extend(remaining)
+        self.status = type(self.status).AVOIDING
+        self._restart_recovery_segment()
+        return self._recovery_output()
+
+    def _restart_recovery_segment(self):
+        self.last_target = self.avoid_subgoals[0][1]
+        self._recovery_segment_since = time.time()
+        self._recovery_progress_since = time.time()
+        self._recovery_best_distance = self._euclid_xy(self.current_pose,self.last_target)
+        self.last_stagnation_reason = ('recovery_local_avoiding'
+            if self.avoid_subgoals[0][0].startswith('recovery_local_') else 'recovery_executing')
+
     def _tick_recovery(self, blocked, enough):
         """通常の分岐より先に最終回復を扱う。Noneなら通常の制御を続ける。"""
         if (not self._recovery_active and self.route and self.current_pose
@@ -343,7 +396,10 @@ class RecoveryBehavior:
             self._reset_recovery()
         if self._recovery_active:
             if self._queue_actor_blocks_recovery() or self._is_road_blocked_sustained():
+                self._recovery_local_wait_since = None
                 return self._retry_obstacle('recovery_queue_or_road_blocked')
+            if self._recovery_local_wait_since is not None:
+                return self._tick_recovery_local_wait(blocked, enough)
             label, goal = self.avoid_subgoals[0]
             distance = self._euclid_xy(self.current_pose,goal)
             # 自由点では角を切り過ぎない。既存WPへの復帰は通常の到達判定を使う。
@@ -365,14 +421,21 @@ class RecoveryBehavior:
                 self._recovery_best_distance = math.inf
                 self._recovery_progress_since = time.time()
                 self._recovery_segment_since = time.time()
+                self.last_stagnation_reason = ('recovery_local_avoiding'
+                    if self.avoid_subgoals[0][0].startswith('recovery_local_') else
+                    'recovery_returning' if self._recovery_returning else 'recovery_executing')
             if self._recovery_obstacle_stopped():
                 if self._recovery_returning:
                     return self._retry_obstacle('recovery_return_blocked')
-                return self._return_from_recovery_obstacle()
+                if not self._recovery_local_attempted:
+                    return self._wait_for_recovery_local_avoidance()
+                return self._return_from_recovery_obstacle('recovery_local_failed')
             if distance < self._recovery_best_distance-.15:
                 self._recovery_best_distance = distance
                 self._recovery_progress_since = time.time()
             if time.time()-self._recovery_progress_since >= self.recovery_progress_timeout_sec:
+                if self.avoid_subgoals[0][0].startswith('recovery_local_'):
+                    return self._return_from_recovery_obstacle('recovery_local_no_progress')
                 return self._retry_obstacle('recovery_no_progress')
             self.last_target = goal
             self.status = type(self.status).AVOIDING

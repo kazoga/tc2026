@@ -1476,7 +1476,8 @@ class FollowerCore(RecoveryBehavior):
 
     def _start_avoidance_sequence(self, wp: Waypoint, cur_pose: Pose,
                                   med_l: float, med_r: float,
-                                  advice: Optional[AdviceDecision] = None) -> bool:
+                                  advice: Optional[AdviceDecision] = None, *,
+                                  record_replaced_failure: bool = True) -> bool:
         """必要な横移動量が許容幅に収まる側を優先してL字回避を作る。
 
         Hint は障害物を車幅帯の外へ出すのに必要な横移動量である。実行する横移動量は
@@ -1550,7 +1551,8 @@ class FollowerCore(RecoveryBehavior):
                      f"try truncated avoidance side={side} offset={offset:.2f}m")
 
         # 登録して開始
-        self._remember_failed_maneuver("local_plan_replaced")
+        if record_replaced_failure:
+            self._remember_failed_maneuver("local_plan_replaced")
         self._recovery_no_space_since = None
         self.avoid_subgoals.clear()
         self.avoid_subgoals.append((f"avoid_shift_{side}", p1))
@@ -1758,6 +1760,11 @@ class FollowerCore(RecoveryBehavior):
         if self._recovery_active:
             phase = 'recovery_returning' if self._recovery_returning else 'recovery_executing'
             remaining = -1.0
+            if self._recovery_local_wait_since is not None:
+                phase = 'recovery_local_wait'
+                remaining = max(0., self._recovery_local_wait_since+self.avoidance_retry_wait_sec-now)
+            elif self.avoid_subgoals and self.avoid_subgoals[0][0].startswith('recovery_local_'):
+                phase = 'recovery_local_avoiding'
         elif self._recovery_required:
             phase = 'recovery_planning' if self._advice_inflight else 'recovery_wait'
             deadline = (self._advice_request_time+self.recovery_reply_timeout_sec

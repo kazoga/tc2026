@@ -250,6 +250,7 @@ def return_scene(monkeypatch):
 def test_obstacle_stop_returns_to_nearby_outbound_wp_even_when_facing_return_leg(monkeypatch):
     s=return_scene(monkeypatch);c=s.core
     s.advance(2.1,pose=Pose(5,.18,math.pi))
+    c._recovery_local_attempted=True  # 通常回避を使い切った後の復帰分岐。
     c.update_navigation_status('obstacle_stop');s.advance(.1)
     assert c._recovery_returning and c._recovery_rejoin==0
     assert len(c.avoid_subgoals)==1 and c.last_target==c.route.waypoints[0].pose
@@ -261,6 +262,7 @@ def test_obstacle_stop_returns_to_nearby_outbound_wp_even_when_facing_return_leg
 def test_return_blocked_retries_gpt_with_original_cooldown(monkeypatch):
     s=return_scene(monkeypatch);c=s.core
     s.advance(2.1,pose=Pose(6,2,math.pi))
+    c._recovery_local_attempted=True  # 通常回避を使い切った後の復帰分岐。
     c.update_navigation_status('obstacle_stop');s.advance(.1)
     assert c._recovery_returning and c._recovery_rejoin==0
     s.advance(2.1);c.update_navigation_status('obstacle_stop');s.advance(.1)
@@ -286,6 +288,7 @@ def test_obstacle_report_from_before_new_target_cannot_cancel_it(monkeypatch):
 
 def test_route_replacement_discards_return_target(monkeypatch):
     s=return_scene(monkeypatch);c=s.core
+    c._recovery_local_attempted=True
     s.advance(2.1,pose=Pose(6,2));c.update_navigation_status('obstacle_stop');s.advance(.1)
     assert c._recovery_returning
     c.update_route(Route(99,[Waypoint('new',Pose(0,0))],require_manual_start=True));s.advance(.1)
@@ -296,6 +299,7 @@ def test_route_replacement_discards_return_target(monkeypatch):
 def test_nearest_return_does_not_release_stop(monkeypatch):
     s=Scene(monkeypatch);c=s.core;c.route.waypoints[0].line_stop=True
     r=s.require_recovery();s.answer(r,[{'x':2,'y':2}])
+    c._recovery_local_attempted=True
     s.advance(2.1,pose=Pose(4,1));c.update_navigation_status('obstacle_stop');s.advance(.1)
     assert c._recovery_returning and c._recovery_rejoin==0
     s.advance(.1,pose=Pose(5,0))
@@ -319,3 +323,117 @@ def test_recovery_final_route_point_keeps_normal_arrival_radius(monkeypatch):
     s.advance(.1,pose=Pose(1.,1.));s.advance(.1,pose=Pose(4.5,0.))
     assert not c._recovery_active
     assert c.status.name in ('WAITING_STOP','ALIGNING_STOP')
+
+
+def start_recovery_local_wait(monkeypatch):
+    s=return_scene(monkeypatch);c=s.core
+    s.advance(2.1,pose=Pose(1,0))
+    c.update_navigation_status('obstacle_stop');s.advance(.1)
+    assert c.status.name=='WAITING_OBSTACLE' and c._recovery_active
+    assert not c._recovery_returning and not c._recovery_local_attempted
+    return s
+
+
+def test_gpt_route_gets_one_local_attempt_after_ten_seconds_without_gpt(monkeypatch):
+    s=start_recovery_local_wait(monkeypatch);c=s.core
+    remaining=list(c.avoid_subgoals);original=list(c._recovery_plan);deadline=c._recovery_next_call
+    view=c._obstacle_display_state()
+    assert view['obstacle_phase']=='recovery_local_wait'
+    assert view['obstacle_wait_remaining_sec']==pytest.approx(10.)
+    s.advance(9.9)
+    assert list(c.avoid_subgoals)==remaining and c.status.name=='WAITING_OBSTACLE'
+    assert c.take_advice_request() is None
+    s.advance(.2)
+    assert c._recovery_local_attempted and c.status.name=='AVOIDING'
+    assert c._obstacle_display_state()['obstacle_phase']=='recovery_local_avoiding'
+    assert 0<c.avoid_selected_offset_m<=.5
+    assert list(c.avoid_subgoals)[2:]==remaining
+    assert c._recovery_plan==original and c._recovery_next_call==deadline
+    assert not c._recovery_history and c.take_advice_request() is None
+
+
+def test_local_success_resumes_gpt_points_without_second_local_attempt(monkeypatch):
+    s=start_recovery_local_wait(monkeypatch);c=s.core;remaining=list(c.avoid_subgoals)
+    s.advance(10.1)
+    for _,point in list(c.avoid_subgoals)[:2]:s.advance(.1,pose=point)
+    assert list(c.avoid_subgoals)==remaining
+    assert c._obstacle_display_state()['obstacle_phase']=='recovery_executing'
+    assert c.last_target==remaining[0][1] and c._recovery_local_attempted
+    sequence=c.avoid_plan_sequence
+    s.advance(2.1);c.update_navigation_status('obstacle_stop');s.advance(.1)
+    assert c._recovery_returning and c.avoid_plan_sequence==sequence+1
+    assert c._recovery_local_wait_since is None
+
+
+def test_local_failure_discards_gpt_plan_and_return_failure_retries_gpt(monkeypatch):
+    s=start_recovery_local_wait(monkeypatch);c=s.core;original=list(c._recovery_plan)
+    s.advance(10.1);s.advance(2.1)
+    c.update_navigation_status('obstacle_stop');s.advance(.1)
+    assert c._recovery_returning and len(c.avoid_subgoals)==1
+    assert c._recovery_rejoin==0
+    assert c._recovery_history[-1]['points_map']==original
+    assert c._recovery_history[-1]['reason']=='recovery_local_failed'
+    s.advance(2.1);c.update_navigation_status('obstacle_stop');s.advance(.1)
+    assert not c._recovery_active and c._recovery_required
+    assert c.take_advice_request() is None
+    s.advance(c._recovery_next_call-s.now+.1)
+    assert c.take_advice_request().purpose=='recovery'
+
+
+def test_no_local_candidate_returns_without_repeated_local_planning(monkeypatch):
+    s=start_recovery_local_wait(monkeypatch);c=s.core;c.avoid_max_offset_m=0.
+    c.avoid_min_offset_m=0.
+    s.advance(10.1)
+    assert c._recovery_returning
+    assert c._recovery_history[-1]['reason']=='recovery_local_no_space'
+    assert c.take_advice_request() is None
+
+
+def test_local_no_progress_returns_to_existing_route(monkeypatch):
+    s=start_recovery_local_wait(monkeypatch);c=s.core;s.advance(10.1)
+    s.advance(30.1)
+    assert c._recovery_returning
+    assert c._recovery_history[-1]['reason']=='recovery_local_no_progress'
+
+
+def test_front_clearance_cancels_local_wait_without_using_attempt(monkeypatch):
+    s=start_recovery_local_wait(monkeypatch);c=s.core;remaining=list(c.avoid_subgoals)
+    s.advance(.1,blocked=False)
+    assert list(c.avoid_subgoals)==remaining
+    assert not c._recovery_local_attempted and c._recovery_local_wait_since is None
+    assert c.status.name=='AVOIDING'
+
+
+def test_stale_measurements_do_not_start_local_motion(monkeypatch):
+    s=start_recovery_local_wait(monkeypatch);c=s.core
+    s.advance(10.1,sensors=False)
+    assert c.status.name=='WAITING_OBSTACLE' and not c._recovery_local_attempted
+    s.advance(20.1,sensors=False)
+    assert not c._recovery_active and c._recovery_required
+    assert c._recovery_history[-1]['reason']=='recovery_local_sensor_timeout'
+
+
+def test_route_change_cancels_local_wait(monkeypatch):
+    s=start_recovery_local_wait(monkeypatch);c=s.core
+    c.update_route(Route(99,[Waypoint('new',Pose(0,0))],require_manual_start=True));s.advance(.1)
+    assert c._recovery_local_wait_since is None and not c._recovery_active
+    assert c.status.name=='IDLE'
+
+
+def test_recovery_candidates_never_exceed_five_forward_indices(monkeypatch):
+    s=Scene(monkeypatch);c=s.core
+    c.route.waypoints=[Waypoint(str(i),Pose(i+1,0)) for i in range(15)]
+    c.index=3;c.avoid_rejoin_max_waypoints=12;c.recovery_max_distance_m=50.
+    context=c._build_recovery_context()
+    assert [p['index'] for p in context['rejoin_candidates']]==list(range(3,9))
+
+
+def test_local_avoidance_preserves_unreleased_stop_boundary(monkeypatch):
+    s=Scene(monkeypatch);c=s.core;c.route.waypoints[0].line_stop=True
+    r=s.require_recovery();s.answer(r,[{'x':2,'y':2}])
+    s.advance(2.1,pose=Pose(4,1));c.update_navigation_status('obstacle_stop');s.advance(.1)
+    s.advance(10.1)
+    assert c._recovery_returning and c._recovery_rejoin==0
+    assert c._recovery_history[-1]['reason']=='recovery_local_no_space'
+    s.advance(.1,pose=Pose(5,0))
+    assert c.status.name in ('WAITING_STOP','ALIGNING_STOP') and c.index==0

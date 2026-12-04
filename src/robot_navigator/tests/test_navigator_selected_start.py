@@ -174,7 +174,7 @@ def test_recovery_return_uses_same_low_speed_mode_as_free_points():
     route.header.stamp.sec = 10
     route.header.frame_id = 'map'
     RobotNavigator.on_active_route(node, route)
-    for phase in ('recovery_executing', 'recovery_returning', 'none'):
+    for phase in ('recovery_executing', 'recovery_local_avoiding', 'recovery_returning', 'none'):
         node.now += .1
         msg = state(node)
         msg.state = 'AVOIDING' if phase != 'none' else 'RUNNING'
@@ -182,3 +182,31 @@ def test_recovery_return_uses_same_low_speed_mode_as_free_points():
         RobotNavigator.on_resume_follower(node, msg)
         assert node.current_goal is not None
         assert node._recovery_motion == (phase != 'none')
+
+
+def test_recovery_local_wait_invalidates_goal_before_low_speed_retry():
+    node, commands = harness()
+    route = Route(version=101)
+    route.header.stamp.sec = 10
+    route.header.frame_id = 'map'
+    RobotNavigator.on_active_route(node, route)
+    msg = state(node);msg.state = 'AVOIDING';msg.obstacle_phase = 'recovery_executing'
+    RobotNavigator.on_resume_follower(node, msg)
+    assert node.current_goal is not None
+    node.now += .1
+    msg = state(node);msg.state = 'WAITING_OBSTACLE';msg.obstacle_phase = 'recovery_local_wait'
+    msg.target_valid = False
+    RobotNavigator.on_resume_follower(node, msg)
+    assert node.current_goal is None and commands[-1] == Twist()
+    for _ in range(100):
+        node.now += .1
+        for name in ('pose', 'odom'):
+            node.input_watchdog.receive(name, node.now)
+        msg = state(node);msg.state = 'WAITING_OBSTACLE';msg.obstacle_phase = 'recovery_local_wait'
+        msg.target_valid = False
+        RobotNavigator.on_resume_follower(node, msg)
+        assert node.current_goal is None
+    node.now += .1
+    msg = state(node, target_stamp=int(node.now));msg.state = 'AVOIDING';msg.obstacle_phase = 'recovery_local_avoiding'
+    RobotNavigator.on_resume_follower(node, msg)
+    assert node.current_goal is not None and node._recovery_motion

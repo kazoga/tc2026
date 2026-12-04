@@ -33,6 +33,8 @@ def sample(phase='none', kind='', **fields):
     ('recovery_wait', 'unknown', 'warning', '再試行を待機中'),
     ('recovery_returning', 'unknown', 'active', '同じ進行区間'),
     ('recovery_executing', 'fixed', 'active', '経路で回復中'),
+    ('recovery_local_wait', 'fixed', 'warning', '通常回避を待機中'),
+    ('recovery_local_avoiding', 'fixed', 'active', '通常回避中'),
     ('classifying', '', 'warning', '判定中'),
     ('waiting', 'person', 'warning', '人と判定'),
     ('waiting', 'robot', 'warning', 'ロボットと判定'),

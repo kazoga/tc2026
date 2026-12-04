@@ -615,7 +615,12 @@ Coreの呼び出し時に不正な設定を検出した場合も、探索を広�
 要求の経路世代・追従点・連番を照合し、旧要求や前方開通後の結果を破棄する。
 最終回復の路面・全区間scanの事前検査は行わない。自己位置・前方ヒントの鮮度、navigatorの入力監視は維持する。
 実際の障害物停止はnavigation_status（RELIABLE/VOLATILE）のobstacle_stopと車輪停止で確認する。
-要求時の同一進行区間から近いWPへ直接復帰し、復帰中も止まれば最短60秒間隔の再提案へ戻る。
+GPT案全体につき1回、停止確認後10秒で左右0.5m以内の通常L字回避を試す。追加のGPT分類は行わない。
+通常回避中も最終回復の速度・到達半径を使い、成功後は保持した残りのGPT目標を追従する。
+候補なし・再停止・通常回避中の30秒間進展なしでGPT案を棄却し、要求時の同一進行区間から近いWPへ直接復帰する。
+候補は現在の追従indexから先5区間までとし、設定が大きくても上限を広げない。STOP・折返し・距離の制約も適用する。
+復帰中も止まれば通常回避を追加せず、最短60秒間隔のGPT再提案へ戻る。
+通常回避待機は`recovery_local_wait`、実行中は`recovery_local_avoiding`として表示する。
 
 設定はparams/default.yamlで与える。
 queue_recheck_interval_sec=30、recovery_enabled=true、recovery_failure_threshold=3、

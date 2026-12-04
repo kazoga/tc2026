@@ -29,5 +29,5 @@ def test_recovery_uses_sol_medium_and_explicit_fast_mode():
 
 def test_prompt_uses_observations_as_context_and_returns_on_obstacle_stop():
     prompt=build_recovery_prompt('{}',[])
-    for term in ('自由点は0〜3個','幅内','幅外','terrain_precheck=false','同じ進行区間','途中で止まったら','重複させない','failed_attempts'):
+    for term in ('自由点は0〜3個','幅内','幅外','terrain_precheck=false','同じ進行区間','途中で止まったら','重複させない','failed_attempts','左右0.5m以内','経路全体で一度だけ','先5個以内'):
         assert term in prompt
