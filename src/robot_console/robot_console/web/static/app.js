@@ -280,6 +280,7 @@ function renderGnssDropout(state, connectionLost = false) {
 }
 
 function renderSummary(snapshot) {
+  renderGptTestMode(snapshot.gpt_test_mode);
   renderDrivingStatus(snapshot.driving_status);
   const fields = document.getElementById('summary-fields');
   fields.innerHTML = '';
@@ -316,7 +317,21 @@ function renderSummary(snapshot) {
   appendField(fields, 'localization source', snapshot.localization.source);
 }
 
+let lastGptTestMode = null;
+function renderGptTestMode(mode, lost = false) {
+  const banner = document.getElementById('gpt-test-alert');
+  if (!banner) return;
+  if (mode) lastGptTestMode = mode;
+  const value = lastGptTestMode;
+  const unknown = lost || !value?.known;
+  banner.textContent = unknown ? (value?.active ?
+    'GPTテストモード：最終確認は有効／現在は未確認' : '走行モード未確認') :
+    `${value.title}　${value.detail}`;
+  banner.dataset.tone = value?.active ? 'danger' : unknown ? 'warning' : value.tone;
+}
+
 function renderDrivingStatus(status, lost = false) {
+  if (lost) renderGptTestMode(null, true);
   const card = document.getElementById('driving-status');
   if (!card) return;
   const value = lost ? {headline: '走行情報が途絶えています', recognition: '障害物の認識：現在の状態は未確認',

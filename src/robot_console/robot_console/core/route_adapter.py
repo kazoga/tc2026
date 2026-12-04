@@ -136,6 +136,7 @@ def follower_view_from_msg(msg: Any) -> FollowerView:
 
     return FollowerView(
         state=str(msg.state),
+        gpt_test_mode=getattr(msg, 'gpt_test_mode', None),
         route_version=int(getattr(msg, 'route_version', 0)),
         active_waypoint_index=int(msg.active_waypoint_index),
         active_waypoint_label=str(msg.active_waypoint_label),

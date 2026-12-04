@@ -18,6 +18,7 @@ from .recording_tab import RecordingTab
 from .localization_sensor_tab import LocalizationSensorTab
 from .widgets.layout import make_scrollable, CONSOLE_STYLE
 from .widgets.clock_sync_warning import ClockSyncWarning
+from .widgets.gpt_test_banner import GptTestBanner
 from .widgets.voice_card import VoiceCard
 from .widgets.typography import BASE_FONT_POINT_SIZE
 
@@ -97,12 +98,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tab_widget.setCurrentWidget(self.dashboard_tab)
 
         self.clock_sync_warning = ClockSyncWarning()
+        self.gpt_test_banner = GptTestBanner()
+        self.gpt_test_banner.update_snapshot(ConsoleSnapshot())
         self.clock_sync_warning.set_environment(self.launch_settings_tab.environment)
         content = QtWidgets.QWidget()
         content_layout = QtWidgets.QVBoxLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(0)
         content_layout.addWidget(self.clock_sync_warning)
+        content_layout.addWidget(self.gpt_test_banner)
         content_layout.addWidget(self.tab_widget, 1)
         self.setCentralWidget(content)
 
@@ -121,6 +125,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.localization_sensor_tab.numbered_start_requested.connect(self._show_numbered_start)
 
         if self._core is not None:
+            self.gpt_test_banner.change_requested.connect(self._core.request_gpt_test_mode)
             self.voice_card.start_requested.connect(lambda: self._core.request_launch('robot_voice'))
             self.voice_card.stop_requested.connect(lambda: self._core.request_stop('robot_voice'))
             self.voice_card.command_requested.connect(self._core.send_voice_command)
@@ -255,6 +260,10 @@ class MainWindow(QtWidgets.QMainWindow):
         """`ConsoleSnapshot` を各タブへ配布する（QTimer駆動でConsoleCoreから呼ばれる）。"""
 
         self._latest_snapshot = snapshot
+        self.gpt_test_banner.update_snapshot(snapshot)
+        from ..core.gpt_test_mode import gpt_test_view
+        test_mode = gpt_test_view(snapshot)
+        self.setWindowTitle(('【GPTテストモード】 ' if test_mode['active'] else '') + WINDOW_TITLE)
         bag = snapshot.bag_state
         if bag.state == 'SAVED' and bag.output and bag.output != getattr(self, '_last_catalogued_bag', None):
             if self.map_creation_tab.notify_saved_bag(bag.output):
@@ -262,6 +271,11 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._resume_dialog is not None and self._resume_dialog.isVisible():
             self._resume_dialog.update_snapshot(snapshot)
         self.dashboard_tab.update_snapshot(snapshot)
+        start = self.dashboard_tab.manual_ops_card._start_button
+        start.setText('GPTテスト走行を開始 / 再開' if test_mode['active'] else '自律走行を開始 / 再開')
+        start.setStyleSheet('min-height:38px;background:#a30e20;color:white;' if test_mode['active'] else 'min-height:38px;')
+        if test_mode['pending']:
+            start.setEnabled(False)
         self.recording_tab.update_snapshot(snapshot)
         self._update_recording_mode()
         self.gnss_tab.update_snapshot(snapshot)

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 from ..core.event_priority import sort_by_priority
 from ..core.gnss_display import gnss_rows
 from ..core.driving_status import driving_status
+from ..core.gpt_test_mode import gpt_test_view
 from ..core.route_adapter import traveled_waypoint_count
 from ..core.snapshot_model import (
     ConsoleSnapshot,
@@ -100,6 +101,7 @@ def build_snapshot_payload(snapshot: ConsoleSnapshot) -> Dict[str, Any]:
     return {
         'timestamp': _iso(snapshot.timestamp),
         'driving_status': asdict(driving_status(snapshot)),
+        'gpt_test_mode': gpt_test_view(snapshot),
         'operation': {
             'environment': operation.environment,
             'drive_mode': operation.drive_mode,

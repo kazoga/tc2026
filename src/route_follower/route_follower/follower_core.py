@@ -1690,6 +1690,7 @@ class FollowerCore(RecoveryBehavior):
 
         return {
             "status": self.status.name,
+            "gpt_test_mode": self.gpt_test_mode,
             "active_waypoint_index": int(self.index),
             "route_version": int(self.route_version),
             "active_waypoint_label": cur_label,

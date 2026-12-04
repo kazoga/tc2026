@@ -22,6 +22,7 @@ RECOVERY_DEFAULTS = {
 
 class RecoveryBehavior:
     def _init_recovery(self):
+        self.gpt_test_mode = False
         for name, value in RECOVERY_DEFAULTS.items():
             setattr(self, name, value)
         self._recovery_next_call = 0.0
@@ -33,6 +34,16 @@ class RecoveryBehavior:
         self._recovery_scan_time = None
         self._pose_received_time = None
         self._reset_recovery()
+
+    def set_gpt_test_mode(self, enabled):
+        """走行前・STOP待機・終了時だけ変更する、再起動で解除される試験設定。"""
+        if self.status.name not in ('IDLE', 'WAITING_STOP', 'FINISHED'):
+            return False, '走行前・STOP待機・走行完了時に切り替えてください。走行中は変更できません。'
+        if enabled and (not self.use_ai_advice or not self.recovery_enabled):
+            return False, 'AI助言と最終回復を有効にして起動してください。'
+        self.gpt_test_mode = bool(enabled)
+        return True, ('GPTテストモード：通常回避1回失敗でGPT経路へ移ります。'
+                      if enabled else '通常モードへ戻しました。')
 
     def _reset_recovery(self):
         # 呼出間隔は経路差替えでも消さず、更新の連発でGPTを連呼させない。
@@ -449,7 +460,7 @@ class RecoveryBehavior:
             return None
         if self._queue_actor_blocks_recovery():
             return None
-        if (self._recovery_failures >= self.recovery_failure_threshold
+        if (self._recovery_failures >= (1 if self.gpt_test_mode else self.recovery_failure_threshold)
                 or self._recovery_no_space_since is not None
                 and time.time()-self._recovery_no_space_since >= self.recovery_no_space_sec):
             self._recovery_required = True

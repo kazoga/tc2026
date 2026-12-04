@@ -175,6 +175,8 @@ class ConsoleCore:
         self._obstacle_hint_publisher: Optional[Callable[[bool, float, float, float], None]] = None
         self._frame_image_publisher: Optional[Callable[[str], None]] = None
         self.select_route_start_client = None
+        self.gpt_test_mode_client = None
+        self._gpt_test_request = {}
         self._route_resume = {}
         self._task_a_recovery = {}
         self._task_a_resume = {}
@@ -287,6 +289,10 @@ class ConsoleCore:
     def send_manual_start(self, value: bool) -> None:
         """`manual_start` topicへ送信し、送信状態を記録する。"""
 
+        with self._lock:
+            if value and self._gpt_test_request.get('pending'):
+                self._manual_controls = replace(self._manual_controls, send_result='GPTテストモードの切替確認中です。')
+                return
         from .icp_readiness import icp_ready, requires_icp
         from .task_a_recovery import recovery_start_blocked
         if value and recovery_start_blocked(self.build_snapshot()):
@@ -309,6 +315,28 @@ class ConsoleCore:
                 input_source='gui',
                 send_result='waiting_echo',
             )
+
+    def request_gpt_test_mode(self, enabled: bool) -> None:
+        from .gpt_test_mode import gpt_test_view
+        if not gpt_test_view(self.build_snapshot())['can_change']:
+            return
+        with self._lock:
+            self._gpt_test_request = dict(pending=True, requested=bool(enabled), accepted=False,
+                                         deadline=time.monotonic()+5., message='走行側へ切替を要求中…')
+        if self.gpt_test_mode_client is None:
+            self.complete_gpt_test_mode(False, 'ROS接続がありません。')
+            return
+        try:
+            self.gpt_test_mode_client(bool(enabled))
+        except Exception as error:
+            self.complete_gpt_test_mode(False, str(error))
+
+    def complete_gpt_test_mode(self, success: bool, message: str) -> None:
+        with self._lock:
+            if not self._gpt_test_request.get('pending'):
+                return
+            self._gpt_test_request.update(pending=success, accepted=success,
+                deadline=time.monotonic()+4., message='走行側の状態反映を確認中…' if success else message)
 
     def send_sig_recog(self, value: int) -> None:
         """`sig_recog` topicへ送信し、送信状態を記録する。"""
@@ -761,6 +789,10 @@ class ConsoleCore:
 
         with self._lock:
             self._follower_state = replace(follower_view_from_msg(msg), updated_at=_utc_now())
+            request = self._gpt_test_request
+            if (request.get('pending') and request.get('accepted')
+                    and self._follower_state.gpt_test_mode is request.get('requested')):
+                request.update(pending=False, message='走行側のモード切替を確認しました。')
         self.freshness.mark_received('follower_state')
 
     def update_drive_mode_status(self, msg: Any) -> None:
@@ -997,6 +1029,9 @@ class ConsoleCore:
 
         now = _utc_now()
         with self._lock:
+            if self._gpt_test_request.get('pending') and time.monotonic() > self._gpt_test_request['deadline']:
+                self._gpt_test_request.update(pending=False, message='切替後の状態を確認できません。走行側の表示を確認してください。')
+            gpt_test_request = dict(self._gpt_test_request)
             launch_profiles = dict(self._launch_states)
             environment = self._environment
             drive_mode_selection = self._drive_mode_selection
@@ -1103,6 +1138,7 @@ class ConsoleCore:
             survey_state=self.survey_snapshot(),
             voice_state=self.voice_snapshot(),
             route_resume=route_resume,
+            gpt_test_request=gpt_test_request,
             task_a_recovery=task_a_recovery,
             task_a_resume=task_a_resume,
             operation_state=operation_state,

@@ -39,6 +39,9 @@ body {
   font-family: "Noto Sans JP", "Segoe UI", sans-serif;
 }
 
+#gpt-test-alert {position:sticky;top:0;z-index:20;padding:12px;font-size:18px;font-weight:bold;border:3px solid #657484;background:#edf2f6;color:#233341;}
+#gpt-test-alert[data-tone="danger"] {background:#a30e20;color:white;border-color:#a30e20;}
+#gpt-test-alert[data-tone="warning"] {background:#fff0c2;color:#5e4300;}
 header {
   padding: 16px 0 8px;
 }

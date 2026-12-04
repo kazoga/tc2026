@@ -25,6 +25,7 @@ from rosidl_runtime_py.utilities import get_message
 from rtk_gps_um982_msgs.msg import RtkStatus
 from sensor_msgs.msg import Image as ImageMsg
 from std_msgs.msg import Bool, Int32, String
+from std_srvs.srv import SetBool
 from tc_geo_msgs.msg import FusionState, GeoPoseWithQuality
 from tc_perception_msgs.msg import PerceptionOverlay
 from tc_route_msgs.msg import (
@@ -148,6 +149,10 @@ class RobotConsoleNode(Node):
     def __init__(self, core: ConsoleCore, *, node_name: str = DEFAULT_NODE_NAME) -> None:
         super().__init__(node_name)
         self._core = core
+        self._gpt_test_client = self.create_client(SetBool, 'route_follower/set_gpt_test_mode')
+        self._gpt_test_future = None
+        core.gpt_test_mode_client = self._set_gpt_test_mode
+        self.create_timer(0.2, self._check_gpt_test_mode)
         self._select_start_client = self.create_client(SelectRouteStart, 'select_route_start')
         self._select_start_future = None
         core.select_route_start_client = self._select_route_start
@@ -296,6 +301,29 @@ class RobotConsoleNode(Node):
             frame_image=lambda path: self._frame_image_path_pub.publish(String(data=path)),
         )
 
+
+    def _set_gpt_test_mode(self, enabled):
+        if not self._gpt_test_client.service_is_ready():
+            self._core.complete_gpt_test_mode(False, 'route_follower のテストモード切替サービスが未起動です。')
+            return
+        self._gpt_test_deadline = time.monotonic()+4.
+        self._gpt_test_future = self._gpt_test_client.call_async(SetBool.Request(data=enabled))
+
+    def _check_gpt_test_mode(self):
+        future = self._gpt_test_future
+        if future is None:
+            return
+        if future.done():
+            self._gpt_test_future = None
+            try:
+                response = future.result()
+                self._core.complete_gpt_test_mode(response.success, response.message)
+            except Exception as error:
+                self._core.complete_gpt_test_mode(False, str(error))
+        elif time.monotonic() > self._gpt_test_deadline:
+            self._gpt_test_future = None
+            future.cancel()
+            self._core.complete_gpt_test_mode(False, '切替サービスの応答がありません。走行側のモードを確認してください。')
 
     def _select_route_start(self, version, index):
         if not self._select_start_client.service_is_ready():

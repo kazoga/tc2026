@@ -19,6 +19,63 @@ from robot_console.ros.console_node import RobotConsoleNode, start_ros_thread  #
 REPO_PROFILE_PATH = Path(__file__).resolve().parents[2] / 'config' / 'node_launch_profiles.yaml'
 
 
+def test_gpt_mode_client_confirms_service_change_through_follower_heartbeat(monkeypatch):
+    import time
+    from rclpy.executors import SingleThreadedExecutor
+    from rclpy.node import Node
+    from std_msgs.msg import Bool
+    from std_srvs.srv import SetBool
+    from tc_route_msgs.msg import FollowerState
+    from robot_console.core.gpt_test_mode import gpt_test_view
+
+    monkeypatch.setenv('ROS_AUTOMATIC_DISCOVERY_RANGE', 'LOCALHOST')
+    rclpy.init(domain_id=194)
+    core = _make_core()
+    console = RobotConsoleNode(core)
+    peer = Node('gpt_mode_service_peer')
+    executor = SingleThreadedExecutor()
+    executor.add_node(console)
+    executor.add_node(peer)
+    mode = [False]
+    requests, starts = [], []
+
+    def change(request, response):
+        requests.append(request.data)
+        mode[0] = request.data
+        response.success = True
+        return response
+
+    peer.create_service(SetBool, 'route_follower/set_gpt_test_mode', change)
+    publisher = peer.create_publisher(FollowerState, 'follower_state', 10)
+    peer.create_subscription(Bool, 'manual_start', starts.append, 10)
+
+    def spin_until(predicate):
+        deadline = time.monotonic() + 5.
+        while time.monotonic() < deadline:
+            publisher.publish(FollowerState(state='IDLE', gpt_test_mode=mode[0]))
+            executor.spin_once(timeout_sec=.02)
+            if predicate():
+                return
+        raise AssertionError('mode service/heartbeat did not arrive')
+
+    try:
+        spin_until(lambda: gpt_test_view(core.build_snapshot())['can_change']
+                   and console._gpt_test_client.service_is_ready())
+        for enabled in (True, False):
+            core.request_gpt_test_mode(enabled)
+            assert gpt_test_view(core.build_snapshot())['pending']
+            spin_until(lambda: not gpt_test_view(core.build_snapshot())['pending'])
+            assert gpt_test_view(core.build_snapshot())['active'] == enabled
+        assert requests == [True, False]
+        assert not starts
+    finally:
+        executor.shutdown()
+        console.destroy_node()
+        peer.destroy_node()
+        core.shutdown()
+        rclpy.shutdown()
+
+
 def test_shared_sensor_topics_reach_console_through_dds():
     import json
     import time

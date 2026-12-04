@@ -437,3 +437,46 @@ def test_local_avoidance_preserves_unreleased_stop_boundary(monkeypatch):
     assert c._recovery_history[-1]['reason']=='recovery_local_no_space'
     s.advance(.1,pose=Pose(5,0))
     assert c.status.name in ('WAITING_STOP','ALIGNING_STOP') and c.index==0
+
+
+def test_gpt_test_mode_escalates_after_one_local_failure_only(monkeypatch):
+    s=Scene(monkeypatch);c=s.core
+    c.status=type(c.status).IDLE
+    assert c.set_gpt_test_mode(True)[0]
+    c.status=type(c.status).RUNNING
+    s.advance(.1)
+    assert not c._recovery_required
+    assert c._start_avoidance_sequence(c.route.waypoints[0],c.current_pose,.8,.9)
+    c._retry_obstacle('avoidance_failed');s.advance(.1)
+    assert c._recovery_failures==1 and c._recovery_required
+    r=c.take_advice_request();assert r and r.purpose=='recovery'
+    c.submit_advice(None,'timeout',r.context);s.advance(.1)
+    s.advance(59.7);assert c.take_advice_request() is None
+    s.advance(.3);assert c.take_advice_request().purpose=='recovery'
+
+
+@pytest.mark.parametrize('state',['RUNNING','AVOIDING','WAITING_OBSTACLE','STAGNATION_DETECTED','ALIGNING_STOP','ERROR'])
+def test_gpt_test_mode_cannot_change_during_motion_or_recovery(monkeypatch,state):
+    s=Scene(monkeypatch);c=s.core;c.status=getattr(type(c.status),state)
+    assert not c.set_gpt_test_mode(True)[0]
+    assert not c.gpt_test_mode
+
+
+@pytest.mark.parametrize('state',['IDLE','WAITING_STOP','FINISHED'])
+def test_gpt_test_mode_switch_is_not_a_start_command(monkeypatch,state):
+    s=Scene(monkeypatch);c=s.core;c.status=getattr(type(c.status),state)
+    before=c._get_control_snapshot();index=c.index
+    assert c.set_gpt_test_mode(True)[0] and c.gpt_test_mode
+    assert c.status.name==state and c.index==index and c._get_control_snapshot()==before
+    assert c._make_state_dict()['gpt_test_mode']
+    assert c.set_gpt_test_mode(False)[0] and not c.gpt_test_mode
+    assert c.recovery_failure_threshold==3
+
+
+def test_gpt_test_mode_is_runtime_only_and_requires_ai(monkeypatch):
+    s=Scene(monkeypatch);c=s.core;c.status=type(c.status).IDLE
+    c.use_ai_advice=False
+    assert not c.set_gpt_test_mode(True)[0]
+    c.use_ai_advice=True;assert c.set_gpt_test_mode(True)[0]
+    c._reset_recovery();assert c.gpt_test_mode
+    replacement=FollowerCore(NS(info=lambda *_:None));assert not replacement.gpt_test_mode

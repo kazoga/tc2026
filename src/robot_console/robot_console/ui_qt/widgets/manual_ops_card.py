@@ -54,7 +54,7 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         send_button.clicked.connect(lambda: self.manual_start_requested.emit(True))
         self._icp_check_label = QtWidgets.QLabel('自己位置推定はノード起動後から動作します。開始ボタンは走行だけを開始します。')
         self._icp_check_label.setWordWrap(True)
-        self._icp_check_label.setMinimumHeight(58)
+        self._icp_check_label.setMinimumHeight(44)
         self._icp_check_label.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Minimum)
         clear_button = self._clear_button = QtWidgets.QPushButton('開始入力を解除（走行停止ではない）')
         clear_button.setToolTip('開始入力の解除は車体の停止操作ではありません')
@@ -71,7 +71,7 @@ class ManualOpsCard(QtWidgets.QGroupBox):
         self._task_a_exit_button.setEnabled(False)
         self._task_a_exit_label = QtWidgets.QTextBrowser()
         self._task_a_exit_label.setFrameShape(QtWidgets.QFrame.NoFrame)
-        self._task_a_exit_label.setFixedHeight(76)
+        self._task_a_exit_label.setFixedHeight(60)
 
         status_row = QtWidgets.QHBoxLayout()
         status_row.addWidget(QtWidgets.QLabel('現在値:'))

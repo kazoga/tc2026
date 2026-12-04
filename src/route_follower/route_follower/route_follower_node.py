@@ -33,6 +33,7 @@ from sensor_msgs.msg import LaserScan
 from route_follower.recovery_behavior import RECOVERY_DEFAULTS
 from route_follower.recovery_core import RecoveryScan, GroundGrid
 from std_msgs.msg import Header, Bool, Int32
+from std_srvs.srv import SetBool
 from tc_route_msgs.msg import (  # type: ignore
     AvoidanceAdvice,
     AvoidanceStatus,
@@ -279,6 +280,8 @@ class RouteFollowerNode(Node):
 
         self.pub_target = self.create_publisher(PoseStamped, active_target_topic, self.qos_vol)
         self.pub_state = self.create_publisher(FollowerState, follower_state_topic, self.qos_vol)
+        self.gpt_test_service = self.create_service(
+            SetBool, 'route_follower/set_gpt_test_mode', self._on_gpt_test_mode)
         # recog_flag は値変化時のみ送るため、標準のVolatile QoSを使用する。
         self.pub_recog_flag = self.create_publisher(Int32, recog_flag_topic, self.qos_vol)
 
@@ -749,6 +752,12 @@ class RouteFollowerNode(Node):
         self._last_pub_stamp = stamp_msg
         self._last_pub_target_identity = target_identity
 
+    def _on_gpt_test_mode(self, request, response):
+        response.success, response.message = self.core.set_gpt_test_mode(request.data)
+        if response.success:
+            self.get_logger().info(response.message)
+        return response
+
     def _handle_state_publish(self, output):
         """FollowerState メッセージを生成・publish"""
         if output.state is None:
@@ -761,6 +770,7 @@ class RouteFollowerNode(Node):
         msg.manual_start_stamp = self._manual_start_stamp
         msg.route_version = int(state["route_version"])
         msg.state = str(state["status"])
+        msg.gpt_test_mode = bool(state.get('gpt_test_mode', False))
         msg.active_waypoint_index = int(state["active_waypoint_index"])
         msg.active_waypoint_label = str(state.get("active_waypoint_label", ""))
         msg.front_blocked = bool(state.get("front_blocked", False))

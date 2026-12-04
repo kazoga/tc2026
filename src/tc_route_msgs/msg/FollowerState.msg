@@ -12,6 +12,7 @@ std_msgs/Header header
 # 進捗情報
 int32 route_version              # ルートバージョン番号
 string state                     # FollowerStatus の名称
+bool gpt_test_mode               # 通常回避1回失敗で最終回復へ進む試験設定。ノード再起動でfalse。
 int32 active_waypoint_index      # 現在追従しているウェイポイントのインデックス
 string active_waypoint_label     # 現在追従しているウェイポイントのラベル
 

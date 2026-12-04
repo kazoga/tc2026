@@ -13,6 +13,10 @@
 - 明示的な経路封鎖では `/report_stuck` で新しい経路を待つ。回避失敗・再計画失敗・無応答・ヒント不足は不明として停止し、回数上限なく局所回避を再評価する。
 - `/follower_state` を制御周期で配信し、`/active_target` は表示用の目標として `resend_interval_sec` ごとに再送。
 
+GPTテストモードは `/route_follower/set_gpt_test_mode`（`std_srvs/SetBool`）で切り替え、
+実値を `/follower_state.gpt_test_mode` に配信する。通常回避1回失敗で最終回復へ進む試験用設定である。
+既定はOFF、ノード再起動で解除する。GUI操作は[robot_consoleの運用手順](../robot_console/README.md#gptテストモード)を参照する。
+
 ## 起動方法
 ```bash
 ros2 launch route_follower route_follower.launch.py \

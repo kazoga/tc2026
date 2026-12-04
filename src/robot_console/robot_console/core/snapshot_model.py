@@ -120,6 +120,7 @@ class FollowerView:
     """route_follower 由来の運行状態（Route/Followerカードのfollower部分）。"""
 
     state: str = 'unknown'
+    gpt_test_mode: Optional[bool] = None
     route_version: int = 0
     active_waypoint_index: int = 0
     active_waypoint_label: str = ''
@@ -323,6 +324,7 @@ class ConsoleSnapshot:
     icp_status: dict = field(default_factory=dict)
     voice_state: dict = field(default_factory=dict)
     route_resume: dict = field(default_factory=dict)
+    gpt_test_request: dict = field(default_factory=dict)
     task_a_recovery: dict = field(default_factory=dict)
     task_a_resume: dict = field(default_factory=dict)
     operation_state: OperationStateView = field(default_factory=OperationStateView)

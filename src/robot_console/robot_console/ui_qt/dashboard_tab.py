@@ -51,8 +51,8 @@ class DashboardTab(QtWidgets.QWidget):
         self.gnss_dropout_alert = QtWidgets.QLabel()
         self.gnss_dropout_alert.setWordWrap(True)
         outer = QtWidgets.QVBoxLayout(self)
-        outer.setContentsMargins(16, 12, 16, 12)
-        outer.setSpacing(10)
+        outer.setContentsMargins(16, 6, 16, 6)
+        outer.setSpacing(4)
         outer.addWidget(self.gnss_dropout_alert)
         outer.addWidget(self._phase_header_group)
 
@@ -132,6 +132,7 @@ class DashboardTab(QtWidgets.QWidget):
         self._top_event_label.setWordWrap(True)
         self._environment_label.setProperty('muted', True)
         layout = QtWidgets.QGridLayout(self._phase_header_group)
+        layout.setContentsMargins(9, 4, 9, 4)
         layout.addWidget(self._phase_label, 0, 0, 2, 1)
         layout.addWidget(self._environment_label, 0, 1)
         layout.addWidget(self._pause_reason_label, 0, 2)

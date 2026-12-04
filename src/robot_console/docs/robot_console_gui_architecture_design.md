@@ -210,6 +210,13 @@ RELIABLE / TRANSIENT_LOCALで購読し、`/resume_task_a_exit`（`tc_route_msgs/
 禁止する。成功または遅延成立後は、A失敗状態・新経路・出口位置のIDLEを同時に確認して
 別の開始操作を許可する。開始操作には既存の自己位置成立条件も適用する。
 
+GPTテスト切替は `route_follower/set_gpt_test_mode`（`std_srvs/SetBool`）を非同期で呼ぶ。
+応答期限は4秒、成功後の状態確認期限も4秒とする。確認中は開始要求を送らない。
+`FollowerView.gpt_test_mode` はfollower_stateの実際の値を保持し、未受信・フィールド欠落はNoneとする。
+`ConsoleSnapshot.gpt_test_request` は要求中・受付済み・説明を保持する。
+UIは要求値でモードを先取りせず、同じ設定値の新鮮なheartbeatで成立を確認する。
+モード表示をcoreで合成し、QtとHTMLで共有する。期限超過・拒否・切断時も最後の実値を保持する。
+
 ## 8. Snapshot / ViewModel 設計
 
 `ConsoleSnapshot` 1 個に表示用データをすべて載せ、Qt と HTML が同じものを参照する。

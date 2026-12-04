@@ -36,7 +36,7 @@ ros2 interface show tc_route_msgs/action/RequestAvoidanceAdvice
 | `TaskARecovery` | A退出後の再開点・経路世代・未達状態・停止確認状態。変更時にTRANSIENT_LOCALで配信。 | `route_manager`, `robot_console` |
 | `ManagerStatus` | FSM 状態と再計画判断 (`decision`) を通知。 | `route_manager`, `route_follower` |
 | `MissionInfo` | start/goal/チェックポイントの情報。 | `route_manager`, `robot_console` |
-| `FollowerState` | 同一周期の状態・経路世代・有効目標・開始受理時刻・滞留統計・採用中の障害物判断と待機残秒。 | `route_follower`, `robot_navigator`, 監視 UI |
+| `FollowerState` | 同一周期の状態・経路世代・有効目標・開始受理時刻・滞留統計・採用中の障害物判断と待機残秒・GPTテストモード実値。 | `route_follower`, `robot_navigator`, 監視 UI |
 | `ObstacleAvoidanceHint` | 前方閉塞・左右オフセットのヒント。 | `obstacle_monitor`, `robot_navigator`, `route_follower` |
 | `DriveModeStatus` | 自律/手動モード、入力鮮度、出力元、復帰待ち状態。 | `drive_mode_manager`, `robot_console` |
 | `ActiveTargetLlh` | 現在の目標のLLH表示情報。 | `geo_pose_converter`, `robot_console` |
