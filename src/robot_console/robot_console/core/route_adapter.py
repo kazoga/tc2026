@@ -145,6 +145,13 @@ def follower_view_from_msg(msg: Any) -> FollowerView:
         front_clearance_m=float(msg.front_clearance_m),
         left_offset_m=float(msg.left_offset_m),
         right_offset_m=float(msg.right_offset_m),
+        obstacle_class=str(getattr(msg, 'obstacle_class', '')),
+        obstacle_confidence=float(getattr(msg, 'obstacle_confidence', -1.0)),
+        obstacle_rationale=str(getattr(msg, 'obstacle_rationale', '')),
+        obstacle_phase=str(getattr(msg, 'obstacle_phase', 'none')),
+        obstacle_wait_remaining_sec=float(getattr(msg, 'obstacle_wait_remaining_sec', -1.0)),
+        obstacle_stop_elapsed_sec=float(getattr(msg, 'obstacle_stop_elapsed_sec', 0.0)),
+        obstacle_signal_queue=bool(getattr(msg, 'obstacle_signal_queue', False)),
     )
 
 

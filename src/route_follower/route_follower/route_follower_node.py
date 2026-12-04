@@ -562,6 +562,7 @@ class RouteFollowerNode(Node):
             obstacle_class=str(advice.obstacle_class),
             request_id=str(advice.request_id),
             signal_wait_queue=bool(advice.signal_wait_queue),
+            rationale=str(advice.rationale),
         )
 
     def _store_advice_result(self, decision: Optional[AdviceDecision],
@@ -707,6 +708,13 @@ class RouteFollowerNode(Node):
         msg.right_offset_m = float(state.get("right_offset_m", 0.0))
         msg.avoidance_attempt_count = min(int(state["avoid_count"]), (1 << 31) - 1)
         msg.last_stagnation_reason = str(state["reason"])
+        msg.obstacle_class = str(state.get('obstacle_class', ''))
+        msg.obstacle_confidence = float(state.get('obstacle_confidence', -1.0))
+        msg.obstacle_rationale = str(state.get('obstacle_rationale', ''))
+        msg.obstacle_phase = str(state.get('obstacle_phase', 'none'))
+        msg.obstacle_wait_remaining_sec = float(state.get('obstacle_wait_remaining_sec', -1.0))
+        msg.obstacle_stop_elapsed_sec = float(state.get('obstacle_stop_elapsed_sec', 0.0))
+        msg.obstacle_signal_queue = bool(state.get('obstacle_signal_queue', False))
         msg.segment_length_m = float(state.get("segment_length_m", 0.0))
         msg.active_target_distance_m = float(self._compute_active_target_distance(output))
         msg.target_valid = (

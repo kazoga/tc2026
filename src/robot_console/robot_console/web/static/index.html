@@ -24,6 +24,12 @@
   <div id="gnss-dropout-alert" role="alert" hidden></div>
   <section id="summary" class="panel">
     <h2>状態サマリ</h2>
+    <div id="driving-status" class="driving-status" data-tone="neutral" role="status" aria-live="polite">
+      <h3 id="driving-headline">走行状況を受信待ち</h3>
+      <p id="driving-recognition">障害物の認識：未受信</p>
+      <p id="driving-timing"></p>
+      <p id="driving-detail"></p>
+    </div>
     <dl id="summary-fields" class="fields"></dl>
   </section>
 

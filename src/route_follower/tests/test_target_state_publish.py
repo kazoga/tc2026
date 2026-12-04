@@ -113,6 +113,21 @@ def test_unlimited_internal_attempt_count_cannot_overflow_state_message():
     assert states[-1].avoidance_attempt_count == (1 << 31) - 1
 
 
+def test_recognition_and_deadline_are_published_with_current_state_and_route():
+    node, _, _, states, _ = publisher()
+    result = output('WAITING_OBSTACLE')
+    result.state.update(obstacle_class='person', obstacle_confidence=.9,
+                        obstacle_rationale='歩行者を確認', obstacle_phase='waiting',
+                        obstacle_wait_remaining_sec=13.2, obstacle_stop_elapsed_sec=6.8,
+                        obstacle_signal_queue=False)
+    publish(node, result)
+    message = states[-1]
+    assert message.route_version == 7 and message.state == 'WAITING_OBSTACLE'
+    assert message.obstacle_class == 'person' and message.obstacle_rationale == '歩行者を確認'
+    assert message.obstacle_wait_remaining_sec == pytest.approx(13.2)
+    assert not message.target_valid
+
+
 def test_manual_start_reissues_same_target_with_new_directive_stamp():
     node, clock, targets, states, controls = publisher()
     publish(node, output())

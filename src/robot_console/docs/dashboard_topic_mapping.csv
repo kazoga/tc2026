@@ -29,3 +29,4 @@ A退出後再開,出口設定,/resume_task_a_exit,tc_route_msgs/srv/SelectRouteS
 ログ記録,ルート採取,/route_survey/status・/route_survey/command,std_msgs/msg/String.msg,data,JSON状態と開始・終了保存のコマンド。3秒途絶で未接続
 ログ記録,ROSBAG保存,ROSトピック操作なし,core/bag_recorder.py,start / stop,記録用子プロセスと保存完了を管理
 音声案内,状態・テスト・番号設定,/robot_voice/status・/robot_voice/command,std_msgs/msg/String.msg,data,JSON状態と音声テスト・番号ON/OFF。3秒途絶で未接続
+走行操作,走行状況・障害物判断,/follower_state,tc_route_msgs/msg/FollowerState.msg,obstacle_class / obstacle_confidence / obstacle_rationale / obstacle_phase / obstacle_wait_remaining_sec / obstacle_signal_queue,同一世代の採用中の判断を大きな文字と色で表示

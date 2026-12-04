@@ -96,6 +96,7 @@ class AdviceDecision:
     obstacle_class: str = ""
     request_id: str = ""
     signal_wait_queue: bool = False
+    rationale: str = ''
 
 
 @dataclass
@@ -259,6 +260,8 @@ class FollowerCore:
         self._advice_failure_reason: str = ""
         self._advice_episode_done = False
         self._advice_queue_actor = False
+        self._obstacle_observation = ('', -1.0, '')
+        self._obstacle_observation_context = None
         # 呼び出しの抑制に使う履歴
         self._advice_call_times: Deque[float] = deque()
         self._advice_call_total: int = 0
@@ -538,6 +541,8 @@ class FollowerCore:
         self._advice_stop_since = None
         self._advice_episode_done = False
         self._advice_queue_actor = False
+        self._obstacle_observation = ('', -1.0, '')
+        self._obstacle_observation_context = None
         self._advice_failure_reason = ''
         self.obstacle_wait_until = None
         self.last_stagnation_reason = ""
@@ -1008,6 +1013,12 @@ class FollowerCore:
         self._advice_result = decision
         self._advice_result_index = self.index if decision is not None else -1
         self._advice_result_version = self.route_version if decision is not None else -1
+        self._obstacle_observation_context = (self.route_version, self.index)
+        if decision is not None and math.isfinite(decision.confidence) and decision.confidence >= .5:
+            self._obstacle_observation = (decision.obstacle_class or 'unknown',
+                                          min(1.0, decision.confidence), decision.rationale[:500])
+        else:
+            self._obstacle_observation = ('unknown', -1.0, reason or 'low_confidence')
         if decision is None:
             self.log(f"[FollowerCore] AI advice unavailable: {reason}")
         else:
@@ -1087,6 +1098,8 @@ class FollowerCore:
         if fresh and fb_major and self._is_currently_stopped():
             if self._advice_stop_since is None:
                 self._advice_stop_since = time.time()
+                self._obstacle_observation = ('', -1.0, '')
+                self._obstacle_observation_context = (self.route_version, self.index)
             return
         # 判定待ち中のオドメトリ途絶で期限を延長しない。通常走行で動き出したら
         # 次の停止は別の場面とし、過去の応答を取り消す。
@@ -1161,6 +1174,9 @@ class FollowerCore:
                        or (not self._advice_inflight and not self._advice_cooldown_elapsed(now)))
         expired = self._advice_inflight and self._advice_wait_elapsed()
         if decision is not None or unavailable or expired:
+            if expired:
+                self._obstacle_observation = ('unknown', -1.0, 'timeout')
+                self._obstacle_observation_context = (self.route_version, self.index)
             self._discard_advice()
             return self._enter_waiting_obstacle(decision or AdviceDecision(obstacle_class='unknown'))
         self.status = FollowerStatus.STAGNATION_DETECTED
@@ -1287,6 +1303,9 @@ class FollowerCore:
                                    time.time() if self._is_currently_stopped() else None)
         self._advice_episode_done = True
         self._advice_failure_reason = ''
+        if not self._advice_queue_actor:
+            self._obstacle_observation = ('unknown', -1.0, reason)
+            self._obstacle_observation_context = (self.route_version, self.index)
         self.obstacle_wait_until = None
         self.stagnation_hold_start = None
         self._obstacle_retry_pending = True
@@ -1631,7 +1650,59 @@ class FollowerCore:
             "left_offset_m": float(self._hint_left_offset_median),
             "right_offset_m": float(self._hint_right_offset_median),
             "front_clearance_m": float(self._hint_front_clearance_latest),
+            **self._obstacle_display_state(),
         }
+
+    def _obstacle_display_state(self) -> dict:
+        """採用中の分類と実際の制御状態を同一heartbeatに載せる。表示は制御判断に使わない。"""
+        now = time.time()
+        started = (self._reroute_stop_since if self.status == FollowerStatus.WAITING_REROUTE
+                   else self._advice_stop_since)
+        queue = math.isfinite(self._signal_queue_stop_ahead_distance())
+        remaining = -1.0
+        if started is not None:
+            deadline = self.obstacle_wait_until
+            if deadline is None:
+                deadline = started + (self.signal_queue_wait_sec if queue else self.max_obstacle_wait_sec)
+            remaining = max(0.0, deadline-now)
+        phase = 'none'
+        if self.status == FollowerStatus.AVOIDING and self.avoid_active:
+            phase = 'avoiding'
+        elif self.status == FollowerStatus.WAITING_REROUTE:
+            phase = 'replanning'
+            if self.reroute_wait_deadline is not None:
+                remaining = max(0.0, self.reroute_wait_deadline-now)
+        elif self._obstacle_retry_pending:
+            if queue and self._advice_queue_actor and remaining == 0.0:
+                phase = 'queue_hold'
+            elif not self._advice_hint_fresh() or not self._get_hint_snapshot()[3]:
+                phase = 'sensor_wait'
+            elif self.last_stagnation_reason == 'no_space':
+                phase = 'no_space'
+            else:
+                phase = 'retry_wait'
+        elif self.status == FollowerStatus.STAGNATION_DETECTED:
+            phase = 'classifying'
+            if started is not None:
+                remaining = max(0.0, started+self.advice_wait_limit_sec-now)
+        elif self.status == FollowerStatus.WAITING_OBSTACLE:
+            phase = 'queue_hold' if self.last_stagnation_reason == 'signal_queue_blocked' else 'waiting'
+        elif self.last_stagnation_reason == 'no_space' and self.status == FollowerStatus.RUNNING:
+            phase = 'no_space'
+        observed = self._obstacle_observation
+        if self._obstacle_observation_context != (self.route_version, self.index) or phase == 'none':
+            observed = ('', -1.0, '')
+        if phase in ('waiting', 'retry_wait', 'sensor_wait', 'no_space') and not observed[0]:
+            observed = ('unknown', -1.0, self._advice_failure_reason or self.last_stagnation_reason)
+        if phase == 'queue_hold':
+            remaining = -1.0
+        if phase == 'none':
+            remaining = -1.0
+        return {'obstacle_class': observed[0], 'obstacle_confidence': observed[1],
+                'obstacle_rationale': observed[2], 'obstacle_phase': phase,
+                'obstacle_wait_remaining_sec': remaining,
+                'obstacle_stop_elapsed_sec': max(0.0, now-started) if started is not None else 0.0,
+                'obstacle_signal_queue': queue and phase != 'none'}
 
     def get_current_waypoint_label(self) -> str:
         """現在追従中のウェイポイントラベルを返す。"""

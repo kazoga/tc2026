@@ -132,7 +132,7 @@ def test_phase_is_paused_with_reason_while_follower_waits_for_a_moving_obstacle(
     )
 
     assert state.phase == PHASE_PAUSED
-    assert '移動障害' in state.pause_reason
+    assert '障害物' in state.pause_reason
 
 
 def test_phase_is_paused_while_route_manager_is_holding():

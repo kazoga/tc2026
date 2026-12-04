@@ -28,6 +28,7 @@ from .widgets.status_card import StatusCard, set_label_color
 from .widgets.bag_card import LABELS as BAG_LABELS
 from .widgets.layout import make_scrollable
 from .widgets.typography import PHASE_STATUS_FONT_POINT_SIZE
+from .widgets.driving_status_card import DrivingStatusCard
 
 
 class DashboardTab(QtWidgets.QWidget):
@@ -43,6 +44,7 @@ class DashboardTab(QtWidgets.QWidget):
         self.gps_pose_card = self._build_gps_pose_card()
         self.event_banner_card = EventBannerCard()
         self.manual_ops_card = ManualOpsCard()
+        self.driving_status_card = DrivingStatusCard()
         self.node_health_card = NodeHealthCard()
         self.manual_input_card = ManualInputCard()
         # 操作と主要状態は常設し、詳細診断・試験入力は右側で切り替える。
@@ -92,7 +94,12 @@ class DashboardTab(QtWidgets.QWidget):
         body = QtWidgets.QHBoxLayout()
         self.manual_ops_card.setMinimumWidth(410)
         body.addWidget(self.manual_ops_card, 2)
-        body.addWidget(self.detail_tabs, 3)
+        status_column = QtWidgets.QVBoxLayout()
+        status_column.addWidget(self.driving_status_card)
+        self.detail_tabs.setMinimumHeight(80)
+        self.detail_tabs.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Ignored)
+        status_column.addWidget(self.detail_tabs, 1)
+        body.addLayout(status_column, 3)
         outer.addLayout(body, 1)
 
         self.update_snapshot(ConsoleSnapshot())
@@ -188,6 +195,7 @@ class DashboardTab(QtWidgets.QWidget):
         self._update_gps_pose_card(snapshot)
         self.event_banner_card.update_snapshot(snapshot.event_banners)
         self.manual_ops_card.update_snapshot(snapshot.manual_controls)
+        self.driving_status_card.update_snapshot(snapshot)
         self.manual_input_card.update_snapshot(snapshot.manual_controls)
         self.manual_ops_card.update_localization_check(snapshot)
         self.manual_ops_card.update_task_a_recovery(snapshot)

@@ -280,6 +280,7 @@ function renderGnssDropout(state, connectionLost = false) {
 }
 
 function renderSummary(snapshot) {
+  renderDrivingStatus(snapshot.driving_status);
   const fields = document.getElementById('summary-fields');
   fields.innerHTML = '';
   appendField(fields, '運行フェーズ', snapshot.operation.phase);
@@ -313,6 +314,20 @@ function renderSummary(snapshot) {
       `${formatNumber(drive.cmd_vel_angular_dps, 1, ' deg/s')} (${drive.cmd_vel_freshness})`,
   );
   appendField(fields, 'localization source', snapshot.localization.source);
+}
+
+function renderDrivingStatus(status, lost = false) {
+  const card = document.getElementById('driving-status');
+  if (!card) return;
+  const value = lost ? {headline: '走行情報が途絶えています', recognition: '障害物の認識：現在の状態は未確認',
+    timing: '', detail: '新しい走行状態の受信を待っています。', tone: 'danger'} : status;
+  if (!value) return;
+  card.dataset.tone = value.tone;
+  for (const key of ['headline', 'recognition', 'timing', 'detail']) {
+    const label = document.getElementById(`driving-${key}`);
+    label.textContent = value[key] || '';
+    label.hidden = !value[key];
+  }
 }
 
 function renderEvents(events) {
@@ -492,6 +507,7 @@ function renderFreshnessIndicator() {
   }
 
   const elapsedSec = (Date.now() - lastSnapshotSuccessAt) / 1000;
+  if (elapsedSec > 3) renderDrivingStatus(null, true);
   indicator.textContent =
     `${formatTimestamp(new Date(lastSnapshotSuccessAt))} (応答${elapsedSec.toFixed(1)}s)`;
 }
@@ -534,6 +550,7 @@ async function pollSnapshot() {
     lastSnapshotErrorText = '';
   } catch (error) {
     renderGnssDropout(null, true);
+    renderDrivingStatus(null, true);
     snapshotFailureCount += 1;
     lastSnapshotErrorText = `${error.name}: ${error.message}`;
     console.error('snapshotの取得または描画に失敗しました', error);

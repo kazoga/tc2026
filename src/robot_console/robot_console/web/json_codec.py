@@ -9,10 +9,12 @@ HTML UIは観測専用であるため、操作系の状態（`ManualControlsView
 from __future__ import annotations
 
 from datetime import datetime
+from dataclasses import asdict
 from typing import Any, Dict, List, Optional
 
 from ..core.event_priority import sort_by_priority
 from ..core.gnss_display import gnss_rows
+from ..core.driving_status import driving_status
 from ..core.route_adapter import traveled_waypoint_count
 from ..core.snapshot_model import (
     ConsoleSnapshot,
@@ -97,6 +99,7 @@ def build_snapshot_payload(snapshot: ConsoleSnapshot) -> Dict[str, Any]:
 
     return {
         'timestamp': _iso(snapshot.timestamp),
+        'driving_status': asdict(driving_status(snapshot)),
         'operation': {
             'environment': operation.environment,
             'drive_mode': operation.drive_mode,
@@ -161,6 +164,12 @@ def build_snapshot_payload(snapshot: ConsoleSnapshot) -> Dict[str, Any]:
         },
         'follower': {
             'state': follower.state,
+            'obstacle_class': follower.obstacle_class,
+            'obstacle_phase': follower.obstacle_phase,
+            'obstacle_confidence': follower.obstacle_confidence,
+            'obstacle_wait_remaining_sec': follower.obstacle_wait_remaining_sec,
+            'obstacle_signal_queue': follower.obstacle_signal_queue,
+            'freshness': follower.freshness.value,
             'active_waypoint_index': follower.active_waypoint_index,
             'active_waypoint_label': follower.active_waypoint_label,
         },

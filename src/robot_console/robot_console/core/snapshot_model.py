@@ -131,6 +131,14 @@ class FollowerView:
     right_offset_m: float = 0.0
     signal_stop_active: bool = False
     line_stop_active: bool = False
+    obstacle_class: str = ''
+    obstacle_confidence: float = -1.0
+    obstacle_rationale: str = ''
+    obstacle_phase: str = 'none'
+    obstacle_wait_remaining_sec: float = -1.0
+    obstacle_stop_elapsed_sec: float = 0.0
+    obstacle_signal_queue: bool = False
+    freshness: FreshnessLevel = FreshnessLevel.UNKNOWN
     updated_at: Optional[datetime] = None
 
 

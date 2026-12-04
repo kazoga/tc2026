@@ -29,6 +29,15 @@ float32 front_clearance_m        # ObstacleAvoidanceHint から得た前方余�
 float32 left_offset_m            # ObstacleAvoidanceHint サンプルの左オフセット中央値 [m]
 float32 right_offset_m           # ObstacleAvoidanceHint サンプルの右オフセット中央値 [m]
 
+# 同じ周期・経路世代における障害物判断。空のclassは現在の判定対象がないことを表す。
+string obstacle_class           # cone/pole/grass/fixed/robot/person/unknown
+float32 obstacle_confidence     # モデルの自己申告。未取得は-1
+string obstacle_rationale       # 分類の理由、または判定不能の理由
+string obstacle_phase           # none/classifying/waiting/avoiding/retry_wait/sensor_wait/no_space/queue_hold/replanning
+float32 obstacle_wait_remaining_sec  # 次の判断までの秒数。期限なし・対象外は-1
+float32 obstacle_stop_elapsed_sec
+bool obstacle_signal_queue
+
 # 同一周期の状態・経路世代と対応する走行目標。
 # target_validはRUNNING/AVOIDING/ALIGNING_STOPで目標を持つ場合だけtrue。
 # ALIGNING_STOPは停止点の方位合わせであり、目標XYへ向かう並進は禁止。

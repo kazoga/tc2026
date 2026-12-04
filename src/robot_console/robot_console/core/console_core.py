@@ -1114,7 +1114,7 @@ class ConsoleCore:
             localization_state=localization_state,
             route_state=route_state,
             target_state=target_state,
-            follower_state=follower_state,
+            follower_state=replace(follower_state, freshness=self.freshness.evaluate('follower_state', now=now)),
             obstacle_state=obstacle_state,
             drive_mode_state=drive_mode_state,
             sensor_panels=sensor_panels,

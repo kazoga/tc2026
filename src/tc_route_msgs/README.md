@@ -36,7 +36,7 @@ ros2 interface show tc_route_msgs/action/RequestAvoidanceAdvice
 | `TaskARecovery` | A退出後の再開点・経路世代・未達状態・停止確認状態。変更時にTRANSIENT_LOCALで配信。 | `route_manager`, `robot_console` |
 | `ManagerStatus` | FSM 状態と再計画判断 (`decision`) を通知。 | `route_manager`, `route_follower` |
 | `MissionInfo` | start/goal/チェックポイントの情報。 | `route_manager`, `robot_console` |
-| `FollowerState` | 同一周期の状態・経路世代・有効目標・開始受理時刻と滞留統計。 | `route_follower`, `robot_navigator`, 監視 UI |
+| `FollowerState` | 同一周期の状態・経路世代・有効目標・開始受理時刻・滞留統計・採用中の障害物判断と待機残秒。 | `route_follower`, `robot_navigator`, 監視 UI |
 | `ObstacleAvoidanceHint` | 前方閉塞・左右オフセットのヒント。 | `obstacle_monitor`, `robot_navigator`, `route_follower` |
 | `DriveModeStatus` | 自律/手動モード、入力鮮度、出力元、復帰待ち状態。 | `drive_mode_manager`, `robot_console` |
 | `ActiveTargetLlh` | 現在の目標のLLH表示情報。 | `geo_pose_converter`, `robot_console` |
@@ -91,6 +91,12 @@ ros2 interface show tc_route_msgs/action/RequestAvoidanceAdvice
 followerの受信・発行期限切れを示す `follower_timeout` とする。
 `waiting_input` には非走行状態、世代不一致、明示再開待ち `manual_resume_required` などを通知する。
 速度はnavigatorが出した指令であり、最終mux出力や実測車輪速度ではない。
+
+`FollowerState`のobstacle_class・obstacle_confidence・obstacle_rationaleは採用中の認識、
+obstacle_phaseは判定・待機・回避・再試行などの段階、obstacle_signal_queueは待機列区間を表す。
+obstacle_wait_remaining_secは次の判断までの秒数で、期限なし・対象外は-1、
+obstacle_stop_elapsed_secは同じ停止確認からの経過秒数である。分類対象なしは空のclassとnoneのphase、
+確信度未取得は-1とする。確信度はモデルの自己申告である。これらは表示用であり走行認可に使わない。
 
 `FollowerState` はnavigatorの走行目標を認可する制御入力である。`header.stamp` は各周期の
 発行時刻、`target.header.stamp` は目標指令の発行時刻であり、同じ目標の継続中は後者を保つ。
