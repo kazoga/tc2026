@@ -59,6 +59,7 @@ class SectionGate:
     def __init__(self, start_index: int) -> None:
         self._start_index = start_index
         self._active = False
+        self._disarmed = False
         self.last_label = ''
 
     @property
@@ -73,7 +74,7 @@ class SectionGate:
         """目標ラベルで状態を更新する. 区間へ入った更新のときだけ True を返す."""
         self.last_label = label
         match = WP_LABEL_PATTERN.match(label or '')
-        if self._active or match is None or int(match.group(1)) < self._start_index:
+        if self._disarmed or self._active or match is None or int(match.group(1)) < self._start_index:
             return False
         self._active = True
         return True
@@ -81,6 +82,7 @@ class SectionGate:
     def force(self, active: bool) -> None:
         """操作者の指示で状態を変える."""
         self._active = active
+        self._disarmed = not active
 
 
 def is_target_event(event: PassingEvent, avoiding_side: Optional[str],
@@ -275,7 +277,8 @@ def parse_response(text: str, event_ids: Sequence[str]) -> Dict[str, Judgement]:
         return {}
     result = {}
     for item in payload['events']:
-        if not isinstance(item, dict) or item.get('id') not in event_ids:
+        if (not isinstance(item, dict) or item.get('id') not in event_ids
+                or not isinstance(item.get('is_robot'), bool)):
             continue
         number = item.get('number')
         if number is not None:

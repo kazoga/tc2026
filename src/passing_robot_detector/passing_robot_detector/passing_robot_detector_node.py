@@ -145,7 +145,7 @@ class DisplayWindow:
             self._status = status
             if number is not None:
                 self._number = number
-            if sheet is not None:
+            if sheet is not None or number == '':
                 self._sheet = sheet
 
     def compose(self) -> np.ndarray:
@@ -236,7 +236,7 @@ class PassingRobotDetectorNode(Node):
         self._workspace_root = (Path(root) if root else
                                 Path(tempfile.gettempdir()) / 'passing_robot_detector')
         self._workspace_root.mkdir(parents=True, exist_ok=True)
-        self._max_batch = int(self.get_parameter('max_events_per_request').value)
+        self._max_batch = max(1, int(self.get_parameter('max_events_per_request').value))
         self._min_confidence = float(self.get_parameter('min_robot_confidence').value)
         self._speech_repeat = int(self.get_parameter('speech_repeat').value)
 
@@ -245,7 +245,8 @@ class PassingRobotDetectorNode(Node):
         self._avoidance: Deque[Tuple[float, str, str]] = deque(maxlen=400)
         self._pending: List[PassingEvent] = []
         self._ready: List[Tuple[PassingEvent, Dict[str, object]]] = []
-        self._judgements: Dict[str, Judgement] = {}
+        self._judgements: Dict[str, Optional[Judgement]] = {}
+        self._judgement_blocked = False
         self._invocation: Optional[CliInvocation] = None
         self._in_flight: List[Tuple[PassingEvent, Dict[str, object]]] = []
         self._plan: List[CliBackend] = []
@@ -359,6 +360,7 @@ class PassingRobotDetectorNode(Node):
             self.get_logger().info('操作者の指示で評価区間内として扱います')
         elif command == 'disarm':
             self._gate.force(False)
+            self._clear_judging()
             self.get_logger().info('操作者の指示で評価区間外として扱います')
         elif command == 'test_voice' and self._speech is not None:
             self._speech.say(speech_text('123'))
@@ -369,11 +371,21 @@ class PassingRobotDetectorNode(Node):
 
     def _reset_report(self) -> None:
         self._reported = None
-        self._pending = []
-        self._ready = []
-        self._judgements = {}
-        self._detector.reset()
+        self._judgement_blocked = False
+        self._clear_judging()
         self._display.update('active', number='')
+
+    def _clear_judging(self) -> None:
+        invocation, self._invocation = self._invocation, None
+        if invocation is not None:
+            invocation.cancel()
+        self._pending.clear()
+        self._ready.clear()
+        self._judgements.clear()
+        self._in_flight.clear()
+        self._request_files.clear()
+        self._request_listing.clear()
+        self._detector.reset()
 
     def _on_scan(self, msg: LaserScan) -> None:
         stamp = _stamp(msg.header)
@@ -394,9 +406,11 @@ class PassingRobotDetectorNode(Node):
     # ------------------------------------------------------------------ 判定
     def _on_event(self, event: PassingEvent) -> None:
         avoiding = self._avoiding_side(event.stamp)
-        target = (self._gate.active and self._reported is None and is_target_event(
-            event, avoiding if self.get_parameter('include_avoidance_overtake').value else None,
-            float(self.get_parameter('overtake_max_lateral_m').value)))
+        target = (
+            self._gate.active and self._reported is None and not self._judgement_blocked
+            and is_target_event(
+                event, avoiding if self.get_parameter('include_avoidance_overtake').value else None,
+                float(self.get_parameter('overtake_max_lateral_m').value)))
         record = dict(type='detected', event_id=event.event_id, kind=event.kind,
                       side=event.side, lateral_m=round(event.lateral_m, 2),
                       object_speed_mps=round(event.object_speed_mps, 2),
@@ -423,11 +437,41 @@ class PassingRobotDetectorNode(Node):
                 still.append(event)
         self._pending = still
         self._poll_invocation()
-        if self._invocation is None and self._ready and self._reported is None:
-            self._ready.sort(key=lambda item: item[0].stamp)
-            batch, self._ready = self._ready[:self._max_batch], self._ready[self._max_batch:]
-            self._start_request(batch)
+        if (self._invocation is None and self._gate.active and self._reported is None
+                and not self._judgement_blocked):
+            self._advance_judging()
         self._display.update(self._state_label())
+
+    def _advance_judging(self) -> None:
+        """先行候補の画像と判定がそろってから、通過時刻順に報告を確定する."""
+        self._ready.sort(key=lambda item: item[0].stamp)
+        pending_stamp = min((event.stamp for event in self._pending), default=math.inf)
+        while self._ready and self._ready[0][0].stamp < pending_stamp:
+            event, data = self._ready[0]
+            if event.event_id not in self._judgements:
+                batch = []
+                for item in self._ready:
+                    candidate = item[0]
+                    if (len(batch) >= self._max_batch or candidate.stamp >= pending_stamp
+                            or candidate.event_id in self._judgements):
+                        break
+                    batch.append(item)
+                del self._ready[:len(batch)]
+                self._start_request(batch)
+                return
+            self._ready.pop(0)
+            judgement = self._judgements.pop(event.event_id)
+            if judgement is None:
+                self._judgement_blocked = True
+                self._pending.clear()
+                self._ready.clear()
+                self._judgements.clear()
+                self.get_logger().error(
+                    f'先行候補 {event.event_id} は判定不能です。reset まで報告を保留します')
+                return
+            if choose_report([event], {event.event_id: judgement}, self._min_confidence):
+                self._report(event, judgement, data['frames'])
+                return
 
     def _collect_frames(self, event: PassingEvent) -> Dict[str, object]:
         """候補の画像を選び、物体の方位と距離を添えて返す."""
@@ -464,6 +508,9 @@ class PassingRobotDetectorNode(Node):
         for event, data in batch:
             listing[event.event_id] = []
             frames = data['frames']
+            if not frames:
+                self._judgements[event.event_id] = None
+                continue
             # 拡大画像は物体が近い 2 枚だけ作る。画像が多いほど AI の応答が遅くなるため。
             nearest = sorted(frames, key=lambda f: f[4] if f[4] is not None else math.inf)[:2]
             for stamp, offset, image, column, distance in frames:
@@ -494,30 +541,43 @@ class PassingRobotDetectorNode(Node):
         self._request_listing = listing
         self._plan = self._selector.plan(self._cli_max_attempts)
         self._attempt = 0
-        if not self._plan:
+        if not self._plan or not self._unjudged_events():
             self.get_logger().error(
-                f'AI 判定の CLI が無いため、候補 {", ".join(e.event_id for e, _ in batch)} '
-                'を見送ります')
+                f'候補 {", ".join(e.event_id for e, _ in batch)} の画像または判定手段がありません')
+            self._finish_batch()
             return
         self._start_attempt()
+
+    def _unjudged_events(self) -> List[PassingEvent]:
+        return [event for event, _ in self._in_flight if event.event_id not in self._judgements]
+
+    def _finish_batch(self) -> None:
+        for event in self._unjudged_events():
+            self._judgements[event.event_id] = None
+        self._ready.extend(self._in_flight)
+        self._in_flight = []
+        self._request_files.clear()
+        self._request_listing.clear()
 
     def _start_attempt(self) -> None:
         """判定の計画のうち、次の CLI を起動する."""
         backend = self._plan[self._attempt]
         self._attempt += 1
-        events = [event for event, _ in self._in_flight]
+        events = self._unjudged_events()
+        files = {name: self._request_files[name] for event in events
+                 for name, _ in self._request_listing[event.event_id]}
         request_id = time.strftime('%Y%m%d_%H%M%S_') + uuid.uuid4().hex[:6]
         workspace = self._workspace_root / request_id
         prompt = build_prompt(events, self._request_listing, backend.attach_images)
-        command = backend.build(prompt, [str(workspace / name) for name in self._request_files])
+        command = backend.build(prompt, [str(workspace / name) for name in files])
         runner = CliRunner(CliConfig(command=command, timeout_sec=self._cli_timeout,
                                      workspace_root=self._workspace_root))
         self._backend = backend
-        self._invocation = runner.start(prompt, files=self._request_files,
+        self._invocation = runner.start(prompt, files=files,
                                         request_id=request_id)
         self.get_logger().info(
             f'AI 判定を要求しました（{", ".join(e.event_id for e in events)}、'
-            f'{backend.name}、画像{len(self._request_files)}枚、'
+            f'{backend.name}、画像{len(files)}枚、'
             f'試行{self._attempt}/{len(self._plan)}、作業 {workspace}）')
 
     def _poll_invocation(self) -> None:
@@ -525,26 +585,14 @@ class PassingRobotDetectorNode(Node):
         if invocation is None or not invocation.finished:
             return
         self._invocation = None
-        batch = self._in_flight
-        events = [event for event, _ in batch]
+        events = self._unjudged_events()
         result = invocation.result
         judgements = (parse_response(result.stdout, [e.event_id for e in events])
                       if result.status == STATUS_DONE else {})
         (invocation.workspace / 'response.txt').write_text(
             f'status={result.status} elapsed={result.elapsed_s:.1f}s\n--- stdout\n'
             f'{result.stdout}\n--- stderr\n{result.stderr}', encoding='utf-8')
-        self._selector.report(self._backend, bool(judgements))
-        if not judgements:
-            if self._attempt < len(self._plan) and self._reported is None:
-                self.get_logger().warn(
-                    f'AI 判定に失敗しました（{self._backend.name}、{result.status}、'
-                    f'{result.elapsed_s:.1f}s）。{self._plan[self._attempt].name} で再試行します')
-                self._start_attempt()
-            else:
-                self.get_logger().error(
-                    f'AI 判定に失敗しました（{result.status}）。候補 '
-                    f'{", ".join(e.event_id for e in events)} を見送ります')
-            return
+        self._selector.report(self._backend, len(judgements) == len(events))
         for event in events:
             judgement = judgements.get(event.event_id)
             if judgement is None:
@@ -560,15 +608,21 @@ class PassingRobotDetectorNode(Node):
                           number_confidence=judgement.number_confidence,
                           note=judgement.note, elapsed_s=round(result.elapsed_s, 1))
             self._events_pub.publish(String(data=json.dumps(record, ensure_ascii=False)))
-        chosen = choose_report(events, self._judgements, self._min_confidence)
-        if chosen is not None and self._reported is None:
-            frames = next(data for event, data in batch if event is chosen[0])['frames']
-            self._report(chosen[0], chosen[1], frames)
+        missing = self._unjudged_events()
+        if missing and self._attempt < len(self._plan):
+            self.get_logger().warn(
+                f'候補 {", ".join(e.event_id for e in missing)} の判定がありません'
+                f'（{self._backend.name}、{result.status}、{result.elapsed_s:.1f}s）。'
+                f'{self._plan[self._attempt].name} で再試行します')
+            self._start_attempt()
+            return
+        self._finish_batch()
 
     def _report(self, event: PassingEvent, judgement: Judgement, frames: list) -> None:
         self._reported = (event, judgement)
         self._pending = []
         self._ready = []
+        self._judgements.clear()
         number = judgement.number or '???'
         sheet = None
         if frames:
@@ -604,6 +658,8 @@ class PassingRobotDetectorNode(Node):
             return STATE_REPORTED
         if not self._gate.active:
             return STATE_WAITING_SECTION
+        if self._judgement_blocked:
+            return 'judgement_blocked'
         busy = ' (AI judging)' if self._invocation is not None else ''
         return STATE_ACTIVE + busy
 

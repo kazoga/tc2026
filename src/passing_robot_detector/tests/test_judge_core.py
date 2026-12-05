@@ -25,6 +25,16 @@ def test_section_gate_latches_after_start_index() -> None:
     assert gate.active
 
 
+def test_disarm_persists_until_armed() -> None:
+    gate = SectionGate(1150)
+    assert gate.update('WP1150')
+    gate.force(False)
+    assert not gate.update('WP1151')
+    assert not gate.active
+    gate.force(True)
+    assert gate.active
+
+
 def test_oncoming_and_overtaken_are_always_targets() -> None:
     assert is_target_event(make_event(kind=KIND_ONCOMING), None, 1.5)
     assert is_target_event(make_event(kind=KIND_OVERTAKEN), None, 1.5)
@@ -95,9 +105,7 @@ def test_parse_response_rejects_invalid() -> None:
     assert parse_response('ロボットは見えません', ['e001']) == {}
     result = parse_response('{"events": [{"id": "e001", "is_robot": "yes", '
                             '"confidence": "high"}]}', ['e001'])
-    assert result['e001'].is_robot is False
-    assert result['e001'].confidence == 0.0
-    assert result['e001'].number_confidence == 0.0
+    assert result == {}
 
 
 def test_choose_report_picks_earliest_confident_robot() -> None:
