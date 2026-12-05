@@ -99,6 +99,10 @@ class Localizer(Node):
         self.future = None
         self.odoms, self.clouds, self.fixes, self.statuses = {}, {}, {}, {}
         self.latest = None
+        self.wheel_twist = None
+        self.rtk_stamp = None
+        self.estimate_stamp = None
+        self.estimate_source = 'NONE'
         self.manual_initialization = False
         self.pending_seed_raw = None
         self.pending_seed = None
@@ -111,6 +115,8 @@ class Localizer(Node):
         self.status_pub = self.create_publisher(String, '/localization/icp_status', 1)
         self.tf = TransformBroadcaster(self) if values['publish_base_tf'] else None
         self.create_subscription(Odometry, '/lio/odometry_raw', self.on_lio, 10)
+        if self.rtk_hybrid.config.enabled:
+            self.create_subscription(Odometry, '/ypspur_ros/odom', self.on_wheel, qos_profile_sensor_data)
         self.create_subscription(PointCloud2, '/cloud_registered_body', self.on_cloud, qos_profile_sensor_data)
         self.create_subscription(PoseWithCovarianceStamped, '/initialpose', self.on_initialpose, 1)
         self.create_subscription(NavSatFix, '/rtk_gps/fix', self.on_fix, 10)
@@ -150,12 +156,16 @@ class Localizer(Node):
         self.pending_seed_deadline = math.inf
         self.clouds.clear()
 
-    def invalidate_lio(self, reason):
+    def invalidate_lio(self, reason, *, reset_rtk=True):
         self.core.clear(reason)
         if getattr(self, 'rtk_hybrid', None) is not None and self.rtk_hybrid.config.enabled:
-            baseline = self.rtk_hybrid.baseline
-            baseline.reset_stream()
-            self.rtk_hybrid = RtkPrimaryArbitrator(self.rtk_hybrid.config, baseline=baseline)
+            if reset_rtk:
+                baseline = self.rtk_hybrid.baseline
+                baseline.reset_stream()
+                self.rtk_hybrid = RtkPrimaryArbitrator(self.rtk_hybrid.config, baseline=baseline)
+            else:
+                self.rtk_hybrid.rtk_lio_anchor = None
+                self.rtk_hybrid.held_prediction = None
         self.manual_initialization = False
         self.pending_seed = self.latest = None
         self.odoms.clear()
@@ -167,7 +177,7 @@ class Localizer(Node):
         try:
             raw = transform(msg)
         except ValueError:
-            self.invalidate_lio('invalid_lio_pose')
+            self.invalidate_lio('invalid_lio_pose', reset_rtk=False)
             return
         t = stamp(msg)
         if self.latest:
@@ -180,7 +190,7 @@ class Localizer(Node):
                     or np.linalg.norm(d[:3, 3]) > 3*dt+.05
                     or Rotation.from_matrix(d[:3, :3]).magnitude() > 2*dt+.05):
                 self.invalidate_lio('lio_discontinuity_wait_gnss_fix' if self.initialize_from_gnss
-                                    else 'lio_discontinuity_set_initialpose')
+                                    else 'lio_discontinuity_set_initialpose', reset_rtk=False)
         self.latest = (msg, raw)
         self.last_lio_receive = time.monotonic()
         self.odoms[stamp_key(msg)] = (msg, raw)
@@ -192,6 +202,12 @@ class Localizer(Node):
         self.submit()
         self.publish_pose()
 
+    def on_wheel(self, msg):
+        if msg.child_frame_id != 'base_link' or not self.fresh(msg, .15):
+            return
+        if self.wheel_twist is None or stamp(msg) > stamp(self.wheel_twist):
+            self.wheel_twist = msg
+
     def on_cloud(self, msg):
         if msg.header.frame_id != 'body' or not self.fresh(msg):
             return
@@ -202,16 +218,16 @@ class Localizer(Node):
     def on_fix(self, msg):
         self.fixes[stamp_key(msg)] = msg
         self.trim(self.fixes)
-        self.match_fix(stamp_key(msg))
+        self.match_fix(stamp_key(msg), wait_for_lio=True)
 
     def on_status(self, msg):
         self.statuses[stamp_key(msg)] = msg
         self.trim(self.statuses)
-        self.match_fix(stamp_key(msg))
+        self.match_fix(stamp_key(msg), wait_for_lio=True)
 
     def _base_xy_from_gnss(self, ant_xy, yaw, lio_base):
         """現在の車体ロール・ピッチ（未確定時は水平近似）でアンテナ位置を車軸中心へ換算する。"""
-        if self.core.localized:
+        if self.core.localized and lio_base is not None:
             predicted = self.core.predict(lio_base @ self.engine.base_imu)
             if predicted is not None:
                 base = self.engine.base_pose(predicted)
@@ -221,7 +237,7 @@ class Localizer(Node):
         rot = Rotation.from_euler('z', yaw).as_matrix()
         return ant_xy - (rot @ self.engine.antenna)[:2]
 
-    def match_fix(self, key):
+    def match_fix(self, key, *, wait_for_lio=False):
         if key not in self.fixes or key not in self.statuses:
             return
         f, s = self.fixes[key], self.statuses[key]
@@ -235,11 +251,12 @@ class Localizer(Node):
         if rtk_enabled and fresh_pair:
             rtk_rej = rtk_quality_rejection(f, s, rtk_hybrid.config)
             if rtk_rej is None:
-                if self.latest is None or key > stamp_key(self.latest[0]):
+                if (wait_for_lio and self.latest is not None
+                        and key > stamp_key(self.latest[0]) and self.fresh(f, .12)
+                        and self.fresh(self.latest[0], .2)):
                     return
-                lio_base = base_at_stamp(self.odoms, key, self.engine)
-                if lio_base is None:
-                    rtk_rej = 'rtk_lio_time_unmatched'
+                if self.latest is not None and self.fresh(self.latest[0]):
+                    lio_base = base_at_stamp(self.odoms, key, self.engine)
         del self.fixes[key], self.statuses[key]
         if rtk_enabled and fresh_pair:
             now = time.monotonic()
@@ -254,7 +271,9 @@ class Localizer(Node):
                 base_xy = self._base_xy_from_gnss(ant_xy, yaw, lio_base)
                 rtk_hybrid.observe_rtk(now, stamp(f), base_xy, yaw, None, lio_base, stamp(f))
                 # RTK優先走行中に裏のICPが未確定・長期未照合なら再シードを供給する。
-                if (self.initialize_from_gnss and self.pending_seed is None
+                if rtk_hybrid.last_rtk_stamp == stamp(f):
+                    self.rtk_stamp = f.header.stamp
+                if (lio_base is not None and self.initialize_from_gnss and self.pending_seed is None
                         and (self.core.localized or not self.manual_initialization)
                         and rtk_hybrid.last_rtk_stamp == stamp(f)
                         and rtk_hybrid.should_reseed_icp(now, self.core.state(now))):
@@ -273,6 +292,8 @@ class Localizer(Node):
             return
         if rtk_enabled and rtk_rej is not None:
             self.core.reason = rtk_rej
+            return
+        if rtk_enabled and lio_base is None:
             return
         rejection = seed_rejection(f, s, self.gnss_seed_quality)
         if rejection:
@@ -323,6 +344,8 @@ class Localizer(Node):
                                 else 'ros_clock_reset_set_initialpose')
             self.fixes.clear()
             self.statuses.clear()
+            self.wheel_twist = self.rtk_stamp = self.estimate_stamp = None
+            self.estimate_source = 'NONE'
         self.last_ros = ros
         if self.future is not None and self.future.done():
             received, msg, raw, generation = self.job
@@ -336,35 +359,42 @@ class Localizer(Node):
                     self.core.reason = 'registration_error: '+str(e)
             self.future = None
             self.submit()
+        if self.rtk_hybrid.config.enabled:
+            for key in sorted(self.fixes.keys() & self.statuses.keys()):
+                self.match_fix(key, wait_for_lio=True)
+            if self.rtk_hybrid.active and self.rtk_hybrid.rtk_lio_anchor is None:
+                self.publish_pose()
         if now-self.last_status < .1:
             return
         self.last_status = now
         icp_state = self.core.state(now)
         lio_fresh = self.latest is not None and now-self.last_lio_receive <= .3 and self.fresh(self.latest[0])
         rtk_enabled = self.rtk_hybrid.config.enabled
-        if not lio_fresh:
-            state = 'NO_LIO'
-            reason = self.core.reason
-            has_pose = False
-        elif (rtk_enabled and self.rtk_hybrid.pose_source == 'RTK' and self.rtk_hybrid.active
-              and now - self.rtk_hybrid.last_good_mono <= self.rtk_hybrid.config.rtk_timeout_s):
+        if (rtk_enabled and self.estimate_source == 'RTK' and self.rtk_hybrid.active
+                and self.estimate_stamp is not None
+                and ros - self.estimate_stamp <= self.rtk_hybrid.config.rtk_timeout_s
+                and now - self.rtk_hybrid.last_good_mono <= self.rtk_hybrid.config.rtk_timeout_s):
             state = 'RTK_TRACKING'
             reason = self.rtk_hybrid.reason
             has_pose = True
+        elif not lio_fresh:
+            state = 'NO_LIO'
+            reason = self.core.reason
+            has_pose = False
         else:
             state = icp_state
             reason = self.core.reason
             has_pose = bool(self.core.localized)
         status = dict(state=state, reason=reason,
                       has_pose=has_pose,
-                      estimate_stamp_s=stamp(self.latest[0]) if self.latest else None,
+                      estimate_stamp_s=self.estimate_stamp if has_pose else None,
                       map_correction_age_s=now-self.core.last_accepted if self.core.localized else None,
                       metrics={k: v for k, v in self.core.metrics.items() if math.isfinite(v)})
         if rtk_enabled:
             rtk_age = self.rtk_hybrid.rtk_age_s(now)
             status.update(
                 rtk_primary_enabled=True,
-                pose_source=self.rtk_hybrid.pose_source if lio_fresh else 'NONE',
+                pose_source=self.estimate_source if has_pose else 'NONE',
                 icp_state=icp_state,
                 rtk_reason=self.rtk_hybrid.reason,
                 rtk_age_s=rtk_age,
@@ -392,34 +422,66 @@ class Localizer(Node):
             return None
         return self.engine.base_pose(imu_seed)
 
+    def _wheel_prediction(self):
+        wheel = self.wheel_twist
+        if wheel is None or not self.fresh(wheel, .15):
+            return None
+        arb = self.rtk_hybrid
+        dt = stamp(wheel) - arb.last_rtk_stamp
+        if not 0.0 < dt <= min(.15, arb.config.rtk_timeout_s):
+            return None
+        twist = wheel.twist.twist
+        speed, yaw_rate = twist.linear.x, twist.angular.z
+        if (not math.isfinite(speed) or not math.isfinite(yaw_rate)
+                or abs(speed) > arb.config.max_step_speed_mps
+                or abs(yaw_rate) > math.radians(arb.config.max_yaw_rate_deg_s)):
+            return None
+        return speed * dt, yaw_rate * dt
+
     def publish_pose(self):
         now = time.monotonic()
-        if self.latest is None or now - self.last_lio_receive > .3:
-            return
-        msg, raw = self.latest
-        if not self.fresh(msg):
-            return
-        if not self.rtk_hybrid.config.enabled:
-            if not self.core.localized:
+        msg = raw = None
+        if (self.latest is not None and now - self.last_lio_receive <= .3
+                and self.fresh(self.latest[0])):
+            msg, raw = self.latest
+        arb = self.rtk_hybrid
+        rtk_without_lio = msg is None or arb.rtk_lio_anchor is None
+        wheel_delta = self._wheel_prediction() if arb.active and rtk_without_lio else None
+        if not arb.config.enabled:
+            if msg is None or not self.core.localized:
                 return
             pose = self.engine.base_pose(self.core.predict(raw))
-            age = max(0., now - self.core.last_accepted)
-            cov_diag = [.3**2 + .04*age]*3 + [(math.radians(3)**2) + .001*age]*3
+            source = 'ICP'
         else:
-            icp_base = self.engine.base_pose(self.core.predict(raw)) if self.core.localized else None
-            pose, source = self.rtk_hybrid.select_pose(
-                now, icp_base, self.core.state(now), self.engine.base_pose(raw), stamp(msg),
-                fallback_base_pose_fn=self._fallback_base_pose_from_anchors)
+            icp_base = self.engine.base_pose(self.core.predict(raw)) if msg is not None and self.core.localized else None
+            pose, source = arb.select_pose(
+                now, icp_base, self.core.state(now),
+                self.engine.base_pose(raw) if msg is not None else None,
+                stamp(msg) if msg is not None else None,
+                fallback_base_pose_fn=self._fallback_base_pose_from_anchors,
+                wheel_delta=wheel_delta)
             if pose is None:
                 return
-            if source == 'RTK':
-                age = self.rtk_hybrid.rtk_age_s(now) or 0.
-                cov_diag = [.15**2 + .04*age]*3 + [(math.radians(2)**2) + .001*age]*3
-            else:
-                age = max(0., now - self.core.last_accepted)
-                cov_diag = [.3**2 + .04*age]*3 + [(math.radians(3)**2) + .001*age]*3
+
+        header_stamp = msg.header.stamp if msg is not None else None
+        if source == 'RTK' and rtk_without_lio:
+            header_stamp = self.wheel_twist.header.stamp if wheel_delta is not None else self.rtk_stamp
+        if header_stamp is None:
+            return
+        estimate_stamp = header_stamp.sec + header_stamp.nanosec * 1e-9
+        if self.estimate_stamp is not None and estimate_stamp <= self.estimate_stamp:
+            return
+
+        if source == 'RTK':
+            age = arb.rtk_age_s(now) or 0.
+            cov_diag = [.15**2 + .04*age]*3 + [(math.radians(2)**2) + .001*age]*3
+        else:
+            age = max(0., now - self.core.last_accepted)
+            cov_diag = [.3**2 + .04*age]*3 + [(math.radians(3)**2) + .001*age]*3
+        self.estimate_stamp = estimate_stamp
+        self.estimate_source = source
         out = PoseWithCovarianceStamped()
-        out.header.stamp, out.header.frame_id = msg.header.stamp, self.projection.map_frame_id
+        out.header.stamp, out.header.frame_id = header_stamp, self.projection.map_frame_id
         p, q = out.pose.pose.position, out.pose.pose.orientation
         p.x, p.y, p.z = map(float, pose[:3, 3])
         q.x, q.y, q.z, q.w = map(float, Rotation.from_matrix(pose[:3, :3]).as_quat())

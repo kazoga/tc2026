@@ -89,6 +89,9 @@ ros2 launch drive_mode_manager drive_mode_manager.launch.py
 L1 で選択します）。自律走行へ戻す場合は L1 を離し、`manual_to_auto_l1_released_s` 経過後に
 `/cmd_vel/autonomous` が有効なら復帰待ち状態へ移り、`auto_resume_delay_s` の間はゼロを
 出力してから自律指令を通します。
+L1 解放の計測には、新鮮でボタン構成が正常な Joy 入力が必要です。Joy の未受信・途絶・
+不正な受信時刻・必要なボタンの欠落では手動モードを保持し、解放の計測をリセットします。
+入力が復帰した後は、正常な Joy で L1 解放時間を改めて確認します。
 
 ### 開発用 Joy simulator を起動
 

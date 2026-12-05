@@ -150,6 +150,12 @@ def test_rtk_fallback_uses_anchor_when_icp_is_not_localized():
     assert pose[2, 3] == pytest.approx(1.5)
 
 
+def test_gnss_antenna_offset_when_icp_is_localized_but_lio_is_unmatched():
+    node = NS(core=NS(localized=True), engine=NS(antenna=np.array([.2, 0., .5])))
+    base = Localizer._base_xy_from_gnss(node, np.array([4., 5.]), math.pi / 2, None)
+    np.testing.assert_allclose(base, [4., 4.8])
+
+
 @pytest.mark.parametrize('manual', [False, True])
 def test_localizer_match_fix_retries_only_automatic_initialization(manual):
     tracker = Tracker()
@@ -355,6 +361,7 @@ try:
     executor.add_node(node); executor.add_node(peer)
     pubs = {
         'odom': peer.create_publisher(Odometry, '/lio/odometry_raw', 10),
+        'wheel': peer.create_publisher(Odometry, '/ypspur_ros/odom', 10),
         'cloud': peer.create_publisher(PointCloud2, '/cloud_registered_body', 10),
         'fix': peer.create_publisher(NavSatFix, '/rtk_gps/fix', 10),
         'status': peer.create_publisher(RtkStatus, '/rtk_gps/rtk_status', 10),
@@ -369,7 +376,7 @@ try:
     peer.create_subscription(String, '/localization/icp_status', lambda m: statuses.append(json.loads(m.data)), 10)
     noise = np.random.default_rng(7)
 
-    def spin(duration, *, icp_x=0.0, rtk_x=0.0, rtk_state=4, hdg_std=1.2, bsl=0.43, bad_cloud=False, motion_start=None, fix_delay=0., heading_stamp=None, until=None):
+    def spin(duration, *, icp_x=0.0, rtk_x=0.0, rtk_state=4, hdg_std=1.2, bsl=0.43, bad_cloud=False, motion_start=None, fix_delay=0., heading_stamp=None, lio=True, wheel_speed=None, until=None):
         end = time.monotonic() + duration
         next_send = 0.0
         while time.monotonic() < end:
@@ -384,12 +391,20 @@ try:
                 m = Odometry(); m.header.stamp = h.stamp; m.header.frame_id = 'camera_init'
                 m.child_frame_id = 'body'; m.pose.pose.orientation.w = math.cos(heading/2); m.pose.pose.position.x = icp_x
                 m.pose.pose.orientation.z = math.sin(heading/2)
-                pubs['odom'].publish(m)
+                if lio:
+                    pubs['odom'].publish(m)
                 p = np.ones((300, 3)) * 30.0 if bad_cloud else (points - [icp_x, 0.0, 1.0] + noise.normal(0.0, 0.001, points.shape))
                 if heading:
                     c, sn = math.cos(heading), math.sin(heading)
                     p = p @ np.array([[c,-sn,0.],[sn,c,0.],[0.,0.,1.]])
-                pubs['cloud'].publish(create_cloud_xyz32(h, p.astype(np.float32)))
+                if lio:
+                    pubs['cloud'].publish(create_cloud_xyz32(h, p.astype(np.float32)))
+                if wheel_speed is not None:
+                    wheel = Odometry()
+                    wheel.header.stamp = h.stamp
+                    wheel.child_frame_id = 'base_link'
+                    wheel.twist.twist.linear.x = wheel_speed
+                    pubs['wheel'].publish(wheel)
                 if rtk_state is not None:
                     # antenna is at rtk_x - 0.044 for yaw=0
                     fix_heading = heading
@@ -477,6 +492,20 @@ try:
     assert len(xs) > 8 and min(np.diff(xs)) > -.015
     yaws = [2 * math.atan2(p.pose.pose.orientation.z, p.pose.pose.orientation.w) for p in poses[first:]]
     assert min(np.diff(yaws)) > -.01
+    # 品質が成立したRTKはLIOなしで出力し、車輪の補間も短時間に限る。
+    node.invalidate_lio('lio_discontinuity_wait_gnss_fix', reset_rtk=False)
+    spin(3., lio=False, rtk_x=.22, until=lambda: (
+        statuses[-1]['state'] == 'RTK_TRACKING' and abs(poses[-1].pose.pose.position.x - .22) < .05))
+    first = len(poses)
+    spin(.6, lio=False, rtk_x=.22, fix_delay=.05, wheel_speed=1.)
+    assert statuses[-1]['state'] == 'RTK_TRACKING' and len(poses) > first
+    assert node.wheel_twist is not None
+    assert any(.25 < p.pose.pose.position.x < .38 for p in poses[first:])
+    spin(.8, lio=False, rtk_state=None, wheel_speed=1.)
+    assert statuses[-1]['state'] == 'NO_LIO' and not statuses[-1]['has_pose']
+    first = len(poses)
+    spin(.4, lio=False, rtk_x=.22, hdg_std=170., wheel_speed=1.)
+    assert len(poses) == first
     print('E2E_OK')
 finally:
     if executor:

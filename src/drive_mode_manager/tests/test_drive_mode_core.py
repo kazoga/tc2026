@@ -1,3 +1,7 @@
+import math
+
+import pytest
+
 from drive_mode_manager.drive_mode_core import (
     CommandSnapshot,
     DriveModeConfig,
@@ -105,3 +109,60 @@ def test_manual_cmd_alive_is_separate_from_nonzero_input() -> None:
     assert out.manual_cmd_alive
     assert not out.manual_input_active
     assert out.output_source == SOURCE_MANUAL_CMD
+
+
+@pytest.mark.parametrize('input_case', ['unreceived', 'expired', 'missing_l1', 'missing_ps',
+                                       'nonfinite_stamp', 'future_stamp'])
+def test_invalid_joy_keeps_manual_mode_and_resets_release_timer(input_case: str) -> None:
+    core = DriveModeCore(DriveModeConfig(initial_mode='manual'))
+    # 有効な解放の計測を開始した後で、Joyの有効性を失う。
+    core.update(0.0, joy(0.0), cmd(0.0), None)
+
+    def invalid_joy(now: float) -> JoySnapshot | None:
+        if input_case == 'unreceived':
+            return None
+        if input_case == 'expired':
+            return joy(0.0)
+        if input_case == 'missing_l1':
+            return JoySnapshot(buttons=[], stamp_s=now)
+        if input_case == 'missing_ps':
+            return JoySnapshot(buttons=[0] * 5, stamp_s=now)
+        if input_case == 'nonfinite_stamp':
+            return joy(math.nan)
+        return joy(now + 1.0)
+
+    for now in (0.6, 1.7, 7.0):
+        out = core.update(now, invalid_joy(now), cmd(now), None)
+        assert out.mode == MODE_MANUAL
+        assert not out.auto_resume_pending
+        assert out.output_source == SOURCE_ZERO
+
+    # 受信復帰で以前の解放時間を持ち越さず、改めて1秒を確認する。
+    out = core.update(7.1, joy(7.1), cmd(7.1), None)
+    assert out.mode == MODE_MANUAL
+    out = core.update(7.9, joy(7.9), cmd(7.9), None)
+    assert out.mode == MODE_MANUAL
+    out = core.update(8.2, joy(8.2), cmd(8.2), None)
+    assert out.mode == MODE_AUTONOMOUS
+    assert out.auto_resume_pending
+    assert out.output_source == SOURCE_ZERO
+
+
+def test_joy_loss_while_l1_pressed_does_not_resume_autonomous_motion() -> None:
+    core = DriveModeCore(DriveModeConfig(initial_mode='manual'))
+    last_joy = joy(0.0, l1=True)
+    core.update(0.0, last_joy, cmd(0.0), cmd(0.0))
+
+    for now in (0.51, 1.52, 6.53):
+        out = core.update(now, last_joy, cmd(now), cmd(now))
+        assert out.mode == MODE_MANUAL
+        assert out.output_source == SOURCE_ZERO
+        assert out.linear_x == out.angular_z == 0.0
+
+
+def test_invalid_joy_does_not_unlock_manual_only_mode() -> None:
+    core = DriveModeCore(DriveModeConfig(initial_mode='manual', allow_auto_resume=False))
+    for now in (0.0, 1.1, 7.0):
+        out = core.update(now, None, cmd(now), None)
+        assert out.mode == MODE_MANUAL
+        assert out.output_source == SOURCE_ZERO

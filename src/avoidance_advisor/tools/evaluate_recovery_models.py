@@ -37,7 +37,7 @@ def fixture(kind):
             if not free and begin is not None:runs.append([row,begin,col-1]);begin=None
     context={'frame':'request_base_link','origin_map':[0,0,0],'route_version':1,'waypoint_index':0,
              'terrain_precheck':False,'return_on_obstacle_stop':True,
-             'max_distance_m':8.,'robot_radius_m':.55,'failure_count':3,'allow_outside_corridor':True,
+             'max_distance_m':8.,'robot_radius_m':.45,'failure_count':3,'allow_outside_corridor':True,
              'corridor':[{'x':-1,'y':0,'left':.4,'right':.4},{'x':5,'y':0,'left':.4,'right':.4}],
              'rejoin_candidates':[{'index':0,'label':'resume','x':5,'y':0,'stop':False}],
              'ground_support':{'resolution':res,'origin':[-1,-3,0],'width':width,'height':height,'free_runs':runs},
@@ -86,7 +86,7 @@ def main():
             points,error=validate_plan(payload,context) if payload else (None,reason)
             success=bool(points and not error)
             ground_supported=bool(points and ground.path_supported([(0,0)]+points))
-            first_segment_clear=bool(points and scan_path_clear([(0,0),points[0]],scan,.55))
+            first_segment_clear=bool(points and scan_path_clear([(0,0),points[0]],scan,context['robot_radius_m']))
             record={'model':model,'effort':args.effort,'case':kind,'status':result.status,
                     'elapsed_sec':round(result.elapsed_s,3),'passed':success,'validation':error,
                     'ground_supported_reference':ground_supported,'scan_clear_reference':first_segment_clear,

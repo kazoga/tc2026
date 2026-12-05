@@ -198,8 +198,8 @@ class FollowerCore(RecoveryBehavior):
         # 通常の通過待ちと、信号待機列の再評価期限
         self.max_obstacle_wait_sec = 20.0
         self.avoidance_retry_wait_sec = 10.0
-        self.signal_queue_wait_sec = 60.0
         self.signal_queue_approach_distance_m = 15.0
+        self._signal_queue_following = False
 
         # road_blocked 起因のリルート抑制用ホールド時間
         self.road_blocked_confirmation_sec = 5.0
@@ -221,6 +221,7 @@ class FollowerCore(RecoveryBehavior):
         self._wheel_stopped_since: Optional[float] = None
         self._stop_alignment_stopped_since: Optional[float] = None
         self._wheel_last_received: Optional[float] = None
+        self._wheel_motion_sequence = 0
 
         # 回避管理
         self.avoid_active: bool = False
@@ -232,6 +233,7 @@ class FollowerCore(RecoveryBehavior):
         self.avoid_plan_index = -1
         self.avoid_completed = False
         self.avoid_attempt_count = 0
+        self._avoid_subgoal_motion_sequence = 0
         self.last_applied_offset_m: float = 0.0
 
         # 出力キャッシュ（/active_target保険再送等に使いたい場合）
@@ -269,7 +271,6 @@ class FollowerCore(RecoveryBehavior):
         self.advice_request_context: Optional[Tuple[int, int, int]] = None
         self._advice_failure_reason: str = ""
         self._advice_episode_done = False
-        self._advice_queue_actor = False
         self._obstacle_observation = ('', -1.0, '')
         self._obstacle_observation_context = None
         # 呼び出しの抑制に使う履歴
@@ -291,7 +292,7 @@ class FollowerCore(RecoveryBehavior):
         self._sig_recog_mb: Optional[int] = None  # 1=GO, 2=NOGO, その他=未定義
         self._road_blocked_mb: Optional[bool] = None
         self._road_blocked_state: Optional[bool] = None
-        self._road_blocked_last_update: Optional[float] = None
+        self._road_blocked_since: Optional[float] = None
 
         # ---- 受け渡し箱（mailboxes）とロック ----
         # 非タイマー(update_*) → [inbox_lock] → mailbox へ書き込み
@@ -311,6 +312,7 @@ class FollowerCore(RecoveryBehavior):
 
         # 統計結果（update_hintで逐次更新）
         self._hint_front_blocked_majority = False
+        self._hint_front_blocked_latest = False
         self._hint_left_offset_median = 0.0
         self._hint_right_offset_median = 0.0
         self._hint_enough = False
@@ -352,6 +354,7 @@ class FollowerCore(RecoveryBehavior):
                        and abs(angular_speed_rps) < self.min_angular_speed_rps)
             if not stopped:
                 self._wheel_stopped_since = None
+                self._wheel_motion_sequence += 1
             elif self._wheel_stopped_since is None:
                 self._wheel_stopped_since = now
             alignment_stopped = (
@@ -367,6 +370,7 @@ class FollowerCore(RecoveryBehavior):
         with self._hint_lock:
             self._hint_received_time = time.time()
             self._hint_front_blocked_majority = bool(fb_major)
+            self._hint_front_blocked_latest = bool(fb_major)
             self._hint_left_offset_median = float(med_l)
             self._hint_right_offset_median = float(med_r)
             self._hint_enough = bool(enough)
@@ -388,6 +392,7 @@ class FollowerCore(RecoveryBehavior):
             self._hint_received_time = time.time()
             # 追加
             self._hint_cache.append(hint)
+            self._hint_front_blocked_latest = bool(hint.front_blocked)
             self._hint_front_clearance_latest = float(hint.front_clearance)
             # 窓外を削除
             wnd = float(self.hint_cache_window_sec)
@@ -425,9 +430,12 @@ class FollowerCore(RecoveryBehavior):
                 self._sig_recog_mb = int(sig_recog)
             if road_blocked is not None:
                 blocked = bool(road_blocked)
+                if not blocked:
+                    self._road_blocked_since = None
+                elif self._road_blocked_state is not True:
+                    self._road_blocked_since = time.time()
                 self._road_blocked_mb = blocked
                 self._road_blocked_state = blocked
-                self._road_blocked_last_update = time.time()
 
     def _get_control_snapshot(self) -> Tuple[Optional[bool], Optional[int], Optional[bool]]:
         with self._ctrl_lock:
@@ -445,17 +453,17 @@ class FollowerCore(RecoveryBehavior):
         with self._ctrl_lock:
             self._road_blocked_mb = None
             self._road_blocked_state = None
-            self._road_blocked_last_update = None
+            self._road_blocked_since = None
 
     def _is_road_blocked_sustained(self) -> bool:
         """road_blocked=True が所定時間継続しているかを確認する。"""
         with self._ctrl_lock:
             active = self._road_blocked_state is True
-            last_update = self._road_blocked_last_update
+            started = self._road_blocked_since
 
-        if not active or last_update is None:
+        if not active or started is None:
             return False
-        return (time.time() - last_update) >= self.road_blocked_confirmation_sec
+        return (time.time() - started) >= self.road_blocked_confirmation_sec
 
     # ========================= 周期処理（唯一の状態更新点） =========================
     def tick(self) -> FollowerOutput:
@@ -517,6 +525,7 @@ class FollowerCore(RecoveryBehavior):
         self.route = route
         self.route_active = True
         self.route_version = route.version
+        self._signal_queue_following = False
         self._reset_recovery()
         if route.waypoints:
             self.index = max(0, min(route.start_index, len(route.waypoints) - 1))
@@ -538,7 +547,8 @@ class FollowerCore(RecoveryBehavior):
             if not same_stop:
                 self._route_start_requires_manual = True
             self._consume_control_inputs()
-        elif self.status in (FollowerStatus.STAGNATION_DETECTED, FollowerStatus.WAITING_OBSTACLE):
+        elif self.status in (FollowerStatus.AVOIDING, FollowerStatus.STAGNATION_DETECTED,
+                             FollowerStatus.WAITING_OBSTACLE):
             self.status = FollowerStatus.RUNNING
             self._consume_control_inputs()
         self._stop_alignment_target = None
@@ -554,7 +564,6 @@ class FollowerCore(RecoveryBehavior):
         self._discard_advice()
         self._advice_stop_since = None
         self._advice_episode_done = False
-        self._advice_queue_actor = False
         self._obstacle_observation = ('', -1.0, '')
         self._obstacle_observation_context = None
         self._advice_failure_reason = ''
@@ -624,10 +633,11 @@ class FollowerCore(RecoveryBehavior):
                     self._consume_control_inputs()
                     self._route_start_requires_manual = False
                     self.log(f"[FollowerCore] IDLE -> RUNNING index={self.index}")
-                    next_wp = self.route.waypoints[self.index]
                     self.status = FollowerStatus.RUNNING
-                    return FollowerOutput(next_wp.pose, self._make_state_dict())
-            return FollowerOutput(None, self._make_state_dict())
+                    if not math.isfinite(self._signal_queue_stop_ahead_distance()):
+                        return FollowerOutput(self.route.waypoints[self.index].pose, self._make_state_dict())
+            if self.status == FollowerStatus.IDLE:
+                return FollowerOutput(None, self._make_state_dict())
 
         # RUNNING/AVOIDING/ALIGNING_STOP/WAITING_STOP/WAITING_REROUTE
         if self.route is None or not self.route.waypoints:
@@ -637,6 +647,11 @@ class FollowerCore(RecoveryBehavior):
         # 現在地必須
         if self.current_pose is None:
             return FollowerOutput(self.last_target, self._make_state_dict())
+
+        if (self.status not in (FollowerStatus.ALIGNING_STOP, FollowerStatus.WAITING_STOP)
+                and (self._signal_queue_following
+                     or math.isfinite(self._signal_queue_stop_ahead_distance()))):
+            return self._tick_signal_queue()
 
         recovery_output = self._tick_recovery(fb_major, enough)
         if recovery_output is not None:
@@ -650,28 +665,26 @@ class FollowerCore(RecoveryBehavior):
         if retry_output is not None:
             return retry_output
 
+        local_goal_reached = (
+            self.status == FollowerStatus.AVOIDING and self.avoid_active and self.avoid_subgoals
+            and self._euclid_xy(cur_pose, self.avoid_subgoals[0][1]) < .25)
         # ヒント不足も停止確認時から不明として扱い、滞留検出や計測復旧で期限を後ろへずらさない。
         if (self.use_ai_advice
                 and self.status in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING,
                                     FollowerStatus.STAGNATION_DETECTED, FollowerStatus.WAITING_OBSTACLE)
                 and not (self.status == FollowerStatus.RUNNING
                          and self._euclid_xy(cur_pose, cur_wp.pose) < self.arrival_threshold)
+                and not local_goal_reached
                 and not (enough and self._advice_hint_fresh()) and self._is_currently_stopped()):
             return self._retry_obstacle('no_hint')
 
         # 停止と前方遮蔽の継続を追跡する（助言の問い合わせ条件）。
         self._update_advice_trigger(fb_major, enough)
 
-        # 通常追従・回避中の障害物停止を分類する。停止点到達の処理を優先し、
-        # 判定中と通過待ちには有効な走行目標を配信しない。
-        ai_output = self._tick_obstacle_advice(cur_wp, cur_pose, fb_major, med_l, med_r, enough)
-        if ai_output is not None:
-            return ai_output
-
         # --- 1) 回避中の処理 ---
         if self.status == FollowerStatus.AVOIDING and self.avoid_active and self.avoid_subgoals:
-            label, pose = self.avoid_subgoals[0]
-            if self._euclid_xy(cur_pose, pose) < .25:
+            label, _ = self.avoid_subgoals[0]
+            if local_goal_reached:
                 self.log(f"[FollowerCore] Avoidance sub-goal reached: {label}")
                 self.avoid_subgoals.popleft()
                 self.stagnation_hold_start = None
@@ -679,6 +692,8 @@ class FollowerCore(RecoveryBehavior):
                     next_label, next_pose = self.avoid_subgoals[0]
                     self.log(f"[FollowerCore] Proceed to next avoidance step: {next_label}")
                     self.last_target = next_pose
+                    with self._wheel_motion_lock:
+                        self._avoid_subgoal_motion_sequence = self._wheel_motion_sequence
                     return FollowerOutput(next_pose, self._make_state_dict())
                 else:
                     # すべて消化 → 本来WPへ復帰
@@ -702,10 +717,33 @@ class FollowerCore(RecoveryBehavior):
                     self.log("[FollowerCore] Avoidance completed. Back to main route.")
                     return FollowerOutput(cur_wp.pose, self._make_state_dict())
 
-            # 回避継続中：滞留チェック（グレース期間は対象外）
+            # 明示された道路封鎖は、その確認時間を待って再経路へ進む。
+            # 先に短い再試行へ入ると、封鎖の継続確認を迂回してしまう。
+            if road_blocked is True:
+                if self._is_currently_stopped() and self._is_road_blocked_sustained():
+                    self.last_stagnation_reason = 'road_blocked'
+                    self._discard_advice()
+                    self._enter_waiting_reroute()
+                return FollowerOutput(self.last_target, self._make_state_dict())
+
+            # 現サブゴールで並進・旋回した後の再停止は、10秒の再試行へ進む。
+            # 全サンプルの移動世代を使い、tick間の移動も欠測復旧と区別する。
+            with self._wheel_motion_lock:
+                moved = self._wheel_motion_sequence != self._avoid_subgoal_motion_sequence
+            if (moved and enough and self._advice_hint_fresh() and fb_major
+                    and self._is_currently_stopped()):
+                return self._retry_obstacle('avoidance_failed')
+
+            # 一度も動いていない回避は、グレース期間後に設定された滞留時間を確認する。
             if time.time() >= self.stagnation_grace_until and self._check_stagnation_tick(exclude_stop=False):
                 return self._retry_obstacle("avoidance_failed")
             return FollowerOutput(self.last_target, self._make_state_dict())
+
+        # 初回の障害物停止を分類する。回避中の到達・再停止は上で処理する。
+        # 判定中と通過待ちには有効な走行目標を配信しない。
+        ai_output = self._tick_obstacle_advice(cur_wp, cur_pose, fb_major, med_l, med_r, enough)
+        if ai_output is not None:
+            return ai_output
 
         # --- 2) 停止点での方位合わせと待機 ---
         if self.status == FollowerStatus.ALIGNING_STOP:
@@ -727,6 +765,7 @@ class FollowerCore(RecoveryBehavior):
             # 解除：次WP or FINISHED
             self._consume_control_inputs()
             self._stop_alignment_target = None
+            self._signal_queue_following = False
             if self.index < len(self.route.waypoints) - 1:
                 self.index += 1
                 next_wp = self.route.waypoints[self.index]
@@ -810,24 +849,7 @@ class FollowerCore(RecoveryBehavior):
         if self.status == FollowerStatus.RUNNING:
             dist = self._euclid_xy(cur_pose, cur_wp.pose)
             if dist < self.arrival_threshold:
-                # STOP系
-                if cur_wp.line_stop or cur_wp.signal_stop:
-                    return self._begin_stop_alignment(cur_wp, cur_pose)
-                # 次WPへ
-                if self.index < len(self.route.waypoints) - 1:
-                    self.index += 1
-                    next_wp = self.route.waypoints[self.index]
-                    self.avoid_active = False
-                    self.avoid_subgoals.clear()
-                    self.avoid_attempt_count = 0
-                    self.last_applied_offset_m = 0.0
-                    self.last_target = next_wp.pose
-                    self.log(f"[FollowerCore] Proceed to next waypoint index={self.index}, pose=({next_wp.pose.x:.2f}, {next_wp.pose.y:.2f})")
-                    return FollowerOutput(next_wp.pose, self._make_state_dict())
-                # 終端
-                self.status = FollowerStatus.FINISHED
-                self.log("[FollowerCore] Final waypoint reached -> FINISHED")
-                return FollowerOutput(None, self._make_state_dict())
+                return self._arrive_at_waypoint(cur_wp, cur_pose)
 
             # --- 未到達：滞留判定（グレース期間内はスキップ） ---
             exclude_stop = False
@@ -883,6 +905,69 @@ class FollowerCore(RecoveryBehavior):
             return FollowerOutput(self.last_target, self._make_state_dict())
 
         # それ以外の状態はここには来ないはずだが保険
+        return FollowerOutput(self.last_target, self._make_state_dict())
+
+    def _arrive_at_waypoint(self, cur_wp: Waypoint, cur_pose: Pose) -> FollowerOutput:
+        # STOP系
+        if cur_wp.line_stop or cur_wp.signal_stop:
+            return self._begin_stop_alignment(cur_wp, cur_pose)
+        # 次WPへ
+        if self.index < len(self.route.waypoints) - 1:
+            self.index += 1
+            next_wp = self.route.waypoints[self.index]
+            self.avoid_active = False
+            self.avoid_subgoals.clear()
+            self.avoid_attempt_count = 0
+            self.last_applied_offset_m = 0.0
+            self.last_target = next_wp.pose
+            self.log(f"[FollowerCore] Proceed to next waypoint index={self.index}, pose=({next_wp.pose.x:.2f}, {next_wp.pose.y:.2f})")
+            return FollowerOutput(next_wp.pose, self._make_state_dict())
+        # 終端
+        self.status = FollowerStatus.FINISHED
+        self.log("[FollowerCore] Final waypoint reached -> FINISHED")
+        return FollowerOutput(None, self._make_state_dict())
+
+    def _tick_signal_queue(self) -> FollowerOutput:
+        """接近区間では前方の開通を待ち、既存WPだけを追従する。"""
+        if not self._signal_queue_following:
+            self._obstacle_observation = ('', -1.0, '')
+            self._obstacle_observation_context = None
+        self._signal_queue_following = True
+        if (self.status in (FollowerStatus.AVOIDING, FollowerStatus.WAITING_REROUTE)
+                or self.avoid_active or self._recovery_active or self._recovery_required
+                or self._recovery_no_space_since is not None or self._recovery_failures):
+            self._reset_recovery()
+        self._discard_advice()
+        self._advice_stop_since = None
+        self._advice_episode_done = False
+        self._advice_failure_reason = ''
+        self._obstacle_retry_pending = False
+        self.obstacle_wait_until = None
+        self.reroute_wait_start = self.reroute_wait_deadline = self._reroute_stop_since = None
+        self.reroute_request_context = None
+        self.avoid_active = self.avoid_completed = False
+        self.avoid_subgoals.clear()
+        self.route_active = True
+        self.stagnation_hold_start = None
+        self._consume_control_inputs()
+
+        with self._hint_lock:
+            front_clear = (
+                self._hint_enough and self._hint_received_time is not None
+                and 0.0 <= time.time() - self._hint_received_time <= self.advice_hint_timeout_sec
+                and not self._hint_front_blocked_majority and not self._hint_front_blocked_latest)
+        if not front_clear:
+            self.status = FollowerStatus.WAITING_OBSTACLE
+            self.last_stagnation_reason = 'signal_queue_blocked'
+            self.last_target = None
+            return FollowerOutput(None, self._make_state_dict())
+
+        self.status = FollowerStatus.RUNNING
+        self.last_stagnation_reason = ''
+        waypoint = self.route.waypoints[self.index]
+        if self._euclid_xy(self.current_pose, waypoint.pose) < self.arrival_threshold:
+            return self._arrive_at_waypoint(waypoint, self.current_pose)
+        self.last_target = waypoint.pose
         return FollowerOutput(self.last_target, self._make_state_dict())
 
     def validate_stop_alignment_parameters(self) -> float:
@@ -979,7 +1064,9 @@ class FollowerCore(RecoveryBehavior):
         Node は毎周期これを呼び、戻り値がある場合に action の goal を送る。
         返した時点で問い合わせ中として扱うため、同じ要求が二重に出ることはない。
         """
-        if not self.use_ai_advice or self._advice_inflight:
+        if (not self.use_ai_advice or self._advice_inflight
+                or self._signal_queue_following
+                or math.isfinite(self._signal_queue_stop_ahead_distance())):
             return None
         if self.route is None or not self.route.waypoints:
             return None
@@ -992,8 +1079,7 @@ class FollowerCore(RecoveryBehavior):
         if special is None:
             if self._advice_episode_done or self._recovery_required:
                 return None
-            if self.status not in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING,
-                                   FollowerStatus.STAGNATION_DETECTED):
+            if self.status not in (FollowerStatus.RUNNING, FollowerStatus.STAGNATION_DETECTED):
                 return None
             if self._advice_stop_since is None:
                 return None
@@ -1027,7 +1113,6 @@ class FollowerCore(RecoveryBehavior):
             context=self.advice_request_context,
             purpose=purpose, context_json=context_json,
             timeout_sec=(self.recovery_reply_timeout_sec if purpose == "recovery" else
-                         self.advice_wait_limit_sec if purpose == "queue_recheck" else
                          max(0., self.advice_wait_limit_sec-(now-self._advice_stop_since))),
             waypoint_label=wp.label,
             waypoint_left_open_m=left_max,
@@ -1133,8 +1218,6 @@ class FollowerCore(RecoveryBehavior):
         if not self.use_ai_advice or not eligible or (fresh and not fb_major):
             self._advice_stop_since = None
             self._advice_episode_done = False
-            if self.status != FollowerStatus.WAITING_REROUTE or (fresh and not fb_major):
-                self._advice_queue_actor = False
             self._advice_failure_reason = ''
             self._discard_advice()
             return
@@ -1149,7 +1232,6 @@ class FollowerCore(RecoveryBehavior):
         if self.status in (FollowerStatus.RUNNING, FollowerStatus.AVOIDING):
             self._advice_stop_since = None
             self._advice_episode_done = False
-            self._advice_queue_actor = False
             self._advice_failure_reason = ''
             self._discard_advice()
 
@@ -1179,29 +1261,16 @@ class FollowerCore(RecoveryBehavior):
             return FollowerOutput(self.last_target, self._make_state_dict())
 
         now = time.time()
-        in_queue = math.isfinite(self._signal_queue_stop_ahead_distance())
-        default_wait = self.signal_queue_wait_sec if in_queue else self.max_obstacle_wait_sec
         deadline = (self.obstacle_wait_until if self.obstacle_wait_until is not None
-                    else self._advice_stop_since + default_wait)
-        if in_queue:
-            deadline = max(deadline, self._advice_stop_since + self.signal_queue_wait_sec)
-            if self.obstacle_wait_until is not None:
-                self.obstacle_wait_until = deadline
+                    else self._advice_stop_since + self.max_obstacle_wait_sec)
         decision = self._take_advice_for_current_waypoint()
-        if (decision is not None and decision.confidence >= .5
-                and (decision.obstacle_class in ('person', 'robot') or decision.nearby_actor_possible)):
-            self._advice_queue_actor = True
-        fixed = (not in_queue and decision is not None and decision.action == 'avoid' and decision.confidence >= 0.5
+        fixed = (decision is not None and decision.action == 'avoid' and decision.confidence >= 0.5
                  and now - self._advice_stop_since < self.advice_wait_limit_sec
                  and decision.obstacle_class in ('cone', 'pole', 'grass', 'fixed'))
         if fixed or now >= deadline:
             self._advice_episode_done = True
             self._discard_advice()
             self.obstacle_wait_until = None
-            if in_queue and not self._signal_queue_recovery_allowed():
-                self.status = FollowerStatus.WAITING_OBSTACLE
-                self.last_stagnation_reason = 'signal_queue_blocked'
-                return FollowerOutput(self.last_target, self._make_state_dict())
             if self._start_avoidance_sequence(wp, pose, left, right, decision if fixed else None):
                 self.status = FollowerStatus.AVOIDING
                 self.last_stagnation_reason = 'fixed_obstacle' if fixed else 'wait_timeout'
@@ -1287,11 +1356,7 @@ class FollowerCore(RecoveryBehavior):
         """
         if self._advice_stop_since is None:
             self._advice_stop_since = time.time()
-        if advice.obstacle_class in ('person', 'robot') and advice.confidence >= .5:
-            self._advice_queue_actor = True
-        limit = (self.signal_queue_wait_sec if math.isfinite(self._signal_queue_stop_ahead_distance())
-                 else self.max_obstacle_wait_sec)
-        self.obstacle_wait_until = self._advice_stop_since + limit
+        self.obstacle_wait_until = self._advice_stop_since + self.max_obstacle_wait_sec
         wait_sec = max(0.0, self.obstacle_wait_until - time.time())
         self.status = FollowerStatus.WAITING_OBSTACLE
         self.last_stagnation_reason = "waiting_obstacle"
@@ -1299,8 +1364,11 @@ class FollowerCore(RecoveryBehavior):
                  f"class={advice.obstacle_class} id={advice.request_id}")
         return FollowerOutput(self.last_target, self._make_state_dict())
 
-    def _signal_queue_stop_ahead_distance(self) -> float:
-        """次の停止点が、信号停止点の直前の停止線なら距離を返す。"""
+    def _signal_queue_stop_ahead_distance(self, extra_approach_m: float = 0.0) -> float:
+        """待機列の接近区間に入っていれば、先頭停止線までの経路距離を返す。
+
+        回避候補の検査では、候補の移動距離まで接近区間を広げて調べる。
+        """
         if self.route is None or self.current_pose is None:
             return math.inf
         distance, previous = 0.0, self.current_pose
@@ -1308,7 +1376,7 @@ class FollowerCore(RecoveryBehavior):
             distance += self._euclid_xy(previous, waypoint.pose)
             if (not math.isfinite(distance)
                     or (self.signal_queue_approach_distance_m > 0.
-                        and distance > self.signal_queue_approach_distance_m)):
+                        and distance > self.signal_queue_approach_distance_m + extra_approach_m)):
                 break
             if waypoint.signal_stop:
                 break
@@ -1320,14 +1388,6 @@ class FollowerCore(RecoveryBehavior):
                 break
             previous = waypoint.pose
         return math.inf
-
-    def _signal_queue_recovery_allowed(self) -> bool:
-        """列内の対象を保持し、初回60秒・回避失敗後10秒の期限を検査する。"""
-        short_retry = self._obstacle_retry_pending and self._obstacle_retry_after_avoidance
-        started = self._obstacle_retry_since if short_retry else self._advice_stop_since
-        wait = self.avoidance_retry_wait_sec if short_retry else self.signal_queue_wait_sec
-        return (self.use_ai_advice and not self._advice_queue_actor
-                and started is not None and time.time()-started >= wait)
 
     # ========================= 補助：滞留・回避・状態遷移 =========================
     def _retry_obstacle(self, reason: str) -> FollowerOutput:
@@ -1355,9 +1415,8 @@ class FollowerCore(RecoveryBehavior):
                                    time.time() if self._is_currently_stopped() else None)
         self._advice_episode_done = True
         self._advice_failure_reason = ''
-        if not self._advice_queue_actor:
-            self._obstacle_observation = ('unknown', -1.0, reason)
-            self._obstacle_observation_context = (self.route_version, self.index)
+        self._obstacle_observation = ('unknown', -1.0, reason)
+        self._obstacle_observation_context = (self.route_version, self.index)
         self.obstacle_wait_until = None
         self.stagnation_hold_start = None
         self._obstacle_retry_pending = True
@@ -1384,7 +1443,6 @@ class FollowerCore(RecoveryBehavior):
         if self._advice_stop_since is None and stopped:
             self._advice_stop_since = time.time()
         if self._advice_stop_since is not None:
-            in_queue = math.isfinite(self._signal_queue_stop_ahead_distance())
             if self._obstacle_retry_after_avoidance:
                 if self._obstacle_retry_since is None and stopped:
                     self._obstacle_retry_since = time.time()
@@ -1392,7 +1450,7 @@ class FollowerCore(RecoveryBehavior):
                 wait = self.avoidance_retry_wait_sec
             else:
                 started = self._advice_stop_since
-                wait = self.signal_queue_wait_sec if in_queue else self.max_obstacle_wait_sec
+                wait = self.max_obstacle_wait_sec
             if started is None:
                 return FollowerOutput(self.last_target, self._make_state_dict())
             deadline = started + wait
@@ -1400,9 +1458,6 @@ class FollowerCore(RecoveryBehavior):
             self.obstacle_wait_until = max(self.obstacle_wait_until or deadline, deadline)
         if (not fresh or not stopped or self.obstacle_wait_until is None
                 or time.time() < self.obstacle_wait_until):
-            return FollowerOutput(self.last_target, self._make_state_dict())
-        if in_queue and not self._signal_queue_recovery_allowed():
-            self.last_stagnation_reason = 'signal_queue_blocked'
             return FollowerOutput(self.last_target, self._make_state_dict())
         _, left, right, _ = self._get_hint_snapshot()
         if self._start_avoidance_sequence(waypoint, self.current_pose, left, right):
@@ -1437,14 +1492,13 @@ class FollowerCore(RecoveryBehavior):
         if self._reroute_stop_since is None and self._is_currently_stopped():
             self._reroute_stop_since = now
         self.status = FollowerStatus.WAITING_REROUTE
+        self._obstacle_retry_pending = False
         self.route_active = False
         self.reroute_wait_start = now
         self.reroute_wait_deadline = now + self.reroute_timeout_sec
         if self._reroute_stop_since is not None:
-            wait = (self.signal_queue_wait_sec
-                    if math.isfinite(self._signal_queue_stop_ahead_distance())
-                    else self.max_obstacle_wait_sec)
-            self.reroute_wait_deadline = min(self.reroute_wait_deadline, self._reroute_stop_since + wait)
+            self.reroute_wait_deadline = min(
+                self.reroute_wait_deadline, self._reroute_stop_since + self.max_obstacle_wait_sec)
         self._reroute_sequence += 1
         self.reroute_request_context = (self.route_version, self.index, self._reroute_sequence)
 
@@ -1495,8 +1549,7 @@ class FollowerCore(RecoveryBehavior):
         収まる側を優先する。どちらの側も収まらない場合に限り、上限まで切り詰めた回避を
         不足量の小さい側で試みる。再計画の成立に依存せず、現在の許容幅内で回避を試みる。
         """
-        if (math.isfinite(self._signal_queue_stop_ahead_distance())
-                and not self._signal_queue_recovery_allowed()):
+        if self._signal_queue_following or math.isfinite(self._signal_queue_stop_ahead_distance()):
             self.log('[FollowerCore] Signal queue approach: keep lane and wait for front clearance')
             return False
         try:
@@ -1575,6 +1628,8 @@ class FollowerCore(RecoveryBehavior):
         self.avoid_plan_index = self.index
         self.avoid_completed = False
         self.avoid_attempt_count += 1
+        with self._wheel_motion_lock:
+            self._avoid_subgoal_motion_sequence = self._wheel_motion_sequence
         self.last_applied_offset_m = -offset if side == "L" else offset
         self.last_target = p1
         self.log(f"[FollowerCore] Start avoidance: side={side} offset={offset:.2f}m")
@@ -1596,13 +1651,15 @@ class FollowerCore(RecoveryBehavior):
 
     def _avoidance_crosses_pending_stop(self, wp: Waypoint, origin: Pose,
                                        subgoals: Tuple[Pose, Pose]) -> bool:
-        """近傍の未解除停止点の進入側から出る回避を拒否する。
+        """待機列区間に届く回避と、近傍の未解除停止点を越える回避を拒否する。
 
         境界の向きは経路の進入区間を使う。停止時の注視方位とは区別する。
         対象は候補の総移動距離で届く近傍に限り、遠方の折り返しの平面は使わない。
         """
         points = (origin,) + subgoals
         reach = sum(self._euclid_xy(a, b) for a, b in zip(points, points[1:]))
+        if math.isfinite(self._signal_queue_stop_ahead_distance(extra_approach_m=reach)):
+            return True
         route = self.route.waypoints if self.route else [wp]
         start_index = self.index if self.route else 0
         stop_index = next((i for i in range(start_index, len(route))
@@ -1726,7 +1783,7 @@ class FollowerCore(RecoveryBehavior):
         now = time.time()
         started = (self._reroute_stop_since if self.status == FollowerStatus.WAITING_REROUTE
                    else self._advice_stop_since)
-        queue = math.isfinite(self._signal_queue_stop_ahead_distance())
+        queue = self._signal_queue_following or math.isfinite(self._signal_queue_stop_ahead_distance())
         short_retry = self._obstacle_retry_pending and self._obstacle_retry_after_avoidance
         if short_retry:
             started = self._obstacle_retry_since
@@ -1735,7 +1792,7 @@ class FollowerCore(RecoveryBehavior):
             deadline = self.obstacle_wait_until
             if deadline is None:
                 deadline = started + (self.avoidance_retry_wait_sec if short_retry else
-                                      self.signal_queue_wait_sec if queue else self.max_obstacle_wait_sec)
+                                      self.max_obstacle_wait_sec)
             remaining = max(0.0, deadline-now)
         phase = 'none'
         if self.status == FollowerStatus.AVOIDING and self.avoid_active:
@@ -1745,9 +1802,7 @@ class FollowerCore(RecoveryBehavior):
             if self.reroute_wait_deadline is not None:
                 remaining = max(0.0, self.reroute_wait_deadline-now)
         elif self._obstacle_retry_pending:
-            if queue and self._advice_queue_actor and remaining == 0.0:
-                phase = 'queue_hold'
-            elif not self._advice_hint_fresh() or not self._get_hint_snapshot()[3]:
+            if not self._advice_hint_fresh() or not self._get_hint_snapshot()[3]:
                 phase = 'sensor_wait'
             elif self.last_stagnation_reason == 'no_space':
                 phase = 'no_space'
@@ -1782,10 +1837,6 @@ class FollowerCore(RecoveryBehavior):
             deadline = (self._advice_request_time+self.recovery_reply_timeout_sec if self._advice_inflight else
                         self._recovery_execute_not_before if self._recovery_execute_not_before is not None else
                         self._recovery_next_call)
-            remaining = max(0., deadline-now)
-        elif self._advice_queue_actor and queue:
-            phase = 'queue_rechecking' if self._advice_inflight else 'queue_hold'
-            deadline = max(self._queue_next_check, (started or now)+self.signal_queue_wait_sec)
             remaining = max(0., deadline-now)
         if phase == 'none':
             remaining = -1.0

@@ -14,6 +14,17 @@ class RecoveryScan:
     offset_x: float = .075
 
 
+def recovery_scan_metadata_valid(scan):
+    """参考scanの座標・角度・距離の定義を検査する。各光線の欠測値は許す。"""
+    return (len(scan.pose) == 3 and len(scan.ranges) >= 3
+            and all(math.isfinite(v) for v in (
+                *scan.pose, scan.angle_min, scan.angle_increment,
+                scan.range_min, scan.range_max, scan.offset_x))
+            and scan.angle_increment > 0
+            and 0 <= scan.range_min < scan.range_max
+            and math.isfinite(scan.angle_min+(len(scan.ranges)-1)*scan.angle_increment))
+
+
 def local_point(point, origin):
     dx, dy = point[0]-origin[0], point[1]-origin[1]
     c, s = math.cos(origin[2]), math.sin(origin[2])
@@ -34,12 +45,8 @@ def path_samples(points, step=.10):
 
 def scan_path_clear(points, scan, radius):
     """円形車体の掃引を光線の観測範囲と照合する。遮蔽・欠測・視野外は拒否する。"""
-    if (len(points) < 2 or len(scan.ranges) < 3
-            or not all(math.isfinite(v) for v in (*scan.pose, scan.angle_min, scan.range_min, scan.offset_x))
-            or scan.range_min < 0 or scan.range_max <= scan.range_min
-            or not math.isfinite(scan.angle_increment)
-            or scan.angle_increment <= 0 or not math.isfinite(scan.range_max)
-            or scan.range_max <= 0 or not math.isfinite(radius) or radius <= 0):
+    if (len(points) < 2 or not recovery_scan_metadata_valid(scan)
+            or not math.isfinite(radius) or radius <= 0):
         return False
     local = [local_point(p, scan.pose) for p in points]
     # 開始時に車体が既に占める円は観測不要。新しく占める領域だけを検査する。

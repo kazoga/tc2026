@@ -10,6 +10,9 @@ from types import SimpleNamespace as NS
 import pytest
 
 from test_stop_heading_integration import OfflineStopStack, Pose
+from tc_route_msgs.msg import Route as RouteMsg
+from robot_navigator.robot_navigator_node import RobotNavigator
+from route_follower.follower_core import Route, Waypoint
 
 
 def local_stack(monkeypatch):
@@ -106,3 +109,31 @@ def test_blocked_precise_local_goal_remains_retriable(monkeypatch):
     assert stack.core.avoid_plan_sequence == sequence + 1
     assert stack.states[-1].target_valid
     assert not stack.navigator._recovery_motion
+
+
+def test_replacement_route_during_avoidance_drives_through_to_finish(monkeypatch):
+    stack = local_stack(monkeypatch)
+    advance(stack)
+    assert stack.states[-1].state == 'AVOIDING'
+    stack.core.update_route(Route(8, [
+        Waypoint('replacement', Pose(1., 0.)),
+        Waypoint('finish', Pose(3., 0.)),
+    ]))
+    route = RouteMsg(version=8)
+    route.header.frame_id = 'map'
+    route.header.stamp = stack.navigator.get_clock().now().to_msg()
+    RobotNavigator.on_active_route(stack.navigator, route)
+
+    visited = set()
+    for _ in range(1200):
+        command = advance(stack)
+        visited.add(stack.core.index)
+        if stack.core.status.name == 'FINISHED':
+            break
+
+    assert stack.core.status.name == 'FINISHED'
+    assert visited == {0, 1}
+    assert math.hypot(stack.pose.x - 3., stack.pose.y) < stack.core.arrival_threshold
+    assert stack.states[-1].route_version == 8
+    assert not stack.states[-1].target_valid
+    assert command.linear.x == command.angular.z == 0.

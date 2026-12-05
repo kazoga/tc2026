@@ -1,14 +1,14 @@
-"""待機列の再観測と、低頻度の最終回復をFollowerCoreへ組み込む。"""
+"""低頻度の最終回復をFollowerCoreへ組み込む。"""
 from collections import deque
 import json
 import math
 import time
 
-from route_follower.recovery_core import local_point, world_point, validate_plan, recovery_route_indices, nearest_recovery_waypoint
+from route_follower.recovery_core import (local_point, world_point, validate_plan,
+    recovery_route_indices, nearest_recovery_waypoint, recovery_scan_metadata_valid)
 
 
 RECOVERY_DEFAULTS = {
-    'queue_recheck_interval_sec': 30.0,
     'recovery_enabled': True,
     'recovery_failure_threshold': 3,
     'recovery_no_space_sec': 60.0,
@@ -16,7 +16,7 @@ RECOVERY_DEFAULTS = {
     'recovery_reply_timeout_sec': 30.0,
     'recovery_progress_timeout_sec': 30.0,
     'recovery_max_distance_m': 15.0,
-    'recovery_robot_radius_m': .55,
+    'recovery_robot_radius_m': .45,
 }
 
 
@@ -26,7 +26,6 @@ class RecoveryBehavior:
         for name, value in RECOVERY_DEFAULTS.items():
             setattr(self, name, value)
         self._recovery_next_call = 0.0  # 次の再試行期限。先読み開始は最大30秒前。
-        self._queue_next_check = 0.0
         self._navigation_status = None
         self._ground_grid = None
         self._ground_grid_time = None
@@ -65,8 +64,6 @@ class RecoveryBehavior:
         self._recovery_best_distance = math.inf
         self._recovery_episode_index = self.index
         self._advice_purpose = 'classify'
-        self._queue_absent_confirmations = 0
-
     def validate_recovery_parameters(self):
         for name, default in RECOVERY_DEFAULTS.items():
             value = getattr(self, name)
@@ -80,6 +77,9 @@ class RecoveryBehavior:
                 raise ValueError(f'{name} must be positive and finite')
 
     def update_recovery_scan(self, scan, observed_age=0.):
+        if (scan is not None and not recovery_scan_metadata_valid(scan)
+                or not math.isfinite(observed_age) or observed_age < 0.):
+            scan = None
         with self._hint_lock:
             self._recovery_scan = scan
             self._recovery_scan_time = time.time()-observed_age if scan is not None else None
@@ -137,24 +137,8 @@ class RecoveryBehavior:
         if self._recovery_no_space_since is None:
             self._recovery_no_space_since = time.time()
 
-    def _queue_actor_blocks_recovery(self):
-        return self._advice_queue_actor and math.isfinite(self._signal_queue_stop_ahead_distance())
-
-    def _queue_recheck_due(self):
-        return (self.queue_recheck_interval_sec > 0 and self._advice_queue_actor
-                and math.isfinite(self._signal_queue_stop_ahead_distance())
-                and self._advice_stop_since is not None
-                and time.time()-self._advice_stop_since >= self.signal_queue_wait_sec
-                and time.time() >= self._queue_next_check and self._is_currently_stopped()
-                and self._advice_hint_fresh() and self._get_hint_snapshot()[3]
-                and self.status.name in ('WAITING_OBSTACLE', 'STAGNATION_DETECTED'))
-
     def _special_request(self):
         """再試行期限の最大30秒前から1件を先読みする。失敗も1回に数える。"""
-        if self._queue_recheck_due():
-            self._queue_next_check = time.time()+self.queue_recheck_interval_sec
-            return 'queue_recheck', json.dumps({'previous_observation': self._obstacle_observation,
-                                               'elapsed_sec': time.time()-self._advice_stop_since})
         if (self.recovery_enabled and self._recovery_required and not self._recovery_active
                 and self._recovery_pending_plan is None
                 and self.status.name == 'WAITING_OBSTACLE'
@@ -166,11 +150,18 @@ class RecoveryBehavior:
                 and all(math.isfinite(v) for v in (self.current_pose.x, self.current_pose.y, self.current_pose.yaw))
                 and self._advice_hint_fresh()
                 and self._get_hint_snapshot()[3] and self._get_hint_snapshot()[0]
-                and not self._queue_actor_blocks_recovery()):
+                and not math.isfinite(self._signal_queue_stop_ahead_distance())):
             # 再試行期限を進め、回答失敗でも同じ期限への先読みを連発しない。
             self._recovery_next_call = max(time.time(), self._recovery_next_call)+self.recovery_cooldown_sec
-            self._recovery_request_data = self._build_recovery_context()
-            return 'recovery', json.dumps(self._recovery_request_data, allow_nan=False)
+            try:
+                context = self._build_recovery_context()
+                context_json = json.dumps(context, allow_nan=False)
+            except (TypeError, ValueError, OverflowError):
+                self._recovery_request_data = None
+                self._reject_recovery_proposal('recovery_invalid_context')
+                return None
+            self._recovery_request_data = context
+            return 'recovery', context_json
         return None
 
     def _set_recovery_execution_deadline(self):
@@ -280,25 +271,13 @@ class RecoveryBehavior:
         if self._advice_purpose == 'classify':
             return
         if self._advice_inflight:
-            limit = self.recovery_reply_timeout_sec if self._advice_purpose == 'recovery' else self.advice_wait_limit_sec
-            if self._advice_request_time is not None and time.time()-self._advice_request_time >= limit:
+            if (self._advice_request_time is not None
+                    and time.time()-self._advice_request_time >= self.recovery_reply_timeout_sec):
                 self.submit_advice(None, 'timeout', self.advice_request_context)
             else:
                 return
         decision = self._take_advice_for_current_waypoint()
-        purpose = self._advice_purpose
         self._advice_purpose = 'classify'
-        if purpose == 'queue_recheck':
-            absent = (decision is not None and decision.confidence >= .5
-                      and decision.obstacle_class in ('cone','pole','grass','fixed')
-                      and decision.previous_actor_absent and not decision.nearby_actor_possible
-                      and not decision.is_moving)
-            self._queue_absent_confirmations = self._queue_absent_confirmations+1 if absent else 0
-            if self._queue_absent_confirmations >= 2:
-                self._advice_queue_actor = False
-                self._advice_episode_done = False
-                self.last_stagnation_reason = 'queue_actor_departed'
-            return
         self._discard_advice()
         reason = self._advice_failure_reason or 'recovery_unavailable'
         if decision is not None:
@@ -314,7 +293,7 @@ class RecoveryBehavior:
         context = self._recovery_request_data
         if context is None or context['route_version'] != self.route_version or context['waypoint_index'] != self.index:
             return 'recovery_context_changed'
-        if self._queue_actor_blocks_recovery():
+        if math.isfinite(self._signal_queue_stop_ahead_distance()):
             return 'recovery_queue'
         if self._is_road_blocked_sustained():
             return 'recovery_road_blocked'
@@ -477,8 +456,6 @@ class RecoveryBehavior:
             self.status = type(self.status).RUNNING
             return None
         eligible = self.status.name in ('RUNNING','AVOIDING','STAGNATION_DETECTED','WAITING_OBSTACLE')
-        if self._advice_purpose == 'queue_recheck':
-            self._consume_special_result()
         if not eligible or not self.use_ai_advice or not self.recovery_enabled:
             if self._recovery_pending_plan is not None:
                 self._reject_recovery_proposal('recovery_context_changed')
@@ -488,9 +465,9 @@ class RecoveryBehavior:
         self._consume_special_result()
         self._try_pending_recovery(blocked, enough)
         if self._recovery_active:
-            if self._queue_actor_blocks_recovery() or self._is_road_blocked_sustained():
+            if self._is_road_blocked_sustained():
                 self._recovery_local_wait_since = None
-                return self._retry_obstacle('recovery_queue_or_road_blocked')
+                return self._retry_obstacle('recovery_road_blocked')
             if self._recovery_local_wait_since is not None:
                 return self._tick_recovery_local_wait(blocked, enough)
             label, goal = self.avoid_subgoals[0]
@@ -535,8 +512,6 @@ class RecoveryBehavior:
             return self._recovery_output()
         if enough and self._advice_hint_fresh() and not blocked:
             return None
-        if self._queue_actor_blocks_recovery():
-            return None
         if (self._recovery_failures >= (1 if self.gpt_test_mode else self.recovery_failure_threshold)
                 or self._recovery_no_space_since is not None
                 and time.time()-self._recovery_no_space_since >= self.recovery_no_space_sec):
@@ -544,12 +519,6 @@ class RecoveryBehavior:
         if not self._recovery_required:
             return None
         if self._advice_purpose == 'classify':
-            decision = self._advice_result
-            if (decision is not None and decision.confidence >= .5
-                    and (decision.obstacle_class in ('person','robot') or decision.nearby_actor_possible)
-                    and math.isfinite(self._signal_queue_stop_ahead_distance())):
-                self._advice_queue_actor = True
-                return None
             self._discard_advice()
         if self.avoid_active:
             self._remember_failed_maneuver('recovery_escalation')

@@ -108,6 +108,7 @@ def test_manual_stop_then_three_green_decisions_resume_crossing(
     core.tick()
     core.update_pose(core.get_current_waypoint().pose)
     stop_clock.settle(core)
+    core.update_hint_stat(False, 0., 0., True)
     core.tick()
     assert core.status == follower.FollowerStatus.WAITING_STOP
     assert core.get_current_waypoint_label() == manual_label

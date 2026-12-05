@@ -105,7 +105,8 @@ class DriveModeCore:
         if self._mode == MODE_AUTONOMOUS:
             reason = self._update_autonomous_transition(now_s, joy_available, l1_pressed, ps_pressed, reason)
         else:
-            reason = self._update_manual_transition(now_s, l1_pressed, autonomous_alive, reason)
+            reason = self._update_manual_transition(
+                now_s, joy_available and not joy_reason, l1_pressed, autonomous_alive, reason)
 
         return self._select_output(
             now_s=now_s,
@@ -145,6 +146,7 @@ class DriveModeCore:
     def _update_manual_transition(
         self,
         now_s: float,
+        joy_valid: bool,
         l1_pressed: bool,
         autonomous_alive: bool,
         reason: str,
@@ -153,6 +155,11 @@ class DriveModeCore:
         if not self._config.allow_auto_resume:
             self._l1_release_start_s = None
             return 'manual_locked'
+        if not joy_valid:
+            # 未受信・途絶・不正なJoyはL1解放の証拠にならない。
+            # 復帰後は新鮮な正常入力で解放時間を計測し直す。
+            self._l1_release_start_s = None
+            return reason
         if l1_pressed:
             self._l1_release_start_s = None
             return 'manual_l1_hold'
@@ -248,7 +255,10 @@ class DriveModeCore:
     def _resolve_joy(self, now_s: float, joy: JoySnapshot | None) -> tuple[bool, bool, bool, str]:
         if joy is None:
             return False, False, False, 'joy_not_received'
-        if now_s - joy.stamp_s > self._config.joy_timeout_s:
+        age = now_s - joy.stamp_s
+        if not math.isfinite(age) or age < 0.0:
+            return False, False, False, 'joy_timestamp_invalid'
+        if age > self._config.joy_timeout_s:
             return False, False, False, 'joy_timeout'
         l1, l1_ok = self._button_pressed(joy.buttons, self._config.l1_button_index)
         ps, ps_ok = self._button_pressed(joy.buttons, self._config.ps_button_index)

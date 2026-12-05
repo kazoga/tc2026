@@ -31,7 +31,7 @@ from geometry_msgs.msg import PoseWithCovarianceStamped, PoseStamped, Pose, Quat
 from nav_msgs.msg import Odometry, OccupancyGrid
 from sensor_msgs.msg import LaserScan
 from route_follower.recovery_behavior import RECOVERY_DEFAULTS
-from route_follower.recovery_core import RecoveryScan, GroundGrid
+from route_follower.recovery_core import RecoveryScan, GroundGrid, recovery_scan_metadata_valid
 from std_msgs.msg import Header, Bool, Int32
 from std_srvs.srv import SetBool
 from tc_route_msgs.msg import (  # type: ignore
@@ -134,7 +134,6 @@ class RouteFollowerNode(Node):
         self.declare_parameter("advice_budget_total", 0)
         self.declare_parameter("max_obstacle_wait_sec", 20.0)
         self.declare_parameter("avoidance_retry_wait_sec", 10.0)
-        self.declare_parameter("signal_queue_wait_sec", 60.0)
         self.declare_parameter("signal_queue_approach_distance_m", 15.0)
         self.declare_parameter("layer_clearance_timeout_sec", 2.0)
 
@@ -201,11 +200,10 @@ class RouteFollowerNode(Node):
             self.get_parameter("advice_budget_total").value)
         self.core.max_obstacle_wait_sec = float(
             self.get_parameter("max_obstacle_wait_sec").value)
-        for name in ('signal_queue_wait_sec', 'avoidance_retry_wait_sec'):
-            value = float(self.get_parameter(name).value)
-            if not math.isfinite(value) or value <= 0.0:
-                raise ValueError(f'{name}は正の有限値が必要です')
-            setattr(self.core, name, value)
+        retry_wait = float(self.get_parameter("avoidance_retry_wait_sec").value)
+        if not math.isfinite(retry_wait) or retry_wait <= 0.0:
+            raise ValueError('avoidance_retry_wait_secは正の有限値が必要です')
+        self.core.avoidance_retry_wait_sec = retry_wait
         self.core.signal_queue_approach_distance_m = float(
             self.get_parameter("signal_queue_approach_distance_m").value)
         if (not math.isfinite(self.core.signal_queue_approach_distance_m)
@@ -449,7 +447,8 @@ class RouteFollowerNode(Node):
                             tuple(msg.ranges), float(msg.angle_min), float(msg.angle_increment),
                             float(msg.range_min), float(msg.range_max),
                             float(self.get_parameter('recovery_scan_offset_x_m').value))
-        self.core.update_recovery_scan(scan, observed_age=now-stamp(msg.header))
+        self.core.update_recovery_scan(scan if recovery_scan_metadata_valid(scan) else None,
+                                       observed_age=now-stamp(msg.header))
 
     def _on_hint(self, msg: ObstacleAvoidanceHint) -> None:
         """障害物回避ヒントトピック受信時の処理."""

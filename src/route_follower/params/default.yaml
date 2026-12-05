@@ -13,7 +13,7 @@ route_follower:
     avoid_rejoin_max_waypoints: 5
     avoid_rejoin_max_distance_m: 15.0
 
-    # 通常・通信失敗・無応答は20秒、信号待機列は全分類・無応答とも60秒で再評価する。
+    # 通常・通信失敗・無応答は20秒で再評価する。
     use_ai_advice: true
     advice_trigger_hold_sec: 0.0
     advice_wait_limit_sec: 10.0
@@ -24,12 +24,10 @@ route_follower:
     max_obstacle_wait_sec: 20.0
     # 実行済みの回避が失敗した後は、再停止確認から再分類なしで再試行する。
     avoidance_retry_wait_sec: 10.0
-    signal_queue_wait_sec: 60.0
+    # 停止線の手前の経路距離。この区間では前方が空いた時だけ追従を再開する。
     signal_queue_approach_distance_m: 15.0
     layer_clearance_timeout_sec: 2.0
 
-    # 待機列の退出は時間だけで確定せず、間隔を空けた2回の観測で確認する。
-    queue_recheck_interval_sec: 30.0
     recovery_enabled: true
     recovery_failure_threshold: 3
     recovery_no_space_sec: 60.0
@@ -38,6 +36,6 @@ route_follower:
     recovery_reply_timeout_sec: 30.0
     recovery_progress_timeout_sec: 30.0
     recovery_max_distance_m: 15.0
-    recovery_robot_radius_m: 0.55
+    recovery_robot_radius_m: 0.45
     recovery_scan_frame: "laser"
     recovery_scan_offset_x_m: 0.075

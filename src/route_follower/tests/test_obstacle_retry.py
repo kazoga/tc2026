@@ -37,9 +37,9 @@ class Scenario:
             assert self.core.status != FollowerStatus.ERROR
 
 
-@pytest.mark.parametrize('queue,kind', [(False, 'fixed'), (False, 'unknown'), (True, 'fixed')])
-def test_repeated_failed_maneuvers_retry_as_unknown_without_gpt_dependency(monkeypatch, queue, kind):
-    s = Scenario(monkeypatch, queue=queue)
+@pytest.mark.parametrize('kind', ['fixed', 'unknown'])
+def test_repeated_failed_maneuvers_retry_as_unknown_without_gpt_dependency(monkeypatch, kind):
+    s = Scenario(monkeypatch)
     request = s.core.take_advice_request()
     assert request is not None
     s.core.submit_advice(AdviceDecision(action='avoid', obstacle_class=kind, confidence=.9),
@@ -47,8 +47,8 @@ def test_repeated_failed_maneuvers_retry_as_unknown_without_gpt_dependency(monke
     original_confirmation = s.core._advice_stop_since
     for attempt in range(1, 9):
         confirmed = s.core._obstacle_retry_since if attempt > 1 else s.core._advice_stop_since
-        if queue or kind == 'unknown' or attempt > 1:
-            delay = 10. if attempt > 1 else 60. if queue else 20.
+        if kind == 'unknown' or attempt > 1:
+            delay = 10. if attempt > 1 else 20.
             remaining = confirmed + delay - s.now
             if remaining > .2:
                 s.advance(remaining - .2)
@@ -132,9 +132,9 @@ def test_retry_needs_fresh_hint_and_stopped_wheels(monkeypatch, missing):
     assert s.core.take_advice_request() is None
 
 
-@pytest.mark.parametrize('queue,limit', [(False, 20.), (True, 60.)])
-def test_replan_failure_is_unknown_and_lidar_recovery_does_not_restart_deadline(monkeypatch, queue, limit):
-    s = Scenario(monkeypatch, queue=queue)
+def test_replan_failure_is_unknown_and_lidar_recovery_does_not_restart_deadline(monkeypatch):
+    s = Scenario(monkeypatch)
+    limit = 20.
     s.core._enter_waiting_reroute()
     s.core.notify_reroute_failed('planner_unavailable')
     confirmed = s.core._advice_stop_since
@@ -146,39 +146,6 @@ def test_replan_failure_is_unknown_and_lidar_recovery_does_not_restart_deadline(
     s.advance(.1)
     assert s.core.status == FollowerStatus.AVOIDING
     assert s.core._advice_stop_since == confirmed
-
-
-def test_retry_preserves_known_actor_in_signal_queue_until_front_clears(monkeypatch):
-    s = Scenario(monkeypatch, queue=True)
-    s.core._advice_queue_actor = True
-    s.core._retry_obstacle('reroute_timeout')
-    s.advance(180.)
-    assert s.core.status == FollowerStatus.WAITING_OBSTACLE
-    assert not s.core.avoid_active
-    s.advance(.1, blocked=False)
-    assert s.core.status == FollowerStatus.RUNNING
-    assert not s.core._advice_queue_actor
-
-
-@pytest.mark.parametrize('failure', ['failed', 'timeout'])
-def test_replan_wait_cannot_forget_recognized_queue_actor(monkeypatch, failure):
-    s = Scenario(monkeypatch, queue=True)
-    request = s.core.take_advice_request()
-    s.core.submit_advice(AdviceDecision(action='wait', obstacle_class='robot', confidence=.9),
-                         context=request.context)
-    s.advance(.1)
-    assert s.core._advice_queue_actor
-    s.core._enter_waiting_reroute()
-    s.advance(1.)
-    assert s.core._advice_queue_actor
-    if failure == 'failed':
-        s.core.notify_reroute_failed('no route')
-    s.advance(120.)
-    assert s.core.status == FollowerStatus.WAITING_OBSTACLE
-    assert s.core._advice_queue_actor and not s.core.avoid_active
-    s.advance(.1, blocked=False)
-    assert s.core.status == FollowerStatus.RUNNING
-    assert not s.core._advice_queue_actor
 
 
 def test_front_clearing_resumes_even_while_replan_is_unanswered(monkeypatch):
@@ -199,20 +166,6 @@ def test_front_clearing_while_replan_is_unanswered_cannot_release_arrived_stop(m
     assert s.core.index == 0
 
 
-def test_unknown_retry_entering_queue_extends_deadline_to_sixty_seconds(monkeypatch):
-    s = Scenario(monkeypatch)
-    s.core._retry_obstacle('no_hint')
-    confirmed = s.core._advice_stop_since
-    s.advance(19.)
-    s.core.route.waypoints[0].line_stop = True
-    s.core.route.waypoints.append(Waypoint('signal', Pose(20., 0.), signal_stop=True))
-    s.advance(1.2)
-    assert s.core.status == FollowerStatus.WAITING_OBSTACLE
-    assert s.core.obstacle_wait_until == pytest.approx(confirmed + 60.)
-    s.advance(40.)
-    assert s.core.status == FollowerStatus.AVOIDING
-
-
 def test_waiting_for_replan_cannot_extend_unknown_deadline(monkeypatch):
     s = Scenario(monkeypatch)
     confirmed = s.core._advice_stop_since
@@ -228,9 +181,9 @@ def test_waiting_for_replan_cannot_extend_unknown_deadline(monkeypatch):
     assert s.core.status == FollowerStatus.AVOIDING
 
 
-@pytest.mark.parametrize('queue,limit', [(False, 20.), (True, 60.)])
-def test_initial_hint_shortage_uses_unknown_deadline_from_stop_confirmation(monkeypatch, queue, limit):
-    s = Scenario(monkeypatch, queue=queue, hints=False)
+def test_initial_hint_shortage_uses_unknown_deadline_from_stop_confirmation(monkeypatch):
+    s = Scenario(monkeypatch, hints=False)
+    limit = 20.
     assert s.core.status == FollowerStatus.WAITING_OBSTACLE
     confirmed = s.core._advice_stop_since
     assert confirmed is not None and s.now - confirmed < .2
@@ -296,9 +249,8 @@ def test_new_route_discards_retry_and_old_failure_cannot_stop_it(monkeypatch):
     assert s.core.route_active and not s.core._obstacle_retry_pending
 
 
-@pytest.mark.parametrize('queue', [False, True])
-def test_failed_maneuver_retries_in_ten_seconds_without_classification(monkeypatch, queue):
-    s=Scenario(monkeypatch,queue=queue);c=s.core
+def test_failed_maneuver_retries_in_ten_seconds_without_classification(monkeypatch):
+    s=Scenario(monkeypatch);c=s.core
     c._advice_stop_since=s.now-61.
     assert c._start_avoidance_sequence(c.route.waypoints[0],c.current_pose,.8,.9)
     c._retry_obstacle('avoidance_failed')
@@ -326,12 +278,176 @@ def test_failed_maneuver_clock_starts_after_wheels_stop(monkeypatch):
     s.advance(.3);assert c.avoid_active
 
 
-def test_short_retry_keeps_queue_actor_prohibition_and_freshness(monkeypatch):
-    s=Scenario(monkeypatch,queue=True);c=s.core;c._advice_stop_since=s.now-61.
-    assert c._start_avoidance_sequence(c.route.waypoints[0],c.current_pose,.8,.9)
-    c._retry_obstacle('avoidance_failed');c._advice_queue_actor=True
-    s.advance(12.);assert not c.avoid_active
-    s.advance(2.,hints=False)
-    c._advice_queue_actor=False
-    s.advance(.1,hints=False);assert not c.avoid_active
-    s.advance(.1);assert c.avoid_active
+def start_classified_avoidance(s):
+    request = s.core.take_advice_request()
+    assert request is not None
+    assert s.core.submit_advice(
+        AdviceDecision(action='avoid', obstacle_class='fixed', confidence=.9),
+        context=request.context)
+    for _ in range(610):
+        s.advance(.1)
+        if s.core.avoid_active:
+            return
+    pytest.fail('initial avoidance did not start')
+
+
+@pytest.mark.parametrize('clear_during_motion', [False, True])
+def test_moved_avoidance_restop_uses_ten_second_retry_without_new_classification(
+        monkeypatch, clear_during_motion):
+    s = Scenario(monkeypatch)
+    start_classified_avoidance(s)
+    s.core.update_pose(Pose(-.05, .02))
+    s.advance(.5, speed=.2, blocked=not clear_during_motion)
+    s.advance(2.2)
+    assert s.core.status == FollowerStatus.WAITING_OBSTACLE
+    assert s.core._obstacle_retry_pending and s.core._obstacle_retry_after_avoidance
+    assert not s.core.avoid_active and not s.core.avoid_subgoals
+    assert s.core.take_advice_request() is None
+    confirmed = s.core._obstacle_retry_since
+    assert confirmed is not None
+    s.advance(confirmed + 9.8 - s.now)
+    assert not s.core.avoid_active and s.core.avoid_attempt_count == 1
+    s.advance(.3)
+    assert s.core.status == FollowerStatus.AVOIDING
+    assert s.core.avoid_attempt_count == 2 and s.core.take_advice_request() is None
+
+
+def test_moved_avoidance_hint_outage_keeps_short_retry_deadline(monkeypatch):
+    s = Scenario(monkeypatch)
+    start_classified_avoidance(s)
+    s.advance(.5, speed=.2)
+    s.advance(2.2, hints=False)
+    assert s.core._obstacle_retry_pending and s.core._obstacle_retry_after_avoidance
+    confirmed = s.core._obstacle_retry_since
+    s.advance(12., hints=False)
+    assert not s.core.avoid_active and s.core.take_advice_request() is None
+    assert s.core._obstacle_retry_since == confirmed
+    s.advance(.1)
+    assert s.core.avoid_active and s.core.avoid_attempt_count == 2
+
+
+@pytest.mark.parametrize('hints', [False, True])
+@pytest.mark.parametrize('last_goal', [False, True])
+def test_local_subgoal_arrival_precedes_restop_failure_and_reclassification(
+        monkeypatch, hints, last_goal):
+    s = Scenario(monkeypatch)
+    start_classified_avoidance(s)
+    s.advance(.5, speed=.2)
+    if last_goal:
+        s.core.update_pose(s.core.avoid_subgoals[0][1])
+        s.advance(.1, speed=.2)
+    # Stop samples may arrive before the next control tick and the arrival pose.
+    for _ in range(22):
+        s.now += .1
+        s.core.update_wheel_odometry(0., 0.)
+    if hints:
+        s.core.update_hint_stat(True, .8, .9, True)
+    s.core.update_pose(s.core.avoid_subgoals[0][1])
+    s.core.tick()
+    assert not s.core._obstacle_retry_pending
+    if last_goal:
+        assert s.core.status == FollowerStatus.RUNNING
+        assert s.core.avoid_completed and not s.core.avoid_active
+        assert not s.core.avoid_subgoals
+    else:
+        assert s.core.status == FollowerStatus.AVOIDING
+        assert s.core.avoid_subgoals[0][0] == 'avoid_forward_L'
+        assert s.core.take_advice_request() is None
+        if hints:
+            s.advance(.1)
+            assert s.core.status == FollowerStatus.AVOIDING
+            assert not s.core._obstacle_retry_pending
+
+
+@pytest.mark.parametrize('move_in_second_step', [False, True])
+def test_second_local_subgoal_uses_its_own_motion_and_stagnation_window(
+        monkeypatch, move_in_second_step):
+    s = Scenario(monkeypatch)
+    start_classified_avoidance(s)
+    s.advance(.5, speed=.2)
+    for _ in range(22):
+        s.now += .1
+        s.core.update_wheel_odometry(0., 0.)
+    s.core.update_hint_stat(True, .8, .9, True)
+    s.core.update_pose(s.core.avoid_subgoals[0][1])
+    s.core.tick()
+    assert s.core.avoid_subgoals[0][0] == 'avoid_forward_L'
+    s.advance(.1)
+    assert s.core.status == FollowerStatus.AVOIDING
+    assert not s.core._obstacle_retry_pending
+    if move_in_second_step:
+        s.advance(.5, speed=.2)
+        s.advance(2.2)
+    else:
+        s.advance(14.7)
+        assert s.core.status == FollowerStatus.AVOIDING
+        assert not s.core._obstacle_retry_pending
+        s.advance(.5)
+    assert s.core.status == FollowerStatus.WAITING_OBSTACLE
+    assert s.core._obstacle_retry_pending and s.core._obstacle_retry_after_avoidance
+    assert s.core.take_advice_request() is None
+    confirmed = s.core._obstacle_retry_since
+    s.advance(confirmed + 9.8 - s.now)
+    assert not s.core.avoid_active
+    s.advance(.3)
+    assert s.core.avoid_attempt_count == 2
+
+
+def test_rotation_between_ticks_counts_as_motion_before_restop(monkeypatch):
+    s = Scenario(monkeypatch)
+    start_classified_avoidance(s)
+    # A fresh angular-motion sample must survive a later stopped sample before tick.
+    s.now += .01
+    s.core.update_wheel_odometry(0., .2)
+    s.now += .01
+    s.core.update_wheel_odometry(0., 0.)
+    s.advance(2.2)
+    assert s.core.status == FollowerStatus.WAITING_OBSTACLE
+    assert s.core._obstacle_retry_pending and s.core._obstacle_retry_after_avoidance
+    assert s.core.take_advice_request() is None
+
+
+def test_clear_front_during_local_stop_keeps_the_active_maneuver(monkeypatch):
+    s = Scenario(monkeypatch)
+    start_classified_avoidance(s)
+    s.advance(.5, speed=.2)
+    s.advance(2.2, blocked=False)
+    assert s.core.status == FollowerStatus.AVOIDING
+    assert s.core.avoid_active and not s.core._obstacle_retry_pending
+    assert s.core.avoid_attempt_count == 1 and s.core.take_advice_request() is None
+    s.advance(.1)
+    assert s.core._obstacle_retry_pending
+
+
+def test_odom_gap_without_motion_does_not_trigger_the_short_failure_path(monkeypatch):
+    s = Scenario(monkeypatch)
+    start_classified_avoidance(s)
+    s.advance(1., odom=False)
+    s.advance(2.2)
+    assert s.core.status == FollowerStatus.AVOIDING
+    assert s.core.avoid_active and not s.core._obstacle_retry_pending
+    assert s.core.take_advice_request() is None
+
+
+def test_road_blocked_confirmation_takes_priority_over_local_restop_retry(monkeypatch):
+    s = Scenario(monkeypatch)
+    start_classified_avoidance(s)
+    s.advance(.5, speed=.2)
+    s.core.update_control_inputs(road_blocked=True)
+    blocked_since = s.now
+    s.advance(2.2)
+    confirmed = s.core._advice_stop_since
+    assert s.core.status == FollowerStatus.AVOIDING
+    assert not s.core._obstacle_retry_pending and s.core.take_advice_request() is None
+    s.advance(blocked_since + 5.1 - s.now)
+    assert s.core.status == FollowerStatus.WAITING_REROUTE
+    assert s.core.last_stagnation_reason == 'road_blocked'
+    assert s.core._reroute_stop_since == confirmed
+    s.core.notify_reroute_failed('planner_unavailable')
+    assert s.core._advice_stop_since == confirmed
+    assert s.core._obstacle_retry_after_avoidance
+    assert s.core._obstacle_retry_since == s.now
+    s.advance(9.8)
+    assert not s.core.avoid_active
+    s.advance(.3)
+    assert s.core.avoid_attempt_count == 2

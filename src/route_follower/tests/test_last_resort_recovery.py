@@ -1,6 +1,7 @@
 """最終回復の発動、頻度、経路検査、成功・再失敗と待機列の再評価。"""
 import json
 import math
+from dataclasses import replace
 from types import SimpleNamespace as NS
 import pytest
 from route_follower.follower_core import FollowerCore, Pose, Route, Waypoint, AdviceDecision
@@ -42,6 +43,49 @@ class Scene:
             'rejoin_index':index,'rationale':'tested'}))
         assert self.core.submit_advice(decision,context=request.context)
         self.advance(.1)
+
+
+@pytest.mark.parametrize('changes', [
+    {'angle_min': float('nan')}, {'angle_increment': float('nan')},
+    {'range_max': float('inf')}, {'offset_x': float('nan')},
+    {'angle_min': 1e308, 'angle_increment': 1e308},
+])
+def test_invalid_reference_scan_does_not_block_recovery(monkeypatch, changes):
+    s = Scene(monkeypatch)
+    s.scan = replace(s.scan, **changes)
+    request = s.require_recovery()
+    assert request.purpose == 'recovery'
+    context = json.loads(request.context_json)
+    assert context['scan_rays_angle_range'] == []
+    assert context['scan_origin_map'] is None
+    assert s.core.status.name == 'WAITING_OBSTACLE'
+    s.answer(request, [{'x': 1., 'y': 1.}])
+    assert s.core._recovery_active
+
+
+def test_reference_scan_missing_beams_are_json_safe(monkeypatch):
+    s = Scene(monkeypatch)
+    s.scan = replace(s.scan, ranges=(math.nan, math.inf, -math.inf, 3.))
+    request = s.require_recovery()
+    context = json.loads(request.context_json)
+    assert [ray[1] for ray in context['scan_rays_angle_range']] == [None, 20., None, 3.]
+
+
+def test_invalid_recovery_context_waits_for_next_retry_slot(monkeypatch):
+    s = Scene(monkeypatch)
+    core = s.core
+    build_context = core._build_recovery_context
+    monkeypatch.setattr(core, '_build_recovery_context', lambda: {'invalid': math.nan})
+    assert s.require_recovery() is None
+    assert core.status.name == 'WAITING_OBSTACLE'
+    assert not core._recovery_active and not core._advice_inflight
+    assert core._recovery_request_data is None
+    assert core._recovery_history[-1]['reason'] == 'recovery_invalid_context'
+    monkeypatch.setattr(core, '_build_recovery_context', build_context)
+    s.advance(.1)
+    assert core.take_advice_request() is None
+    s.advance(core._recovery_next_call - 30. - s.now + .1)
+    assert core.take_advice_request().purpose == 'recovery'
 
 
 def test_three_actual_failures_escalate_but_two_do_not(monkeypatch):
@@ -203,36 +247,6 @@ def test_due_prefetch_requires_current_inputs_and_confirmed_stop(monkeypatch,mis
     assert c._recovery_active
 
 
-def test_known_actor_blocks_rescue_and_is_rechecked_at_sixty_then_thirty(monkeypatch):
-    s=Scene(monkeypatch,queue=True);c=s.core;r=c.take_advice_request()
-    c.submit_advice(AdviceDecision(obstacle_class='person',confidence=.9,action='wait'),context=r.context)
-    s.advance(.1);c._recovery_failures=5
-    s.advance(59.6);assert c.take_advice_request() is None
-    s.advance(.5);r=c.take_advice_request();assert r.purpose=='queue_recheck'
-    absent=AdviceDecision(obstacle_class='fixed',confidence=.9,previous_actor_absent=True)
-    c.submit_advice(absent,context=r.context);s.advance(.1)
-    assert c._advice_queue_actor and not c._recovery_required
-    s.advance(29.7);assert c.take_advice_request() is None
-    s.advance(.4);r=c.take_advice_request();assert r.purpose=='queue_recheck'
-    c.submit_advice(absent,context=r.context);s.advance(.1)
-    assert not c._advice_queue_actor
-    assert c._recovery_required
-
-
-@pytest.mark.parametrize('answer',[None,AdviceDecision(obstacle_class='unknown',confidence=.9),
-    AdviceDecision(obstacle_class='fixed',confidence=.9,previous_actor_absent=True,nearby_actor_possible=True),
-    AdviceDecision(obstacle_class='fixed',confidence=.4,previous_actor_absent=True)])
-def test_unknown_error_nearby_actor_or_low_confidence_never_releases_queue(monkeypatch,answer):
-    s=Scene(monkeypatch,queue=True);c=s.core;r=c.take_advice_request()
-    c.submit_advice(AdviceDecision(obstacle_class='robot',confidence=.9,action='wait'),context=r.context)
-    s.advance(61)
-    for _ in range(3):
-        r=c.take_advice_request();assert r.purpose=='queue_recheck'
-        c.submit_advice(answer,'failure' if answer is None else '',r.context)
-        s.advance(30.1)
-    assert c._advice_queue_actor and not c.avoid_active
-
-
 @pytest.mark.parametrize('points,index,reason',[
     ([{'x':1,'y':1}]*4,0,'schema'),([{'x':float('nan'),'y':0}],0,'coordinates'),
     ([{'x':1,'y':1}],1,'rejoin'),([{'x':16,'y':1}],0,'range'),
@@ -298,12 +312,6 @@ def test_sensor_freshness_uses_observation_time(monkeypatch):
     assert c._fresh_ground() and c._fresh_recovery_scan()
     s.now+=.1
     assert c._fresh_ground() is None and c._fresh_recovery_scan() is None
-
-
-def test_normal_actor_latch_does_not_become_permanent_queue_hold(monkeypatch):
-    s=Scene(monkeypatch);s.core._advice_queue_actor=True
-    assert s.require_recovery().purpose=='recovery'
-
 
 
 def test_rejoin_a_later_stop_uses_its_stop_condition_immediately(monkeypatch):

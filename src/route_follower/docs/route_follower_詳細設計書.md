@@ -190,7 +190,7 @@ GUI を持たない。
 | `advice_cooldown_sec` / `advice_cooldown_m` | 再要求の抑制（7.8 節） |
 | `advice_budget_per_min` / `advice_budget_total` | 呼び出し回数の上限（7.8 節） |
 | `avoidance_retry_wait_sec` | 回避動作失敗後の再停止確認からの再試行期限。既定10秒。GPT再分類を挟まない |
-| `max_obstacle_wait_sec` / `signal_queue_wait_sec` | 通常20秒と信号待機列60秒の再評価期限（6.4 節） |
+| `max_obstacle_wait_sec` / `signal_queue_approach_distance_m` | 通常の再評価期限20秒と、信号待機列の適用距離15m（6.4 節） |
 | `layer_clearance_timeout_sec` | 実測空き幅を上限に使う鮮度（7.7 節） |
 | `road_blocked_confirmation_sec` | 封鎖継続の確認（7.5 節）。負なら 0.0 へ補正 |
 
@@ -287,13 +287,14 @@ dataclass で状態を持つ。`Pose` は xy と yaw に加えて四元数 4 成
 | `WAITING_STOP` | 再開入力かつ最終点 | `FINISHED` |
 | `RUNNING`・`AVOIDING` | 障害物で停止確認、分類有効 | `STAGNATION_DETECTED` |
 | `STAGNATION_DETECTED` | 通常区間で固定物の有効な回答 | `AVOIDING`、候補なしならno_space待機 |
-| `STAGNATION_DETECTED` | 人・ロボット・不明・回答失敗、または待機列で固定物の回答 | `WAITING_OBSTACLE` |
+| `STAGNATION_DETECTED` | 通常区間で人・ロボット・不明・回答失敗 | `WAITING_OBSTACLE` |
 | `WAITING_OBSTACLE` | 新鮮なヒント統計が前方開通 | 保持目標へ復帰。未完了回避があれば`AVOIDING` |
-| `WAITING_OBSTACLE` | 待機上限超過かつ回避可能。待機列で人・ロボットと認識済みの場合を除く | `AVOIDING` |
-| `WAITING_OBSTACLE` | 待機列で人・ロボットと認識済み、期限超過 | `WAITING_OBSTACLE`を維持 |
+| `WAITING_OBSTACLE` | 通常区間で待機上限超過かつ回避可能 | `AVOIDING` |
+| `WAITING_OBSTACLE` | 信号待機列で前方閉塞またはヒント不足・期限超過 | `WAITING_OBSTACLE`を維持 |
 | `WAITING_OBSTACLE` | 待機上限超過かつ幾何条件で回避不可 | `RUNNING`でno_space待機 |
 | `AVOIDING` | サブゴールを消化 | `RUNNING`（復帰点へ） |
 | `AVOIDING` | 回避中に再滞留 | 古い回避目標を破棄し、不明として`WAITING_OBSTACLE` |
+| `AVOIDING`・`STAGNATION_DETECTED`・`WAITING_OBSTACLE` | require_manual_startのない新経路の適用 | `RUNNING`（新経路のstart_indexから到達・停止判定） |
 | `WAITING_REROUTE` | 新しい経路の適用 | `RUNNING` |
 | `WAITING_REROUTE` | 期限超過、または再計画失敗の通知 | 経路を保持し、不明として`WAITING_OBSTACLE` |
 | 任意の状態（FINISHED・ERRORを含む） | require_manual_start付き経路の適用 | IDLE |
@@ -343,25 +344,28 @@ GPT分類の停止時処理（7.8節）を優先し、それが対象外の場�
 
 `no_space` では現在の経路を保持し、再計画の成立に依存せず前方開通と使用可能幅を監視する。
 幅0の横断歩道上で人や他のロボットに止められた場合も、障害物が動けば再開する。
-回避動作中の再滞留は失敗した目標を取消し、不明の待機へ戻る。
+通常回避では、局所目標への到達処理を優先する。未到達のまま並進・旋回を観測した後、
+新鮮なヒントで前方閉塞が続き、車輪停止が確認されたら（既定2秒）、失敗した目標を取り消して不明の待機へ戻る。
+移動は各車輪サンプルから記録し、制御周期間の旋回も含める。計測の途絶だけを移動とは扱わない。
+移動履歴の基準は局所目標の設定ごとに更新し、前の目標の移動・停止を次の目標へ持ち越さない。
+局所目標の設定後に一度も動いていない場合は、グレース期間後の滞留判定（既定15秒）で失敗を判断する。
+明示的な経路封鎖は5秒の継続と車輪停止を確認して再計画へ進む。
 回避失敗後の再試行はGPTの再確認を要求せず、失敗後の車輪停止確認から10秒と最新の幾何条件で判断する。
 失敗時点で停止確認済みなら失敗時刻を使う。待機中の欠測・候補不足では10秒を数え直さない。
-列内の認識済み人・ロボットの追い越し禁止と最終回復の60秒ごとの再試行期限は維持する。
+通常区間の最終回復は60秒ごとの再試行期限を使う。
 同じWPでも回数上限なく再試行する。候補不足の間は停止を保ち、期限を数え直さない。
 
 ### 6.4 移動障害の通過待ち
 
 人・ロボット・不明・分類失敗は保持目標を変えず停止し、新鮮なヒントで前方開通を確認したら再開する。
 期限は回答を受けた時刻ではなく、車輪停止確認からの合計時間である。
-通常区間は不明・通信失敗・無応答を含め20秒、信号待機列は種類・通信状態によらず60秒とする。
-待機列区間は、次の停止点がline_stopで、その次の停止点がsignal_stopとなる接近区間である。
-signal_queue_approach_distance_mの既定15m以内を対象とし、0ならその接近区間全体とする。
-列の区間を画像だけで決定しない。区間内は60秒まで横回避を抑止する。
-期限後は、固定物・不明の場合に最新のヒント・幅・未解除停止点境界で局所回避を検討する。
-同じ停止場面でperson/robotと認識済みなら、期限後も追い越さず前方開通を待つ。
-この認識状態は前方開通・経路更新・走行再開で失効させる。
-回避を検討する場面で候補がなければ6.3節のno_space待機へ進む。
-停止点の信号・手動解除条件を、開通や分類結果で解除しない。
+通常区間は不明・通信失敗・無応答を含め20秒とする。回避候補がなければ6.3節のno_space待機へ進む。
+
+信号待機列は、次の停止点がline_stopで、その次の停止点がsignal_stopとなる接近区間である。
+signal_queue_approach_distance_mの既定15m以内で開始し、0なら接近区間全体とする。
+前方閉塞・ヒント不足・期限超過ではWAITING_OBSTACLEで目標を無効にし、新鮮なヒントの最新値と窓内統計で
+前方開通を確認したらRUNNINGで既存WPを追従する。局所回避・再計画・AI問い合わせ・最終回復を行わない。
+停止線では手動再開、道路端では信号停止点の解除条件を使う。
 
 ### 6.5 再計画待ち
 
@@ -484,14 +488,11 @@ ROS から設定できない閾値（4.2 節）の値と理由を本節に集約
 
 ### 7.5 封鎖継続の判定
 
-`/road_blocked` を受信すると、値と受信時刻を保持する。封鎖継続の判定は
-「保持値が true かつ、**最終受信時刻からの経過時間** が `road_blocked_confirmation_sec`
-（既定 5.0 秒）以上」である。
-
-**この判定は、発行元が状態変化時のみ配信する前提に依存する。** 受信ごとに最終受信時刻を
-更新するため、`true` を周期的に再送する発行元に対しては経過時間が閾値へ達せず、継続は
-永久に成立しない。`road_blockage_detector` は状態変化時のみ配信するため、現構成では
-`true` の立ち上がりから既定 5 秒後に継続が成立する。
+`/road_blocked` を受信すると値を保持し、`true` へ変わった時刻を継続確認の起点とする。
+保持値が `true` かつ、起点から `road_blocked_confirmation_sec`（既定 5.0 秒）以上なら
+封鎖継続が成立する。同じ `true` を再受信しても起点を延長しない。
+`false` で継続確認を解除し、その後の `true` は新しい起点から数える。
+状態変化時のみ配信する発行元と、状態を周期的に配信する発行元の両方を扱う。
 
 保持値は新しい経路の適用時に明示的に破棄する。再計画の判断に使った
 封鎖情報を次の経路へ持ち越さないためである。
@@ -579,12 +580,11 @@ ROS通知時だけint32／uint32の表現範囲へ丸める。丸めた通知値
 
 全体方針は[AI助言による障害物回避](../../../docs/AI助言による障害物回避.md)、設定値はREADMEを正とする。
 共通起動とYAMLは分類を有効にする。追加待機を設定しなければ、車輪停止確認と新鮮な前方閉塞が成立した周期で要求する。
-通常追従と回避中の障害物停止を対象とし、到達済みの停止点・信号待ち・明示開始待ちは除外する。
+通常追従と回避中の障害物停止を対象とし、信号待機列・到達済みの停止点・信号待ち・明示開始待ちは除外する。
 
 判定中はSTAGNATION_DETECTEDで有効目標を無効にする。停止確認から回答期限内の有効な固定物分類は
-通常区間では滞留判定を待たず局所回避を開始する。待機列の固定物は60秒待機する。人・ロボット・不明・不採用・通信失敗はWAITING_OBSTACLEへ移る。
-停止確認から待機上限に達した場合、通常区間、または待機列の固定物・不明であれば最新のヒントで局所回避を検討する。
-待機列で人・ロボットと認識済みなら、期限後も停止を保持する。
+通常区間では滞留判定を待たず局所回避を開始する。人・ロボット・不明・不採用・通信失敗はWAITING_OBSTACLEへ移る。
+停止確認から待機上限に達した場合は最新のヒントで局所回避を検討する。
 幅と停止点境界を満たす候補がなければno_spaceで通常目標を保持して待つ。
 
 新鮮な統計が前方開通を示せば待機を終える。回避中に分類した場合は未完了サブゴールから再開する。
@@ -641,9 +641,9 @@ GPT案全体につき1回、停止確認後10秒で左右0.5m以内の通常L字
 通常回避待機は`recovery_local_wait`、実行中は`recovery_local_avoiding`として表示する。
 
 設定はparams/default.yamlで与える。
-queue_recheck_interval_sec=30、recovery_enabled=true、recovery_failure_threshold=3、
+recovery_enabled=true、recovery_failure_threshold=3、
 recovery_no_space_sec=60、recovery_cooldown_sec=60、recovery_reply_timeout_sec=30、
-recovery_progress_timeout_sec=30、recovery_max_distance_m=15、recovery_robot_radius_m=0.55。
+recovery_progress_timeout_sec=30、recovery_max_distance_m=15、recovery_robot_radius_m=0.45。
 recovery_scan_frame=laserとrecovery_scan_offset_x_m=0.075はURGの取付と合わせる。
 obstacle/ground_support（nav_msgs/OccupancyGrid）は0が路面候補、100が不可、-1が未観測である。
 自己位置と同じ座標系で受け取り、走行側の車体半径で縮小する。最新scanはヘッダ時刻と自己位置時刻を照合する。これらはGPTへ渡す参考情報であり、案を棄却する条件ではない。
@@ -708,6 +708,10 @@ ROSパラメータの起動時設定・型・読み取り専用の試験は、�
 使わない。
 
 `tests/test_stop_alignment.py` は方位差、先行入力、待機中の方位逸脱、停止中の経路更新を検査する。
+`tests/test_route_replacement_during_avoidance.py` は通常回避・最終回復の途中で経路を更新し、
+旧回避の取消し、新経路の到達・停止処理、手動開始要求を検査する。
+`tests/test_local_avoidance_integration.py` は実Core・配信処理・navigatorと理想運動学の車体を
+接続し、回避中に差し替えた経路で次点へ進み、最終点で終了することを検査する。
 `tests/test_stop_avoidance_boundary.py` は通常・上限まで切り詰めた局所回避とAI助言が、
 停止境界を越えないことを検査する。
 `tests/test_stop_heading_integration.py` は実Core・配信処理・navigatorのコールバックと制御を

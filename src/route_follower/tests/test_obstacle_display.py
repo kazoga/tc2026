@@ -91,17 +91,15 @@ def test_classification_survives_motion_during_its_avoidance(scene):
     assert state['obstacle_class'] == 'fixed'
 
 
-def test_queue_actor_hold_reports_recheck_due_without_authorizing_overtaking(scene):
+def test_queue_hold_reports_no_countdown_or_classification(scene):
     scene.core.route.waypoints[0].line_stop = True
     scene.core.route.waypoints.append(Waypoint('signal', Pose(20., 0.), signal_stop=True))
-    scene.core.submit_advice(AdviceDecision(action='wait', obstacle_class='robot', confidence=.9),
-                             context=scene.request.context)
     state = scene.advance(61.)
     assert state['obstacle_phase'] == 'queue_hold'
-    assert state['obstacle_class'] == 'robot' and state['obstacle_signal_queue']
-    assert state['obstacle_wait_remaining_sec'] == 0.
+    assert state['obstacle_class'] == '' and state['obstacle_signal_queue']
+    assert state['obstacle_wait_remaining_sec'] == -1.
     assert not scene.core.avoid_active
-    assert scene.core.take_advice_request().purpose == 'queue_recheck'
+    assert scene.core.take_advice_request() is None
 
 
 def test_failed_maneuver_display_is_unknown_retry_not_previous_fixed_decision(scene):

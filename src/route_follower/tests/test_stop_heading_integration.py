@@ -139,10 +139,9 @@ class OfflineStopStack:
         return RouteFollowerNode._compute_recog_flag(self.follower)
 
 
-@pytest.mark.parametrize('release', ['front_clear', 'twenty_second_deadline', 'signal_queue_sixty',
-                                    'signal_queue_fixed','signal_queue_unknown','signal_queue_no_response'])
-def test_classification_wait_stops_navigator_and_resumes_without_manual_start(monkeypatch, release):
-    from route_follower.follower_core import AdviceDecision
+@pytest.mark.parametrize('release', ['front_clear', 'twenty_second_deadline', 'signal_queue'])
+def test_wait_stops_navigator_and_resumes_without_manual_start(monkeypatch, release):
+    from route_follower.follower_core import AdviceDecision, Waypoint
 
     stack = OfflineStopStack(distance=2., initial_yaw_deg=0., stop_yaw_deg=0.,
                              signal_stop=False, monkeypatch=monkeypatch)
@@ -150,50 +149,45 @@ def test_classification_wait_stops_navigator_and_resumes_without_manual_start(mo
     stack.follower._voice_session = 'offline-test'
     stack.follower.pub_avoidance = NS(publish=lambda message: None)
     wp = stack.core.route.waypoints[0]
-    wp.line_stop = False
+    wp.line_stop = release == 'signal_queue'
     wp.left_open = wp.right_open = 2.
     wp.pose = Pose(10., 0.)
-    in_queue=release.startswith('signal_queue')
-    if in_queue:
-        from route_follower.follower_core import Waypoint
-        wp.line_stop = True
-        stack.core.route.waypoints.append(Waypoint('signal',Pose(20.,0.),signal_stop=True))
+    if wp.line_stop:
+        stack.core.route.waypoints.append(Waypoint('signal', Pose(20., 0.), signal_stop=True))
     stack.core.last_target = wp.pose
     stack.navigator.obstacle_distance = .4
     for _ in range(45):
         stack.core.update_hint_stat(True, .8, .9, True)
         stack.step()
+
     request = stack.core.take_advice_request()
-    assert request is not None
-    if release!='signal_queue_no_response':
-        kind='cone' if release=='signal_queue_fixed' else 'unknown' if release=='signal_queue_unknown' else 'robot'
-        stack.core.submit_advice(AdviceDecision(action='avoid' if kind=='cone' else 'wait',
-                                               obstacle_class=kind,confidence=.9,
-                                               signal_wait_queue=release=='signal_queue_sixty'),
+    if wp.line_stop:
+        assert request is None
+        until = stack.seconds + 125.
+        # Navigator上は障害物距離が解除されても、Followerの閉塞で走行目標を無効にする。
+        stack.navigator.obstacle_distance = None
+    else:
+        assert request is not None
+        stack.core.submit_advice(AdviceDecision(action='wait', obstacle_class='robot', confidence=.9),
                                  context=request.context)
-    until = stack.core._advice_stop_since + (
-        5. if release=='front_clear' else 59.9 if in_queue else 19.9)
+        until = stack.core._advice_stop_since + (5. if release == 'front_clear' else 19.9)
+
     while stack.seconds < until:
         stack.core.update_hint_stat(True, .8, .9, True)
         assert stack.step() == Twist()
         assert not stack.states[-1].target_valid
     assert stack.core.status.name == 'WAITING_OBSTACLE'
-    if release in ('front_clear','signal_queue_sixty'):
-        if release == 'signal_queue_sixty':
-            for _ in range(8):
-                stack.core.update_hint_stat(True,.8,.9,True)
-                assert stack.step() == Twist()
-            assert stack.core.status.name == 'WAITING_OBSTACLE'
-            assert not stack.core.avoid_active
-        stack.core.update_hint_stat(False, 0., 0., True)
-        stack.navigator.obstacle_distance = None
-        command = stack.step()
-        assert stack.core.status.name == 'RUNNING'
-    else:
+
+    if release == 'twenty_second_deadline':
         for _ in range(5):
             stack.core.update_hint_stat(True, .8, .9, True)
             command = stack.step()
         assert stack.core.status.name == 'AVOIDING'
+    else:
+        stack.core.update_hint_stat(False, 0., 0., True)
+        stack.navigator.obstacle_distance = None
+        command = stack.step()
+        assert stack.core.status.name == 'RUNNING'
     assert stack.states[-1].target_valid
     assert not stack.navigator._target_guard.recovery_required
     assert command.linear.x != 0. or command.angular.z != 0.

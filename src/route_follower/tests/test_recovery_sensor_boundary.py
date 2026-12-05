@@ -53,6 +53,32 @@ def test_scan_boundary_rejects_wrong_time_or_frame(invalid):
     else:assert kw['observed_age']==pytest.approx(.2)
 
 
+@pytest.mark.parametrize('field,value', [
+    ('angle_min', float('nan')), ('angle_min', float('inf')),
+    ('angle_increment', float('nan')), ('angle_increment', float('inf')),
+    ('angle_increment', 0.), ('angle_increment', -.01),
+    ('range_min', float('nan')), ('range_min', float('inf')),
+    ('range_min', -.1), ('range_min', 20.),
+    ('range_max', float('nan')), ('range_max', float('inf')),
+    ('range_max', 0.), ('range_max', .04),
+    ('ranges', []),
+])
+def test_invalid_reference_scan_is_discarded(field, value):
+    node, received = harness()
+    msg = LaserScan()
+    msg.header.frame_id = 'laser'
+    msg.header.stamp.sec = 99
+    msg.header.stamp.nanosec = 800000000
+    msg.angle_min = -3.14
+    msg.angle_increment = .01
+    msg.range_min = .05
+    msg.range_max = 20.
+    msg.ranges = [20.] * 630
+    setattr(msg, field, value)
+    RouteFollowerNode._on_recovery_scan(node, msg)
+    assert received[-1][0] is None
+
+
 @pytest.mark.parametrize('age',[.2,.6,-.1])
 def test_navigator_status_uses_observation_age(age):
     from tc_route_msgs.msg import NavigationStatus

@@ -285,6 +285,7 @@ class RtkPrimaryArbitrator:
         lio_base: np.ndarray | None = None,
         lio_stamp_s: float | None = None,
         fallback_base_pose_fn: Callable[[np.ndarray, float], np.ndarray | None] | None = None,
+        wheel_delta: tuple[float, float] | None = None,
     ) -> tuple[np.ndarray | None, str]:
         """現在の最適ソースを選択し、切替段差をレート制限で平滑化したbase_link姿勢を返す。"""
         if self.active and (now_mono - self.last_good_mono > self.config.rtk_timeout_s):
@@ -309,6 +310,12 @@ class RtkPrimaryArbitrator:
 
         if self.active and self.last_rtk_xy is not None and self.last_rtk_yaw is not None:
             rtk_xy, rtk_yaw = self._predict_rtk_xy_yaw(lio_base, lio_stamp_s)
+            if wheel_delta is not None:
+                distance, rotation = wheel_delta
+                midpoint_yaw = rtk_yaw + rotation / 2
+                rtk_xy += distance * np.sinc(rotation / (2 * np.pi)) * np.array(
+                    [math.cos(midpoint_yaw), math.sin(midpoint_yaw)])
+                rtk_yaw = wrap_angle(rtk_yaw + rotation)
             if icp_base_pose is not None:
                 target_pose = replace_xy_yaw(icp_base_pose, rtk_xy, rtk_yaw)
                 target_source = 'RTK'

@@ -72,23 +72,24 @@ text(30,61,'初回判断 → 通常回避 → 10秒リトライ → 最終回復
 text(W-30,78,'既定条件 / 路面事前検査なし・同一進行区間へ復帰',8.2,'#526875',align='right')
 box(30,88,W-60,38,[
  '待機中に前方が開けば、GPTの回答・待機期限を待たず追従を再開。',
- '停止線・信号停止点の解除条件を優先。列内の認識済み人・ロボットは追い越さない。'],
+ '停止線・信号停止点では、それぞれの解除条件を適用。'],
  fill='#EDF5F2',stroke=TEAL,size=9.5,leading=14)
 box(168,139,259,29,['① LiDARで前方閉塞 → 減速・停止'],size=11)
+arrow([(427,153.5),(479.5,153.5),(479.5,250)],TEAL)
+text(485,206,'待機列',9.0,TEAL)
 arrow([(W/2,168),(W/2,181)])
 box(126,181,343,46,['② 車輪の低速を2秒確認 → 初回GPT分類',
  'Terra Fast / 回答期限：停止確認から10秒'],size=10.4)
-# 初回分類の3分岐。時間は停止確認からの累計。
+# 通常区間の初回分類は停止確認から時間を数える。
 centers=[115.5,297.5,479.5]
 arrow([(W/2,227),(W/2,238),(centers[0],238),(centers[0],250)])
 arrow([(W/2,227),(W/2,250)])
-arrow([(W/2,227),(W/2,238),(centers[2],238),(centers[2],250)])
 box(30,250,171,59,['通常区間：有効な固定物分類','近傍の人・ロボットなし','回答後すぐ③へ'],size=9.6)
 box(212,250,171,59,['通常：人・ロボット・不明','低確信度・通信失敗等も含む','停止確認から合計20秒で③'],size=9.2)
-box(394,250,171,59,['信号待機列：全分類','停止確認から合計60秒','対象保持中は下記／それ以外③'],size=9.1)
+box(394,250,171,59,['信号待機列','停止線の手前15m','前が空くまで停止'],fill='#EDF5F2',stroke=TEAL,size=9.6)
 box(30,319,W-60,40,[
- '待機列の対象を保持中：停止を維持。60秒後から30秒間隔で再確認。',
- '2回連続で退出等を確認した時だけ保持を解除。時間経過・不明・通信失敗だけでは解除しない。'],
+ '待機列は新鮮なLiDARで前が空いた時だけ、元の経路を追従する。',
+ '待機列では横回避・再計画・AI分類・最終回復を行わない。'],
  fill='#FBF6EB',stroke=ORANGE,size=9.0,leading=14)
 
 # 下半分は、独立した通常回避と最終回復のループを並べる。
@@ -141,9 +142,9 @@ c.showPage();c.save()
 reader=PdfReader(OUT/'obstacle_avoidance_flow_A4.pdf')
 assert len(reader.pages)==1
 assert abs(float(reader.pages[0].mediabox.width)-W)<1
-extracted=reader.pages[0].extract_text()
-for term in ['10秒','60秒','Sol Fast','同じ進行区間','最大3個','退出']:
- assert term in extracted,term
+extracted=''.join(reader.pages[0].extract_text().split())
+for term in ['10秒','60秒','Sol Fast','同じ進行区間','最大3個','停止線の手前15m']:
+ assert ''.join(term.split()) in extracted,term
 print(OUT/'obstacle_avoidance_flow_A4.pdf')
 
 import subprocess
